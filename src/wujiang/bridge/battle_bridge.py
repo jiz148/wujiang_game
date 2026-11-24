@@ -25,7 +25,7 @@ from wujiang.strategic import strategy_battle_rosters
 from wujiang.strategic.administration import city_has_city_defense
 from wujiang.strategic.campaign_runtime import strategy_city_name
 from wujiang.tactical.rooms.history import record_finished_room_history
-from wujiang.tactical.rooms.launch import bind_campaign_launch, make_launch_context
+from wujiang.tactical.rooms.launch import bind_campaign_launch, is_campaign_launch, make_launch_context
 from wujiang.tactical.engine.core import ENCOUNTER_HERO_TURN_LIMIT, SIEGE_HERO_TURN_LIMIT
 from wujiang.tactical.rooms.multiplayer import GameRoom
 from wujiang.tactical.rooms.multiplayer import ROOMS
@@ -510,6 +510,8 @@ def persist_strategy_battle_room(
     battle_id: str | None = None,
     restarted: bool = False,
 ):
+    if campaign_id is None and not is_campaign_launch(room):
+        return None
     checkpoint = campaign_runtime.STRATEGY_STORE.battle_checkpoint(room.room_id)
     resolved_campaign_id = int(campaign_id) if campaign_id is not None else (
         checkpoint.campaign_id if checkpoint is not None else None
@@ -572,6 +574,8 @@ def require_strategy_room_mutation_allowed(
     *,
     allow_battleplay: bool = True,
 ) -> None:
+    if not is_campaign_launch(room):
+        return
     checkpoint = campaign_runtime.STRATEGY_STORE.battle_checkpoint(room.room_id)
     if checkpoint is None:
         return
@@ -586,6 +590,8 @@ def require_strategy_room_mutation_allowed(
 
 
 def sync_finished_strategy_battle_room(room, viewer_user_id: int | None = None) -> dict[str, Any] | None:
+    if not is_campaign_launch(room):
+        return None
     battle = getattr(room, "battle", None)
     winner_team_id = getattr(battle, "winner", None)
     if winner_team_id not in {1, 2}:

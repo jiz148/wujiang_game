@@ -137,22 +137,6 @@ class BattleUnitsMixin:
                 owner = action_source.player_id if action_source is not None else None
             effect.weather_owner_player_id = owner
             effect.weather_owner_player_ids = {owner} if owner is not None else set()
-            for existing in list(self.field_effects):
-                if owner is None or not getattr(existing, "global_weather", False):
-                    continue
-                owners = set(getattr(existing, "weather_owner_player_ids", set()))
-                if not owners and getattr(existing, "weather_owner_player_id", None) is not None:
-                    owners.add(existing.weather_owner_player_id)
-                if owner not in owners or self.canonical_weather_name(getattr(existing, "weather_name", "")) == self.canonical_weather_name(getattr(effect, "weather_name", "")):
-                    continue
-                owners.remove(owner)
-                if owners:
-                    existing.weather_owner_player_ids = owners
-                    existing.weather_owner_player_id = next(iter(owners))
-                    if getattr(existing, "source_player_id", None) == owner:
-                        existing.source_player_id = existing.weather_owner_player_id
-                else:
-                    self.remove_field_effect(existing)
             candidates = [item for item in self.field_effects if getattr(item, "global_weather", False)
                           and (owner in getattr(item, "weather_owner_player_ids", set())
                                or self.canonical_weather_name(getattr(item, "weather_name", "")) == self.canonical_weather_name(getattr(effect, "weather_name", "")))]
@@ -189,6 +173,8 @@ class BattleUnitsMixin:
         for existing in self.field_effects:
             if self.canonical_weather_name(getattr(existing, "weather_name", "")) != name:
                 continue
+            if not existing.weather_is_active(self):
+                continue
             affected = existing.affected_cells(self)
             if (getattr(existing, "global_weather", False) and not affected) or any(cell in affected for cell in cells):
                 return existing is effect
@@ -203,12 +189,15 @@ class BattleUnitsMixin:
 
 
     def has_weather(self, name: str) -> bool:
-        return any(self.canonical_weather_name(getattr(effect, "weather_name", "")) == self.canonical_weather_name(name) for effect in self.field_effects)
+        return any(self.canonical_weather_name(getattr(effect, "weather_name", "")) == self.canonical_weather_name(name)
+                   and effect.weather_is_active(self) for effect in self.field_effects)
 
 
     def cell_has_weather(self, name: str, cell: Position) -> bool:
         for effect in self.field_effects:
             if self.canonical_weather_name(getattr(effect, "weather_name", "")) != self.canonical_weather_name(name):
+                continue
+            if not effect.weather_is_active(self):
                 continue
             affected = effect.affected_cells(self)
             if not affected:
@@ -224,12 +213,21 @@ class BattleUnitsMixin:
         position = getattr(unit, "_resolution_actual_position", None) or unit.position
         return position is not None and not unit.banished and any(self.cell_has_weather(name, cell) for cell in self.unit_cells_at(unit, position))
 
+    def unit_passes_through_units(self, unit: Unit) -> bool:
+        return unit.ignore_units_while_moving or any(
+            effect.grants_pass_through_to(self, unit) for effect in self.field_effects
+        )
+
 
     def enforce_sandstorm_stealth_rules(self) -> None:
+        from wujiang.tactical.heroes.mechanics.weather_benefit import ignores_adverse_weather
+
         for unit in list(self.all_units()):
             if not unit.alive or unit.position is None or unit.banished:
                 continue
             if not self.unit_in_weather("沙尘", unit):
+                continue
+            if ignores_adverse_weather(self, unit, "沙尘"):
                 continue
             for status in list(unit.statuses):
                 if status.name == "隐身" or getattr(status, "grants_stealth", False):
@@ -400,8 +398,35 @@ class BattleUnitsMixin:
 
 
     def effect_recipient(self, unit: Unit) -> Unit:
+        action = self.resolving_action
+        window = self.pending_chain
+        if unit.mounted_on_unit_id and window is not None:
+            incoming = window.queued_action
+            if (unit.unit_id in incoming.target_unit_ids and
+                    (incoming.payload.get("target_mounted_rider_directly")
+                     or incoming.payload.get("attack_mounted_rider_directly"))):
+                return unit
+        if (unit.mounted_on_unit_id and action is not None
+                and action.action_type in {"skill", "reaction_skill", "skill_effect"}
+                and action.payload.get("target_mounted_rider_directly")):
+            actor = self.units.get(action.actor_id)
+            skill = (actor.skill_map().get(str(action.payload.get("skill_code") or ""))
+                     if actor is not None else None)
+            if (actor is not None and skill is not None and any(
+                    component.can_skill_target_mounted_rider_directly(self, actor, skill)
+                    for component in actor.iter_components())):
+                return unit
         mount = self.mounted_unit_for(unit)
         return mount if mount is not None else unit
+
+    def basic_attack_recipient(self, actor: Unit, unit: Unit,
+                               payload: dict[str, Any] | None = None) -> Unit:
+        """Resolve the declared basic-attack recipient, allowing explicit rider aim."""
+        if (payload and payload.get("attack_mounted_rider_directly") and unit.mounted_on_unit_id
+                and any(component.can_attack_mounted_rider_directly(self, actor)
+                        for component in actor.iter_components())):
+            return unit
+        return self.effect_recipient(unit)
 
 
     def effect_units(self, units: Iterable[Unit], *, ignore: Optional[Unit] = None) -> list[Unit]:
@@ -420,7 +445,12 @@ class BattleUnitsMixin:
 
 
     def effect_units_at_cells(self, cells: Iterable[Position], *, ignore: Optional[Unit] = None) -> list[Unit]:
-        return self.effect_units(self.units_at_cells(cells), ignore=ignore)
+        units = self.effect_units(self.units_at_cells(cells), ignore=ignore)
+        action = self.resolving_action
+        if action is None or not any(unit.statuses for unit in units):
+            return units
+        return [unit for unit in units if not any(
+            status.blocks_declared_action_effect(self, action) for status in unit.statuses)]
 
 
     def reaction_proxy_target(self, unit: Unit, queued_action: QueuedAction) -> Optional[Unit]:

@@ -2,19 +2,53 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any, Callable, Optional
 
 class BattleExecutionMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    @contextmanager
+    def controlled_action_context(self, unit: Unit):
+        """Permit one source-declared proxy action without changing the active turn."""
+        previous = getattr(self, "_controlled_action_actor_id", None)
+        self._controlled_action_actor_id = unit.unit_id
+        try:
+            yield
+        finally:
+            self._controlled_action_actor_id = previous
+
+    def controlled_action_allowed(self, unit: Unit) -> bool:
+        if getattr(self, "_controlled_action_actor_id", None) == unit.unit_id:
+            return True
+        action = self.resolving_action
+        return bool(action is not None and action.actor_id == unit.unit_id
+                    and str(action.payload.get("declaration_id") or "")
+                    in getattr(self, "_controlled_action_ids", set()))
+
     def action_requires_choice_replay(self, payload: dict[str, Any]) -> bool:
         """A chosen skill may prompt during its own multi-stage resolution."""
-        if payload.get("type") != "skill":
+        if payload.get("type") == "skill":
+            skill_payload = payload
+            actor_id = payload.get("unit_id")
+        elif payload.get("type") in {"chain_skip", "chain_react"} and self.pending_chain is not None:
+            if payload.get("type") == "chain_react":
+                reactor = self.units.get(str(payload.get("unit_id") or ""))
+                reaction_skill = (reactor.skill_map().get(str(payload.get("action_code") or ""))
+                                  if reactor is not None else None)
+                if reaction_skill is not None and reaction_skill.requires_choice_replay_when_used:
+                    return True
+            queued = self.pending_chain.queued_action
+            if queued.action_type != "skill":
+                return False
+            skill_payload = queued.payload
+            actor_id = queued.actor_id
+        else:
             return False
-        actor = self.units.get(str(payload.get("unit_id") or ""))
+        actor = self.units.get(str(actor_id or ""))
         if actor is None:
             return False
-        skill = actor.skill_map().get(str(payload.get("skill_code") or ""))
+        skill = actor.skill_map().get(str(skill_payload.get("skill_code") or ""))
         return bool(skill is not None and skill.requires_choice_replay_when_used)
 
     def perform_action(self, payload: dict[str, Any]) -> None:
@@ -25,9 +59,9 @@ class BattleExecutionMixin:
         if pending is not None:
             if payload.get("type") != "damage_choice" or payload.get("unit_id") != pending["unit_id"]:
                 raise ActionError("请先完成本次伤害选择。")
-            if pending.get("kind") in {"rotation", "attack_swap", "formation", "optional_swap", "optional_placement", "required_placement", "required_direction", "optional_heal_target", "optional_unit_selection", "required_unit_selection", "optional_skill_use", "guardian_legacy", "end_dash", "electronic_teleport", "hell_sacrifice", "hell_death_strike", "hell_rescue", "hell_dragon_first", "hell_dragon_second", "hell_dragon_effect", "gentleman_guard", "probability_reroll"}:
+            if pending.get("kind") in {"rotation", "attack_swap", "formation", "optional_swap", "optional_placement", "required_placement", "required_direction", "required_option_selection", "optional_heal_target", "optional_unit_selection", "required_unit_selection", "optional_skill_use", "guardian_legacy", "end_dash", "electronic_teleport", "hell_sacrifice", "hell_death_strike", "hell_rescue", "hell_dragon_first", "hell_dragon_second", "hell_dragon_effect", "gentleman_guard", "probability_reroll"}:
                 choice = str(payload.get("target_unit_id") or "")
-                if (choice == "decline" and pending.get("kind") in {"attack_swap", "formation", "required_unit_selection", "required_placement", "required_direction"}) or (choice != "decline" and choice not in pending["options"]):
+                if (choice == "decline" and pending.get("kind") in {"attack_swap", "formation", "required_unit_selection", "required_placement", "required_direction", "required_option_selection"}) or (choice != "decline" and choice not in pending["options"]):
                     raise ActionError("请选择当前提示中的合法对象与落点。")
             else:
                 choice = str(payload.get("stat_name") or "")
@@ -48,6 +82,9 @@ class BattleExecutionMixin:
             for unit in self.all_units() if unit.alive and not unit.banished
             for component in unit.iter_components()
         ) or (payload.get("type") == "end_turn" and any(
+            getattr(effect, "requires_turn_end_choice", False)
+            for effect in self.field_effects
+        )) or (payload.get("type") == "end_turn" and any(
             getattr(component, "requires_damage_choice", False)
             for unit in self.current_turn_bundle_units(include_banished=True)
             if unit.alive and unit.banished
@@ -62,8 +99,31 @@ class BattleExecutionMixin:
     def _perform_action_steps(self, payload: dict[str, Any]) -> None:
         self.sync_linked_units()
         self._perform_action(payload)
+        self.resolve_automatic_reaction_choices()
         self.sync_linked_units()
         self.finish_destroyed_active_turn_if_idle()
+
+    def resolve_automatic_reaction_choices(self) -> None:
+        """Resolve only reactions whose skill object explicitly owns an automatic choice."""
+        for _ in range(64):
+            window = self.pending_chain
+            if window is None or (unit_id := window.current_unit_id()) is None:
+                return
+            actor = self.units.get(unit_id)
+            if actor is None:
+                return
+            automatic = None
+            for option in window.options_by_unit.get(unit_id, []):
+                skill = actor.skill_map().get(option.action_code)
+                if skill is None:
+                    continue
+                automatic = skill.automatic_reaction_payload(self, actor, window.queued_action)
+                if automatic is not None:
+                    break
+            if automatic is None:
+                return
+            self._perform_action(automatic)
+        raise RuntimeError("自动连锁响应超过64次。")
 
 
     def _perform_action_with_damage_choices(self, payload: dict[str, Any], decisions: list[str]) -> None:
@@ -395,6 +455,12 @@ class BattleExecutionMixin:
         if self.winner is not None:
             raise ActionError("对局已结束，请返回选将页面开始新的对局。")
         action_type = payload.get("type")
+        if action_type == "_initial_turn_start":
+            if not getattr(self, "_initial_turn_choice_pending", False):
+                raise ActionError("开局轮初选择只能由战斗建立流程触发。")
+            self.start_current_turn()
+            self._initial_turn_choice_pending = False
+            return
         if action_type == "hell_dragon_return":
             if (self.pending_damage_choice is not None or self.pending_chain is not None
                     or self.pending_respawn_unit_ids or self.pending_followup_actions):
@@ -432,9 +498,14 @@ class BattleExecutionMixin:
                 self.restore_banished_unit(unit, destination)
             self.advance_respawn_queue()
             if self._pending_turn_advance_after_hell_rebirth and not self.pending_respawn_unit_ids:
-                self._pending_turn_advance_after_hell_rebirth = False
-                self.advance_turn_slot_index()
-                self.start_current_turn()
+                # A returning hero may create chainable followup effects.
+                # Settle them before starting the next hero's turn.
+                if self.pending_chain is not None or self.pending_followup_actions:
+                    self.advance_followup_actions()
+                else:
+                    self._pending_turn_advance_after_hell_rebirth = False
+                    self.advance_turn_slot_index()
+                    self.start_current_turn()
             return
         if self.pending_chain is not None:
             current_unit_id = self.pending_chain.current_unit_id()
@@ -480,7 +551,8 @@ class BattleExecutionMixin:
                         raise ActionError(reason)
                     for field in ("kings_insight_checked", "wuchang_mist_checked", "action_failed_by_wuchang_mist",
                                   "floating_crane_checked", "action_failed_by_floating_crane",
-                                  "synergy_failure_checked", "action_failed_by_synergy"):
+                                  "synergy_failure_checked", "action_failed_by_synergy",
+                                  "action_effect_failure_checked", "action_failed_by_effect"):
                         reaction_payload.pop(field, None)
                     reaction_payload.update(skill.queued_reaction_payload_metadata(self, reactor, reaction_payload))
                     # Preserve a reaction that was already legal while destroyed;

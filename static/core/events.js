@@ -379,6 +379,14 @@ export function bindEvents() {
         copied_skill_code: fusionButton.dataset.ancientFusionSkill });
       return;
     }
+    const declareButton = target?.closest("[data-unit-skill-declare-target]");
+    if (declareButton && canInteract() && selectedAction()?.preview?.selection?.mode === "unit_skill_declare") {
+      performAction({ type: "skill", unit_id: state.selectedUnitId,
+        skill_code: selectedAction().code,
+        target_unit_id: declareButton.dataset.unitSkillDeclareTarget,
+        copied_skill_code: declareButton.dataset.unitSkillDeclareCode });
+      return;
+    }
     if (target?.closest("[data-heaven-select]")) {
       if (selectedAction()?.code !== "heaven_punishment" || !canInteract()) return;
       state.stagedPayload = { ...(state.stagedPayload || {}),

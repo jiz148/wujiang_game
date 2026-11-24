@@ -1,5 +1,90 @@
 # wujiang_game Project Map
 
+- 2026-11-23 R085：`heroes/mind_reader_mana.py`及`kits/excel_r085.py`负责秘密猜数、逐受体防护/学技、一次行动镜像与三特性。`BattleExecutionMixin`识别反应技能的选择回放，`KnockbackSkill.apply_from_center`复用震开；公开提示仅发选项标签。12项定向、10项受影响及三场60/43/39步通过，本将零高信号/失败动作。公开356/388、验收355/388、余32；`reports/new-batch-085-20261123-final/acceptance_notes.md`。未跑全库。
+
+- 2026-11-23 R115：`heroes/dimension_walker.py`和精确`kits/excel_r115.py`持普通/大传送点、动态跨点通路、免费/付费瞬移、逐点逐敌可连锁牵引及闲置回魔。源片段修正【1费用与￥￥两次；牵引用最短可通行路径。9项定向、2项名单门禁、三场62/11/49步有界对局通过，本将高信号/动作失败0；整场唯一高信号属既有R309。公开355/388、验收354/388、余33；`reports/new-batch-115-20261123-accepted/acceptance_notes.md`，未跑全库。
+
+- 2026-11-23 R311：`heroes/sword_forger.py`和`kits/excel_r311.py`持有三剑召唤、活体装备、原剑回场、不死鸟复活及装备结束宿主毁灭；复用`mechanics/puppet_equipment.py`的装备生命周期。9项定向、2项名单门禁和三场40/24/53步有界对局通过，目标高信号/动作失败0。公开354/388、验收353/388、余34；`reports/new-batch-311-20261123-verified/acceptance_notes.md`。
+
+- 2026-11-23 R086：`heroes/white_king.py`和`kits/excel_r086.py`拥有白风结界场地、立场推离、先知梦夺技及普攻/受伤特性；`engine/battle_declarations.py`保存正式声明时来源范，`battle_chain.py`传给分段效果。10项定向、24项受影响、2项名单门禁和三场28/81/114步有界对局通过，目标高信号/动作失败0。公开353/388、验收352/388、余35；`reports/new-batch-086-20261123-upkeep-corrected/acceptance_notes.md`。
+
+- 2026-11-23 R169：`heroes/sacred_magus_king.py`及精确`kits/excel_r169.py`拥有免费周期魔导兽、骑乘/吸魔、轮初留一兽、骰子回魔、五格冰墙地形与携兽瞬移及破魔3×3；玩家选择和三路AI共用对象入口。11项定向、2项名单门禁、三场22/42/15步对局通过；目标零高信号/失败动作，整场另存既有R317/R164候选警告。公开351/388、验收350/388、余37；`reports/new-batch-169-20261123-rerun/acceptance_notes.md`。
+
+- 2026-11-23 R102：`heroes/corpse_knight.py`与`kits/excel_r102.py`负责真毁原格尸兵、气味减速与击毁续生、腐尸牌空格孵化、腐烂之宴同名复制共魔，现有网页/标准/简单/倾向AI选择入口共享对象候选。9项本将、2项名单门禁、R261八项和三场68/150/9步有界对局通过；公开347/388、验收346/388、余41；`reports/new-batch-102-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R261：`heroes/operational_knight.py`专属对象含铁皮马、夺控/下马返还与华尔兹；`kits/excel_r261.py`精确装配。`BattleComponent.can_skill_target_mounted_rider_directly` 与战斗声明、受体解析共用，保持破魔目标仍能连锁。8项本将、8项R168、2项名单门禁和三场10/39/34步对局通过；公开346/388、验收345/388、余42；见`reports/new-batch-261-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R072：`heroes/operator_xiake.py`拥有非致命1/8实扣伤夺控、被夺者守+3和第五本人轮末破坏、静止普攻破魔、不可逆电子波纹形态及最近敌军限制；`kits/excel_r072.py`精确装配。玩家预览/三路AI共享状态资格，专属穿刺提供完整合法区域。9项定向、2项公开门禁与三场17/82/45步有界对局通过，目标零高信号/失败动作；公开345/388、验收344/388、余43；`reports/new-batch-072-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R286：`heroes/serpent_god.py` 专属蛇点保命、逐敌连锁黑蛇病、2×2大蛇及其普攻附点、己方毒蛇复生和遗产多只召唤；`kits/excel_r286.py` 精确装配。玩家预览/选择与标准、简单、倾向AI共用对象候选。12项定向、受影响R282/R285共16项、2项公开门禁及三场45/63/43步有界对局通过，目标零高信号/失败动作。公开344/388、验收343/388，余44；`reports/new-batch-286-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R212：`heroes/sengoku_honda.py`拥有强钻、逐步突进/各目标普通攻击连锁、咆哮及永久单格解除限制；`kits/excel_r212.py`精确映射五技能并沿用离子盾。玩家方向/落格选择及三路AI由技能对象给出；6项定向、2项公开门禁及三场11/29/63步对局通过，高信号/动作失败0。公开339/388、验收338/388，余49。见`reports/new-batch-212-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R226：`heroes/electronic_kirin.py`拥有同项双边传导与四步十点量子化；`kits/excel_r226.py`保留四技能精确源片段。`StatusEffect.stat_modifiers_suppressed`令旧状态只停止数值能力钩子，保留非数值规则，`stat_queries.StatView`遇此状态回退标准计算。玩家提示与标准/简单/倾向AI共用对象选择及分配评分；7项定向、31项属性查询和三场有界对局通过。公开338/388、验收337/388，余50；详见`reports/new-batch-226-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R081：`heroes/camel_dog.py` 自有短时加守/重甲与半技能伤、无伤回魔；低吼从技能对象提供敌行动者周围合法格并在连锁结算前由一次性状态改向。反应付款后落点复验读取已保存的 `source_actor_id`，不依赖可能已关闭的 `pending_chain`。自增益独立评分走 `ai_priority_score` 与 `ai_payload_value`，三路AI/玩家共用候选；9项定向和三场有界对局验收，公开/验收315/388，余73。见`reports/new-batch-081-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R157 partial：`heroes/battle_dance_lev.py` 的舞曲场地只拥有区域与本人轮寿命，`LevDanceTrait` 统一查询当前所在区域并给一次性+3/自然回复；`BattleDanceSkill` 和 `JupiterSkill` 提供玩家与三路AI完整候选。序曲三击/扩区待答未公开，五项短测通过；`reports/new-batch-157-20261123/partial_notes.md`。R381赌局仍待目标规则答复。
+
+- 2026-11-23 R064：`heroes/light_dark_dragon.py`拥有轮初属性交替、全场回魔场地和单受体神光、混沌自动连锁；`kits/excel_r064.py`精确装配。共享 `BattleFieldEffect.modify_mana_gain_for_unit` 与 `Skill.automatic_reaction_payload` 保持场地和技能自有行为；玩家预览与三路AI使用同一受体选择。11项定向和三场55/24/74步验收，公开/验收314/388，余74。见`reports/new-batch-064-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R307：`heroes/puppet_twelve.py`拥有完整同名复制体的根魔池、免费制造、五格墙、全名集结、爆炸与计数；`kits/excel_r307.py`逐片段装配。复制体行动次数按自身计，隐藏敌方同名由技能在结算时安排落格，玩家/AI预览不读隐藏信息。10项定向、三场有界通过；`reports/new-batch-307-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R316：`heroes/special_force_elite.py`持磁移路线、尘埃多目标破魔禁位移、量子化双免/禁攻技与能源连带普攻；`kits/excel_r316.py`精确拆装合并片段的机枪及电流冲刺。玩家预览和三路AI共用对象候选；10项定向、三场31/47/51步通过，目标高信号/动作失败0。公开/验收312/388、余76，见`reports/new-batch-316-20261123/acceptance_notes.md`。
+
+- 2026-11-23 R383/R384：共用寒霜天气在 `src/wujiang/tactical/heroes/mechanics/frost_weather.py`；两将专属效果与评分在 `heroes/yeti_champions.py`，精确源片段在 `kits/excel_r383.py`／`excel_r384.py`。玩家成功后选项通过通用 `required_option_selection`，真实随机动作需 `requires_choice_replay_when_used` 才会进入回滚重放；AI候选/选项由对象评分。R384挡击后用 `on_basic_attack_finished` 区分护盾挡伤与回避，碰撞用两段队列各给连锁机会；普通攻击预览的条件推撞格由对象钩子提供。9项定向、各3场有界对局验收；公开/验收284/388，剩104。见 `reports/new-batch-383384-20261123/acceptance_notes.md`。
+
+- 2026-11-22 R202: `heroes/star_robin.py` owns 3x3 basic pattern, dynamic 13x13 target challenge field, triple independently chainable attack, damage/protection reset, and death-in-range defense growth; `kits/excel_r202.py` maps exact row fragments and shared large drain. Eight focused and three bounded 33/73/150-step games passed, global high signals/action failures zero; one capped draw. Public and accepted280/388, unpublished108. `reports/new-batch-202-20261122/acceptance_notes.md`.
+
+- 2026-11-23 R067 answer correction: `heroes/stone_monkey.py` owns both favorable-weather eligibility and adverse-weather rejection per Jinchi's R067-1=C; `mechanics/weather_benefit.py` offers a recipient-owned query. Weather objects apply it to direct adverse effects including snow action locks, frost cost, sandstorm damage/stealth, thorn damage, mist and crane action failure, electromagnetic HP loss. Exact kit and three AI/player choice routes remain in place. 10 focused plus 23 affected checks and three bounded 31/18/83-step matches passed, target zero high signal/action failure; R164 opponent has one separate candidate gap. `reports/new-batch-067-answer-20261123/acceptance_notes.md`.
+
+- 2026-11-22 R294: `heroes/mipa.py` owns the named protection, one-cell clone, adjacent recovery, and connected same-name defense via per-hit override; `kits/excel_r294.py` maps row fragments. Standard clone mechanics keep concealment/action limits. Three AI routes and player preview use object target/placement choices. Seven focused and three bounded 24/39/55 passed, zero high signal/action failure; live clone/protect/recovery 5/3/2. Public238/388, remaining150; `reports/new-batch-294-20261122/acceptance_notes.md`.
+
+- 2026-11-22 R273: `heroes/butterfly_short_sword.py` owns same-unit equipment return, host-granted exact-3 wingbeat, conditional magic immunity, and host-death selection replay; `kits/excel_r273.py` maps source. Hero policy creates ally equip range, wingbeat object scores movement for all AI routes. Nine focused and three bounded 21/34/47 passed, zero high signal/action failure; live equip3, directed wingbeat. Public237/388, remaining151; `reports/new-batch-273-20261122/acceptance_notes.md`.
+
+- 2026-11-22 R272: `heroes/water_mage.py` owns water wall, first-free/paid local sea, remote wave, directional rain, sea recovery; `kits/excel_r272.py` maps source. `mechanics/water_weather.py` shares dynamic local/global weather rules, including original-power >=1 penalty and pass-through query, across player preview and all three AI routes. Eleven focused and three bounded 36/150/57 passed, zero target high signal/action failure; live home/wall 8/11 and directed gem/wave evidence. Public236/388, remaining152; `reports/new-batch-272-20261122/acceptance_notes.md`.
+
+- 2026-11-21 R268: `heroes/naga.py` owns delayed fork seal/debt, reserve health, reprisal status, area archery and sea recovery; `kits/excel_r268.py` maps source. Water wave custom code supplies object AI candidates/value/impact, player preview follows the same legal pattern. Ten focused and three bounded matches passed, target zero high signal/action failure; live fork/wave 6/3, shield formal-only. Public235/388, remaining153; `reports/new-batch-268-20261121/acceptance_notes.md`.
+
+- 2026-11-21 R266: `heroes/cemetery_poet.py` owns chant, ordered same-source bone fusion, summoned archer/swordsman, opening song and adjacency physical shelter; `kits/excel_r266.py` maps exact row fragments. Player selections and three AI routes use object candidates. Ten focused and three bounded matches passed, zero target high signal/action failure; live chant/archer/sword 5/2/3, song formal-only. Public234/388, remaining154; `reports/new-batch-266-20261121/acceptance_notes.md`.
+
+- 2026-11-21 R108/R148: `heroes/hell_horns.py` owns both resurrection payoffs, gold turn-start queued effect and mobile 11x11 suppression field; `kits/excel_r108.py` repairs the source fragment split, `kits/excel_r148.py` maps exact gold fragments. Shared Hell rebirth/free skills stay in existing mechanics. Silver spear provides complete object-owned AI candidates/scores for three routes. Ten focused and three bounded per hero passed, zero high signal/action failure; public233/388, remaining155. See `reports/new-batch-108148-20261121/acceptance_notes.md`.
+
+- 2026-11-21 R128/R269: `heroes/slashing_commander.py` owns armor, lasting block, queued counter sweep/followup, recovery and growth; `heroes/blade_swordsman.py` owns moving trait-null aura and lone bonuses. Exact kits in `kits/excel_r128.py` and `kits/excel_r269.py`. Shared `BattleComponent.block_status_for_reaction` enables a long block without hero branches; common magic immunity/counter traits are dynamic providers and Blade aura syncs bound flight flags. R128 6 focused +3 bounded, R269 8 focused +3 bounded, zero high signal/action failures. Public231/388, remaining157; `reports/new-batch-128-20261121-final`, `reports/new-batch-269-20261121-final2`.
+
+
+- 2026-11-21 R065: `heroes/eagle.py` owns speed savings, Yasha and Sky Bond; `kits/excel_r065.py` repairs source split only for this hero. Standard/simple/tendency AI and player previews use skill objects; cloned ally skill-contact loss is excluded from AI value. Nine focused tests and three bounded matches passed, target high-signal/action failures zero. Live Yasha and formal Sky Bond evidence in `reports/new-batch-065-20261121-final`. Public223/388, remaining165.
+
+- 2026-11-21 R089: `heroes/ancient_mecha_base.py` owns fortress and basic-attack exchange; `kits/excel_r089.py` maps exact fragments. Shared `AncientFusionSkill` now supplies all AI routes' full unit+skill choices. Seven R089 and seven R249–R251 focused cases plus three R089 bounded matches passed, target high-signal/action failures zero. Formal fusion/copy witness in `reports/new-batch-089-20261121-audit/direct_skill_use.json`. Public222/388, remaining166.
+
+- 2026-11-21 R190: `heroes/white_horn_dragon.py` owns four unique skills, complete-body area geometry, actual-damage sustain, and object AI scoring; `kits/excel_r190.py` exact source mapping. Eight focused tests and three bounded matches passed, zero target high-signal/action failures, all four skills used. Public221/388, remaining167; `reports/new-batch-190-20261121-final`.
+
+- 2026-11-21 Winged queries: `direct_queries.py` owns stored-child live discovery, reviewed chain-suppression shape and bounded per-edge default-step proofs; `query_purity.py` uses native live instance-field validation; `prediction_prepare.c` preserves optional old snapshot API and checks current containers. Full namespace guards detect added hooks; active chains/summons/unknown shapes fall back. Frozenfe7beea49a309b59 same-source dense32 median592→484ms(-18.23%),225 focused checks/19new,540 skills/108 moves exact. Still above200ms; old settlement11 issues/29 unapproved functions common. Preserve all earlier certs, use queries_chain2 for8 reviewed functions. No server operations. `reports/ai-winged-queries-20261121/report.md`.
+
+- 2026-11-21 R234: `heroes/hot_samurai.py` owns unique blade, target-own-turn heat reset and enemy active skill optional warp; `kits/excel_r234.py` exact assembly. Player area/choice and standard/simple/tendency AI covered. Six focused, three bounded matches passed; zero target high-signal/action failures, blade used three times. Public213/388, Excel195/370, remaining175; `reports/new-batch-234-20261121-final`.
+
+- 2026-11-21 R210: `heroes/hot_blood_trident.py` owns line charge, public coin, wide basic attack and target-own-turn pursuit; `kits/excel_r210.py` exact assembly. Seven focused, three bounded matches green, zero target high-signal/action failures. Laugh used four times in random matches, charge formal use recorded in `reports/new-batch-210-20261121-final/directed_skill_use.json`; random candidate scores explain unused coverage. Public212/388, remaining176.
+
+- 2026-11-21 Winged hotpath: `query_purity.py` owns reviewed getters/helper dependencies/history/summon qualification; `baseline_reuse.py` owns bounded same-full-checkpoint scalar reuse; `heroes/ai_heuristics.py` owns certified fixed-range origin prefilter. Winged object supplies query meaning and allocator-independence proof. StatView expansion reverted. Final792c2e88e1cd5264 dense32 median1418→550ms(-61.22%); 206 focused checks,9 exact full witnesses/540 skill/108 move scores. Historical certs immutable, new readonly2 changes only3 proofs; matched controls share11 old settlement issues/25 unapproved functions. Remaining component proof traversal/movement/stat work, no200ms/four-board claim or server operations. `reports/ai-winged-hotpath-20261121/report.md`.
+
+- 2026-11-21 R235: `heroes/electronic_tripod_fish.py` owns pulse, self blast, and true-destruction return growth; exact kit `kits/excel_r235.py`. Six focused and three bounded matches passed, both unique skills used, target high-signal/action failures zero. Public211/388, remaining177; `reports/new-batch-235-20261121`. Pending R174/R269 questions: `docs/新武将待答规则.md`.
+
+- 2026-11-21 R107/R189: `heroes/ranger.py` owns R107 teleport, eight-cell train, post-attack placement and source-scoped clone; `heroes/quick_strawman.py` owns R189 autumn buff, public-die movement lock, delayed turn-end and real-damage mana gain. Exact kits `kits/excel_r107.py` and `kits/excel_r189.py`. `Unit` clone dissolution virtuals and the skill-owned `ai_pure_movement` marker keep hero codes out of battle/AI dispatch without treating damaging displacement as pure movement. 13 focused checks and 3 bounded matches per hero passed, zero target high-signal/action failures; public210/388, remaining178. Report `reports/new-batch-107-20261121-final2`（R107）及`reports/new-batch-107189-20261121-final`.
+
+- 2026-11-21 飞翼等价提速：`owned_checkpoint.py`分离存储资格和查询纯度，无关属性不再挡住完整图；`direct_checkpoint.py`只为新增属性扩展做重复位置准入及低命中退出，位置提示不承担状态证明。无条件捕获曾使飞王退化，已撤除；独立基线缓存零命中，未进生产。冻结359101ac6d9831de，密集32飞翼中位2.3165→1.3951秒(-39.78%)，8回退/1捕获/562复用；飞王基本持平。151定向通过、9输入540技能/108移动分数与候选选择状态RNG编号一致。结算组11个旧问题同源复现，21个无关证书失配未重签；新storage_budget证书只更新六个审查函数、旧文件不变。未操作服务器，报告`reports/ai-winged-reuse-20261121/report.md`。
+
+- 2026-11-21 R164「黑神」：`heroes/black_god.py`持六格分身、每具分身独立吸魔及来源死亡概率返魔；`kits/excel_r164.py`精确装配。`Unit.has_independent_clone_actions`由专属分身覆写；分身普通移动仍由其组件保留共享预算。5项定向和3场有界对局零高信号/动作失败。公开208/388、Excel190/370、余180。`reports/new-batch-164-20261121-final2`。
+
+- 2026-11-21 已获用户授权并完成六将11项评分简化：R326虚荣巨影、R059碧玉闪光/怒吼、R127友好镜/彩虹镜/幻想、R035三项准备技、R028王者的看破、R264飞跃。`heroes/ai_heuristics.py`持便宜能力/恢复/位置查询，权重留在技能拥有对象；彩虹镜/幻想先筛24再原效果回放。战斗方法不变、AI选择可变；旧版冻结保留。40新+32既有检查全绿，三个未涉及请求209评分/候选/选择一致；另2缓存命中旧失败改前后相同，未重签并行战斗改动的证书。完整年兽0.92秒/幻象鸟0.69秒/飞翼22单位0.50秒，密集32飞翼仍2.28秒；无四场验收、未操作服务器。详`reports/ai-skill-heuristics-20261121/report.md`。
+
+- 2026-11-21 AI评分开发规则：`docs/武将AI评分开发规则.md`规定便宜特征／一次效果回放优先、禁止默认嵌套受体未来行动、评分与影响门槛共享证据、状态/难度/视图一致、等价提速与授权简化分开；已接入新将速查、架构与本技能必读。`tools/audit_ai_scoring_complexity.py`只读AST扫描431源码文件，16显式门槛/正式评分同函数对（含1个已有正收益计划）。人工追踪虚荣巨影、碧玉闪光、友好镜、牛鬼准备技能、王者的看破、飞跃等，候选优先级不是实测提速。本轮未改战斗/评分、未跑对局/操作服务器。见`reports/ai-scoring-simplification-20261121/report.md`。
+
+- 2026-11-21 R053「暗刺」：`heroes/shadow_stab.py`持来源限定的三分身、无同名限制的当轮行动特技分身、同名特性隐身、击破取魔与大招重置；`kits/excel_r053.py`精确装配。5项定向、3场有界对局通过，本将零高信号/动作失败。对手R302有独立冲刺路径错误。公开207/388、Excel189/370、余181。`reports/new-batch-053-20261121-final`。
+
+- 2026-11-21 鹰眼用户授权简化：`heroes/mechanics/winged_leopard.py::EagleEyeSkill`按实际新增封锁主动技能数计分，保留禁普攻、增量期限、友损与魔费；每区域一次原状态回放，正收益候选免重复影响回放。技能战斗方法不变。冻结e83054d813cbffd5：22单位单范围924→21ms，40范围候选46ms，完整选招1.19秒／施法后1.22秒；余热点飞跃，尚非200ms或四场验收。32定向、三个非鹰眼请求209分数全等，旧鹰眼选择不再要求相等，旧版reference保留；未操作服务器。详`reports/ai-eagle-count-20261121/report.md`。
+
+- 2026-11-21 普通移动／嵌套检查点：`rooms/ai_acceleration.py::ordered_move_candidates`将原候选循环放进整批校验，保留所有原计算；`owned_checkpoint.py`验证固定字段子组件不引入隐藏运行时对象，`direct_checkpoint.py`复用完整图并检查提供方法代码。扩展失败不影响已有原生路径。两项无收益原型撤销。冻结bcc96e4df329455d，移动评分-11%、复杂32完整决策约-26%；154定向、28输入1019分数一致，完整鹰眼仍超8秒。新资格文件`settlement_contracts_20261121.json`保留旧文件供老服务器读取，未操作运行进程。最新28场景入口`tools/check_full_ai_matrix.py`，报告`reports/ai-move-checkpoints-20261121/report.md`。
+
 - 2026-11-20 复杂组件位置基线：`tactical/query_purity.py`持只读资格类型／代码计划，组件对象声明只读钩子及直接子组件；`rooms/ai_mobility_effect_scoring.py`只补实际位移／死亡移除单位的原位置分数，额外变位回全体基线。与`stat_queries.py`属性值缓存分开，负收益整场视图原型撤销。冻结9eb895da8e348cf3，混合32装备羁绊2210→1231ms(-44.28%)、密集32 1524→1446ms(-5.15%)，140定向与24输入958技能分数通过；仍未达200ms／四场验收。报告`reports/ai-position-purity-20261120/report.md`。`check_full_ai_matrix.py --source verified`指向本轮冻结版并验证真实子进程状态。
 - 2026-11-20 R124/R150：`heroes/bee_king.py`持自动/主动产蜂、同源蜂巢与蜂反；`heroes/mana_messenger.py`持友军供魔、敌方效果过滤、付魔叠守与超硬化；精确kit分别为`kits/excel_r124.py`和`kits/excel_r150.py`。各4项定向及各3场有界对局本将零高信号/动作失败；公开204/388、余184，魔使最终审计`reports/new-batch-150-20261120-final2`。
 

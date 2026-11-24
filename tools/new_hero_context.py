@@ -13,10 +13,65 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+from openpyxl import load_workbook
+
 from check_new_hero_candidates import ROOT, assigned_literal
 
 
 XML_NS = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+PENDING_WORKBOOKS = (
+    "新武将待答问题表.xlsx",
+    "新武将全部待答问题_请在此回答.xlsx",
+    "新武将全部待答问题_更新版_20261123.xlsx",
+    "新武将全部待答问题_完整版_20261123.xlsx",
+    "新武将未答问题_请在此回答.xlsx",
+)
+
+
+def legacy_question_status(codes: set[str]) -> dict[str, list[tuple[str, str, str, str, str]]]:
+    """Match the public roster gate, including older answer sheets outside the main archive."""
+    asked: dict[str, tuple[str, str, str, str]] = {}
+    answered: set[str] = set()
+    current_pending: dict[str, tuple[str, str, str, str]] = {}
+    for filename in PENDING_WORKBOOKS:
+        path = ROOT / "docs" / filename
+        if not path.exists():
+            continue
+        book = load_workbook(path, read_only=True, data_only=True)
+        try:
+            for sheet in book.worksheets:
+                for row in sheet.iter_rows(values_only=True):
+                    label = str(row[0] or "").strip()
+                    number = re.search(r"-(\d+)$", label)
+                    if not number:
+                        continue
+                    for match in re.findall(r"R\d{3}", label):
+                        code = f"excel_r{match[1:]}"
+                        if code not in codes:
+                            continue
+                        identifier = f"{match}-{number.group(1)}"
+                        detail = (
+                            str(row[2] or "") if len(row) > 2 else "",
+                            str(row[3] or "") if len(row) > 3 else "",
+                            str(row[4] or "") if len(row) > 4 else "",
+                            filename,
+                        )
+                        asked[identifier] = detail
+                        if len(row) > 5 and str(row[5] or "").strip():
+                            answered.add(identifier)
+                        elif (filename == "新武将全部待答问题_完整版_20261123.xlsx"
+                              and sheet.title == "待你回答"):
+                            # The current main sheet is the authoritative list
+                            # of new questions. An old answer can share its ID
+                            # while referring to a different design decision.
+                            current_pending[identifier] = detail
+        finally:
+            book.close()
+    result: dict[str, list[tuple[str, str, str, str, str]]] = {code: [] for code in codes}
+    for identifier in sorted((asked.keys() - answered) | current_pending.keys()):
+        result[f"excel_r{identifier[1:4]}"].append(
+            (identifier, *(current_pending.get(identifier) or asked[identifier])))
+    return result
 
 
 def saved_answers(codes: set[str]) -> dict[str, list[tuple[str, str, str, str]]]:
@@ -94,6 +149,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("codes", nargs="+", help="Exact source codes such as excel_r354")
     parser.add_argument("--report", type=Path, help="Existing user-run report directory to summarize")
+    parser.add_argument("--require-answered", action="store_true",
+                        help="Exit nonzero if any older workbook has a material unanswered question")
     args = parser.parse_args()
     specs = assigned_literal(ROOT / "src/wujiang/tactical/heroes/excel_roster_data.py", "EXCEL_HERO_SPECS")
     public = assigned_literal(ROOT / "src/wujiang/tactical/heroes/excel_roster.py", "IMPLEMENTED_EXCEL_HERO_CODES")
@@ -101,10 +158,13 @@ def main() -> None:
     archive = json.loads((ROOT / "docs/武将设计思想.json").read_text(encoding="utf-8-sig"))
     designs = {entry["code"]: entry for entry in archive["heroes"]}
     answers = saved_answers(set(args.codes))
+    older_pending = legacy_question_status(set(args.codes))
     for code, design in designs.items():
-        if code in answers and "questionnaire_items" in design:
-            current_ids = {item["id"] for item in design["questionnaire_items"]}
-            answers[code] = [entry for entry in answers[code] if entry[0] in current_ids]
+        items = design.get("questionnaire_items")
+        if code in answers and isinstance(items, list):
+            current_ids = {item["id"] for item in items if isinstance(item, dict) and "id" in item}
+            if current_ids:
+                answers[code] = [entry for entry in answers[code] if entry[0] in current_ids]
     for code in args.codes:
         spec = by_code.get(code)
         if spec is None:
@@ -118,10 +178,15 @@ def main() -> None:
         print(f"  saved questions: {len(answers[code])}")
         for identifier, question, options, answer in answers[code]:
             print(f"    {identifier}: {question} | {options} | answer={answer or '(none)'}")
+        print(f"  older unanswered questions: {len(older_pending[code])}")
+        for identifier, source, question, options, filename in older_pending[code]:
+            print(f"    {identifier} in {filename}: source={source} | question={question} | options={options}")
         print(f"  design: {designs[code].get('review_status', 'present') if code in designs else 'missing'}")
     print(f"Public Excel: {len(public)}/{len(by_code)}; remaining: {len(by_code) - len(public)}")
     if args.report:
         report_excerpt(args.report if args.report.is_absolute() else ROOT / args.report)
+    if args.require_answered and any(older_pending.values()):
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

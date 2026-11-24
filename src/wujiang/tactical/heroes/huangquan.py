@@ -15,8 +15,8 @@ class TripleSpeedStatus(StatusEffect):
     def modify_stat(self, stat_name: str, value: float) -> float:
         return value * 3 if stat_name == "speed" else value
 
-    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
-        if self.owner is not None and ended_player_id == self.owner.player_id:
+    def on_owner_turn_end(self, battle: Battle) -> None:
+        if self.owner is not None:
             self.owner.remove_status(self, battle)
 
 

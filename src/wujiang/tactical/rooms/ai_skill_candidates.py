@@ -84,9 +84,13 @@ class SkillCandidateBuilder:
             self.services._CANDIDATE_PLAN_SERVICES, pre_scored, prequalified_payloads)
         candidates: list[self.services.AICandidate] = []
         selection_mode = str((action.get("preview", {}) or {}).get("selection", {}).get("mode") or "")
+        field_requires_legality = any(
+            effect.ai_requires_skill_candidate_legality(battle, actor, skill)
+            for effect in battle.field_effects
+        )
         for payload in payloads:
             generated_from_preview = bool(payload.get("cells")) and selection_mode in {"pattern_cells", "choice_pattern", ""}
-            needs_explicit_legality = skill.ai_candidate_requires_explicit_legality
+            needs_explicit_legality = skill.ai_candidate_requires_explicit_legality or field_requires_legality
             if (needs_explicit_legality or not generated_from_preview) and not self.services.payload_is_legal(battle, payload):
                 continue
             if self.should_throttle_unlimited_nonhostile_skill(battle, actor, action, payload):

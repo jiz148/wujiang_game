@@ -8,6 +8,7 @@ from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
 from wujiang.tactical.rooms.ai_targets import living_hostile_combatants
 from wujiang.tactical.rooms.ai_damage_probes import (
     DamageImpact, estimate_attack_damage, estimate_skill_damage,
+    estimate_skill_non_hp_value, has_non_hp_damage_value,
     probe_attack_damage_impact, probe_skill_damage_impact,
     probe_skill_raw_damage_impact, probe_target_effect_impact,
     status_impact_signature, unit_impact_signature,
@@ -286,6 +287,11 @@ class AIEarlyEffectScoring:
                 half_ignore_shield=half_ignore_shield,
             )
             score += damage * 100.0
+            if has_non_hp_damage_value(unit):
+                score += estimate_skill_non_hp_value(
+                    battle, actor, skill, payload, unit, attack_power,
+                    cells=cells, ignore_shield=ignore_shield,
+                    half_ignore_shield=half_ignore_shield)
             score += self.services.hostile_unit_value(unit) * 0.5
             if damage >= unit.current_hp - 1e-9:
                 score += 90.0

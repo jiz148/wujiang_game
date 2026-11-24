@@ -8,7 +8,28 @@ class BattleChainMixin:
     """A cohesive Battle responsibility with no independent state."""
 
     def queue_followup_action(self, queued_action: QueuedAction) -> None:
-        self.pending_followup_actions.append(queued_action)
+        # A reaction may declare a new, independently chainable action before
+        # the action it answered. Its own followups must also finish first.
+        resume_at = next((index for index, pending in enumerate(self.pending_followup_actions)
+                          if pending.payload.get("_resume_after_reaction_action")), None)
+        if resume_at is None:
+            self.pending_followup_actions.append(queued_action)
+        else:
+            priority_at = getattr(self, "_priority_followup_insert_at", None)
+            if priority_at is not None:
+                queued_action.payload["_before_reaction_source_action"] = True
+                self.pending_followup_actions.insert(priority_at, queued_action)
+                self._priority_followup_insert_at = priority_at + 1
+            else:
+                self.pending_followup_actions.insert(resume_at, queued_action)
+
+    def queue_before_reaction_source(self, queued_action: QueuedAction) -> None:
+        """Give a reaction's newly declared effect its own chain before the source."""
+        pending = getattr(self, "_before_reaction_source_actions", None)
+        if pending is None:
+            pending = self._before_reaction_source_actions = []
+        queued_action.payload["_before_reaction_source_action"] = True
+        pending.append(queued_action)
 
 
     def build_skill_effect_action(
@@ -37,8 +58,13 @@ class BattleChainMixin:
         resolved_payload["effect_code"] = effect_code
         if self.resolving_action is not None:
             resolved_payload.setdefault("declaration_id", self.resolving_action.payload.get("declaration_id"))
+            if self.resolving_action.payload.get("declared_source_range") is not None:
+                resolved_payload.setdefault("declared_source_range",
+                                            self.resolving_action.payload["declared_source_range"])
             resolved_payload.setdefault("origin_action_type", self.resolving_action.payload.get(
                 "origin_action_type", self.resolving_action.action_type))
+            resolved_payload.setdefault("origin_skill_code", self.resolving_action.payload.get(
+                "origin_skill_code") or self.resolving_action.payload.get("skill_code") or "")
         if actor.position is not None:
             resolved_payload.setdefault("declared_source_x", actor.position.x)
             resolved_payload.setdefault("declared_source_y", actor.position.y)
@@ -124,7 +150,18 @@ class BattleChainMixin:
         self._draining_followup_actions = True
         try:
             while self.pending_chain is None and self.pending_followup_actions:
-                self.present_reaction_window_or_resolve(self.pending_followup_actions.popleft())
+                queued = self.pending_followup_actions.popleft()
+                if queued.payload.pop("_resume_after_reaction_action", False):
+                    if self.winner is None:
+                        self.resolve_queued_action(queued)
+                else:
+                    previous_priority = getattr(self, "_priority_followup_insert_at", None)
+                    if queued.payload.get("_before_reaction_source_action"):
+                        self._priority_followup_insert_at = 0
+                    try:
+                        self.present_reaction_window_or_resolve(queued)
+                    finally:
+                        self._priority_followup_insert_at = previous_priority
         finally:
             self._draining_followup_actions = False
         if (self._pending_end_turn_after_followups and self.pending_chain is None
@@ -136,7 +173,16 @@ class BattleChainMixin:
             ending_player = self._pending_turn_end_after_effects_player_id
             self._pending_turn_end_after_effects_player_id = None
             self.complete_turn_end_after_effects(ending_player)
+        if (self._pending_turn_advance_after_hell_rebirth and not self.pending_respawn_unit_ids
+                and self.pending_chain is None and not self.pending_followup_actions):
+            self._pending_turn_advance_after_hell_rebirth = False
+            self.advance_turn_slot_index()
+            self.start_current_turn()
         if self.pending_chain is None and not self.pending_followup_actions:
+            for unit in self.all_units():
+                for status in list(unit.statuses):
+                    if getattr(status, "expire_after_followup_tree", False):
+                        unit.remove_status(status, self)
             self.check_win_condition()
 
 
@@ -168,8 +214,18 @@ class BattleChainMixin:
                                             if (unit.player_id != actor.player_id or
                                                 int(queued_action.payload.get("separate_attack_index", 0)) == 0)
                                             and unit.unit_id not in state.get("seen", ())]
+        if (queued_action.action_type == "attack"
+                and not self.basic_attack_has_effect_beyond_action_cost(queued_action)):
+            self.resolve_queued_action(queued_action)
+            self.advance_followup_actions()
+            return
         with self.suppress_logs() if self.queued_action_hides_logs(queued_action) else nullcontext():
-            window = self.create_reaction_window(queued_action)
+            previous_opening = getattr(self, "_opening_reaction_action", None)
+            self._opening_reaction_action = queued_action
+            try:
+                window = self.create_reaction_window(queued_action)
+            finally:
+                self._opening_reaction_action = previous_opening
             if window is None:
                 if queued_action.speed < 3 and queued_action.hostile and queued_action.target_unit_ids:
                     target_names = "、".join(unit.name for unit_id in queued_action.target_unit_ids
@@ -353,6 +409,7 @@ class BattleChainMixin:
             self._skill_effect_receipts.pop(resolution_token, None)
             # One-effect defenses remain through all hooks, then expire even without a reaction window.
             declaration_id = queued_action.payload.get("declaration_id")
+            getattr(self, "_controlled_action_ids", set()).discard(str(declaration_id or ""))
             for unit in {unit.unit_id: unit for unit in [*self.all_units(), *self.destroyed_units]}.values():
                 for status in list(unit.statuses):
                     if (getattr(status, "expires_after_action_token", None) == resolution_token
@@ -397,6 +454,11 @@ class BattleChainMixin:
                         redirect = getattr(component, "redirect_queued_action", None)
                         if callable(redirect):
                             redirect(self, queued_action)
+            if queued_action.action_type in {"attack", "skill"}:
+                reason = next((reason for component in actor.iter_components()
+                               if (reason := component.declared_action_failure_reason(self, queued_action))), None)
+                if reason:
+                    queued_action.payload["action_failed_by_effect"] = reason
             self.emit_visual_event_for_queued_action(actor, queued_action)
             payload = queued_action.payload
             if payload.get("action_failed_by_target_redirect"):
@@ -432,14 +494,14 @@ class BattleChainMixin:
                     actor.notify_basic_attack_finished(self, payload, [], missed=True)
                     self.log(f"{actor.name} 的已声明普攻因行动受限而未命中。")
                     return
-                if payload.get("action_failed_by_wuchang_mist"):
+                if payload.get("action_failed_by_wuchang_mist") or payload.get("action_failed_by_effect"):
                     payload["basic_attack_cancelled"] = True
                     attack_cost = int(payload.get("attack_cost", 1))
                     actor.attacks_used += attack_cost
                     actor.actions_taken_this_turn.append("attack")
                     actor.consume_attack_attempt_buffs(self)
                     actor.notify_basic_attack_finished(self, payload, [], missed=True)
-                    self.log(f"{actor.name} 的攻击因【无常之雾】失败。")
+                    self.log(f"{actor.name} 的攻击因【{payload.get('action_failed_by_effect') or '无常之雾'}】失败。")
                     return
                 if not all(component.before_basic_attack_resolution(self, actor, payload) for component in list(actor.iter_components())):
                     payload["basic_attack_cancelled"] = True
@@ -488,17 +550,18 @@ class BattleChainMixin:
                         actor.notify_basic_attack_finished(self, payload, [], missed=True)
                         return
                 else:
-                    target = self.effect_recipient(self.get_unit(payload["target_unit_id"]))
+                    target = self.basic_attack_recipient(actor, self.get_unit(payload["target_unit_id"]), payload)
                 self.resolve_from_declared_origin(actor, payload, lambda: self.basic_attack_with_payload(actor, target, payload))
                 return
             if queued_action.action_type == "skill":
-                if (payload.get("action_failed_by_wuchang_mist") or payload.get("action_failed_by_floating_crane")
+                if (payload.get("action_failed_by_effect") or payload.get("action_failed_by_wuchang_mist") or payload.get("action_failed_by_floating_crane")
                         or payload.get("action_failed_by_synergy")):
                     skill = actor.get_skill(payload["skill_code"])
                     skill.on_target_missed(self, actor, payload)
                     skill.finalize_use(self, actor)
                     actor.actions_taken_this_turn.append(f"skill:{skill.code}")
-                    weather_name = ("无常之雾" if payload.get("action_failed_by_wuchang_mist") else
+                    weather_name = (str(payload["action_failed_by_effect"]) if payload.get("action_failed_by_effect") else
+                                    "无常之雾" if payload.get("action_failed_by_wuchang_mist") else
                                     "浮鹤城" if payload.get("action_failed_by_floating_crane") else "钢羁绊")
                     self.log(f"{actor.name} 的【{skill.name}】因【{weather_name}】失败。")
                     return
@@ -521,6 +584,13 @@ class BattleChainMixin:
                 source_action = self.source_action_for_reaction(queued_action)
                 reaction_payload = dict(payload)
                 skill = actor.get_skill(payload["action_code"])
+                if any(component.blocks_reaction_resolution(self, queued_action)
+                       for component in list(actor.iter_components())):
+                    skill.finalize_use(self, actor)
+                    self.log_public_event(
+                        f"{actor.name} 的【{skill.name}】被无效化。", source=actor,
+                    )
+                    return
                 if not skill.declared_reaction_landing_valid(self, actor, payload):
                     skill.finalize_use(self, actor)
                     self.log(f"{actor.name} 的【{skill.name}】因之前的连锁改变落点而落空。")
@@ -557,6 +627,12 @@ class BattleChainMixin:
         self.enforce_sandstorm_stealth_rules()
         queued_action = self.build_queued_action(payload)
         actor = self.get_unit(queued_action.actor_id)
+        if (getattr(self, "_controlled_action_actor_id", None) == actor.unit_id
+                and queued_action.action_type in {"move", "attack", "skill"}):
+            controlled = getattr(self, "_controlled_action_ids", None)
+            if controlled is None:
+                controlled = self._controlled_action_ids = set()
+            controlled.add(str(queued_action.payload["declaration_id"]))
         with self.suppress_logs() if self.queued_action_hides_logs(queued_action) else nullcontext():
             reaction_window_timing = "before"
             if queued_action.action_type == "skill":
@@ -577,7 +653,7 @@ class BattleChainMixin:
                     if target is not None:
                         for component in list(target.iter_components()):
                             component.on_target_action_declared(self, actor, queued_action.action_type, queued_action.payload)
-            if (queued_action.payload.get("action_failed_by_wuchang_mist") or queued_action.payload.get("action_failed_by_floating_crane")
+            if (queued_action.payload.get("action_failed_by_effect") or queued_action.payload.get("action_failed_by_wuchang_mist") or queued_action.payload.get("action_failed_by_floating_crane")
                     or queued_action.payload.get("action_failed_by_synergy")
                     or (queued_action.action_type == "skill" and reaction_window_timing == "after")):
                 self.resolve_queued_action(queued_action)

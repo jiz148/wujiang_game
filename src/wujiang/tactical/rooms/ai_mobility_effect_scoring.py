@@ -220,12 +220,28 @@ class AIMobilityEffectScoring:
         return {unit.unit_id: (unit.current_hp, unit.current_mana, unit.total_shields(), unit.dodge_charges,
                               unit.alive, unit.position, self.services.reviewed_r17_position_value(battle, actor, unit)) for unit in units}
 
+    @staticmethod
+    def non_hp_effect_baselines(units: list[Unit]) -> dict[str, list[tuple[Any, Any]]]:
+        result = {}
+        for unit in units:
+            hooks = [(component, snapshot()) for component in unit.iter_components()
+                     if (snapshot := getattr(component, "ai_non_hp_effect_snapshot", None)) is not None]
+            if hooks:
+                result[unit.unit_id] = hooks
+        return result
+
+    @staticmethod
+    def non_hp_effect_value(unit: Unit, baselines: dict[str, list[tuple[Any, Any]]]) -> float:
+        return sum(component.ai_non_hp_effect_score(before)
+                   for component, before in baselines.get(unit.unit_id, ()))
+
 
     def reviewed_r17_effect_score(self, battle: Battle, actor: Unit, skill: Any, payload: dict[str, Any], profile: DifficultyProfile) -> float:
         with ai_probe_rollback(battle):
             units = list(battle.all_units())
             prepare_position_values(battle, actor, units, for_baseline=True)
             before = self.services.reviewed_effect_baseline(battle, actor, units)
+            non_hp_before = self.non_hp_effect_baselines(units)
             try:
                 queued = battle.build_queued_action(payload)
                 battle.prepay_skill_resources(skill, actor, queued.payload)
@@ -239,6 +255,7 @@ class AIMobilityEffectScoring:
                 hp, mana, shields, dodges, alive, position, position_value = before[unit.unit_id]
                 hp_loss = hp - unit.current_hp
                 value = hp_loss * 100.0 + (mana - unit.current_mana) * 24.0
+                value += self.non_hp_effect_value(unit, non_hp_before)
                 value += max(0, shields - unit.total_shields()) * 20.0 + max(0, dodges - unit.dodge_charges) * 12.0
                 if alive and self.services.scored_death_probability(unit) > 0:
                     value += (90.0 * self.services.scored_death_probability(unit) if direct_scoring() else 90.0)
@@ -309,7 +326,19 @@ class AIMobilityEffectScoring:
         owned_score = skill.ai_direct_effect_score(battle, actor, payload)
         if owned_score is not None:
             return owned_score
+        has_non_hp_effects = False
         if direct_scoring() and os.environ.get('WUJIANG_AI_LAZY_POSITION_BASELINE', '1') != '0':
+            tracked = {unit.unit_id for unit in battle.all_units()
+                       if any(getattr(component, "ai_non_hp_effect_snapshot", None) is not None
+                              for component in unit.iter_components())}
+            if tracked:
+                try:
+                    has_non_hp_effects = any(unit.unit_id in tracked for unit in
+                                             self.services.skill_effect_units(battle, actor, skill, payload))
+                except (ActionError, KeyError, TypeError, ValueError):
+                    has_non_hp_effects = True
+        if (not has_non_hp_effects and direct_scoring()
+                and os.environ.get('WUJIANG_AI_LAZY_POSITION_BASELINE', '1') != '0'):
             from wujiang.tactical.settlement_reuse import try_area_score
             reused = try_area_score(self,battle,actor,payload,'r18',skill)
             if reused is not None:
@@ -340,6 +369,7 @@ class AIMobilityEffectScoring:
                                     (unit.current_hp, unit.current_mana, unit.total_shields(), unit.dodge_charges,
                                      unit.alive, unit.position, None,
                                      bool(getattr(unit.get_status('毁灭电击'), 'pending', False))) for unit in units})
+            non_hp_before = self.non_hp_effect_baselines(units)
             points = actor.mana_points
             pressure = 0.0
             try:
@@ -373,8 +403,10 @@ class AIMobilityEffectScoring:
                 hp, mana, shields, dodges, alive, position, position_value, pending = before[unit.unit_id]
                 hp_loss = hp - unit.current_hp
                 contribution, hostile = self._r18_damage_unit_value(actor,unit,before[unit.unit_id],hp_loss)
+                non_hp_value = self.non_hp_effect_value(unit, non_hp_before)
+                contribution += non_hp_value if hostile else -non_hp_value * 1.1
                 score += contribution
-                changed_enemy |= hostile and (hp_loss > 0 or shields > unit.total_shields())
+                changed_enemy |= hostile and (hp_loss > 0 or shields > unit.total_shields() or non_hp_value > 0)
                 if unit.position != position:
                     delta = self.services.reviewed_r17_position_value(battle, actor, unit) - position_value
                     score += -delta if hostile else delta

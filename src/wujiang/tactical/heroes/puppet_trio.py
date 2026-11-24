@@ -8,7 +8,12 @@ from wujiang.tactical.prediction import random
 from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, Position, Skill, StatusEffect, Unit,
 )
-from wujiang.tactical.heroes.common import payload_direction
+from wujiang.tactical.heroes.common import (
+    match_payload_pattern, pattern_selection_preview, payload_direction, positions_to_dict,
+)
+from wujiang.tactical.heroes.mechanics.directional_attack_area import (
+    ordinary_attack_areas, queue_repeated_basic_attacks,
+)
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS, square_around_cells
 from wujiang.tactical.heroes.mechanics.next_five_effects import apply_piercing_status_effect
 from wujiang.tactical.heroes.mechanics.puppet_equipment import PuppetEquipmentTrait, PuppetHostStatus
@@ -212,52 +217,73 @@ class IndianDollEquipmentTrait(PuppetEquipmentTrait):
 class FrenzyAxeSkill(Skill):
     """A committed direction with three independently defended attack segments."""
     ai_payload_value_owned = True
+    ai_enemy_impact_requirement = False
+    target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
         super().__init__("frenzy_axe", "狂躁之斧", "2轮一次；选一个方向连续攻击3次。",
-                         cooldown_turns=2, target_mode="cell", direction_mode="required")
+                         cooldown_turns=2, target_mode="cell")
 
     def _direction(self, actor: Unit, payload: dict[str, Any]) -> tuple[int, int]:
         return payload_direction(payload)
 
-    def _line(self, battle: Battle, actor: Unit, direction: tuple[int, int]) -> list[Position]:
-        assert actor.position is not None
-        return battle.line_positions(actor.position, direction, actor.targeting_range())
+    def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
+        return ordinary_attack_areas(battle, actor)
+
+    def chosen_cells(self, battle: Battle, actor: Unit,
+                     payload: dict[str, Any]) -> list[Position]:
+        declared = battle.payload_positions(payload, "declared_frenzy_axe_cells")
+        if declared:
+            return declared
+        if payload.get("cells"):
+            return match_payload_pattern(payload, self.patterns(battle, actor))
+        if payload.get("direction") and actor.position is not None:
+            direction = self._direction(actor, payload)
+            line = battle.line_positions(actor.position, direction, actor.targeting_range())
+            for cell in line:
+                for area in self.patterns(battle, actor):
+                    if cell in area:
+                        return area
+        raise ActionError("请选择当前普攻形状内的一处攻击面积。")
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if payload and ("direction" in payload or "dx" in payload):
+        if payload and ("direction" in payload or "cells" in payload):
             try:
                 return ((True, "") if self.get_target_units_for_payload(battle, actor, payload)
-                        else (False, "该方向没有可攻击单位。"))
+                        else (False, "所选攻击面积没有可攻击单位。"))
             except (ActionError, KeyError, TypeError, ValueError):
-                return False, "请选择合法攻击方向。"
-        return ((True, "") if any(battle.effect_units_at_cells(self._line(battle, actor, direction))
-                                for direction in ALL_DIRECTIONS)
-                else (False, "周围没有可攻击方向。"))
+                return False, "请选择合法攻击面积。"
+        return (True, "") if self.patterns(battle, actor) else (False, "周围没有可攻击方向。")
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        cells = [cell for direction in ALL_DIRECTIONS for cell in self._line(battle, actor, direction)]
-        return {"cells": [cell.to_dict() for cell in cells], "target_unit_ids": [],
-                "secondary_cells": [], "requires_target": True}
+        result = pattern_selection_preview(self.patterns(battle, actor))
+        result.update({"target_unit_ids": [], "secondary_cells": [], "requires_target": True})
+        return result
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
-        return self._line(battle, actor, self._direction(actor, payload))
+        return self.chosen_cells(battle, actor, payload)
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
         return battle.effect_units_at_cells(self.get_target_cells_for_payload(battle, actor, payload))
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        line = self.get_target_cells_for_payload(battle, actor, payload)
-        for index in range(3):
-            battle.queue_area_damage_effect(actor=actor, display_name="狂躁之斧", cells=line,
-                attack_power=actor.stat("attack"), tags={"attack", "frenzy_axe"},
-                refresh_cell_targets=True, segment_index=index + 1, segment_count=3)
+        queue_repeated_basic_attacks(battle, actor,
+                                     cells=self.get_target_cells_for_payload(battle, actor, payload),
+                                     count=3, name=self.name, code=self.code)
+
+    def ai_payload_candidates(self, battle: Battle, actor: Unit,
+                              action: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
+                 "cells": positions_to_dict(cells)} for cells in self.patterns(battle, actor)]
+
+    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
+        return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload) or -1000.0
@@ -268,8 +294,7 @@ class FrenzyAxeSkill(Skill):
         if targets is None:
             return None
         return any(target.player_id != actor.player_id
-                   and (not target.magic_immunity or self.ignores_magic_immunity_for_payload(
-                       battle, actor, payload))
+                   and not target.physical_immunity
                    for target in targets)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float | None:
@@ -280,8 +305,7 @@ class FrenzyAxeSkill(Skill):
         score = sum((1 if target.player_id != actor.player_id else -1.3)
                     * _area_hit_value(battle, target, actor.stat("attack"), cells, 3)
                     for target in battle.effect_units_at_cells(cells)
-                    if not target.magic_immunity or self.ignores_magic_immunity_for_payload(
-                        battle, actor, payload))
+                    if not target.physical_immunity)
         return score - 14
 
 

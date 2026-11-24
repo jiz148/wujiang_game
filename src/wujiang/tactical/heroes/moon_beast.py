@@ -19,7 +19,7 @@ def _present(unit: Unit | None) -> bool:
 
 class MoonRallyStatus(StatusEffect):
     def __init__(self, triggered_turn: int) -> None:
-        super().__init__("月面集结", "邻近敌方每次声明技能，攻+1至下次本队回合末。",
+        super().__init__("月面集结", "邻近敌方每次声明技能，攻+1至本单位下次己方回合末。",
                          duration=1)
         self.triggered_turn = triggered_turn
 
@@ -27,12 +27,7 @@ class MoonRallyStatus(StatusEffect):
         return value + 1 if stat_name == "attack" else value
 
     def on_owner_turn_end(self, battle: Battle) -> None:
-        # The source says next team turn, which may belong to another ally.
-        return None
-
-    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
-        if (self.owner is not None and ended_player_id == self.owner.player_id
-                and battle.turn_number > self.triggered_turn):
+        if self.owner is not None and battle.turn_number > self.triggered_turn:
             self.owner.remove_status(self, battle)
 
 

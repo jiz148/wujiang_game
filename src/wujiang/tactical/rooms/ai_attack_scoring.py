@@ -6,6 +6,7 @@ from typing import Any, Callable, Iterable, Optional, Protocol
 from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
 from wujiang.tactical.rooms.ai_damage_probes import (
     DamageImpact, estimate_attack_damage, estimate_skill_damage,
+    estimate_attack_non_hp_value, has_non_hp_damage_value,
     probe_attack_damage_impact, probe_skill_damage_impact,
     probe_skill_raw_damage_impact, probe_target_effect_impact,
     status_impact_signature, unit_impact_signature,
@@ -242,6 +243,10 @@ class AIAttackScoring:
                     area_cell_hits=hit_count,
                 )
                 score += min(target.current_hp, expected_damage) * 100.0
+                if has_non_hp_damage_value(target):
+                    score += estimate_attack_non_hp_value(
+                        battle, actor, target, resolved_payload,
+                        attack_power=attack_power, area_cell_hits=hit_count)
                 if attack_policy is not None:
                     score += attack_policy.area_hit_bonus(battle, actor, target, expected_damage, area_state)
                 area_hit_bonus = getattr(actor, "ai_area_hit_bonus", None)
@@ -282,6 +287,10 @@ class AIAttackScoring:
             return ((650.0 if required is not None and required.unit_id == target.unit_id else -1000.0)
                     - self.services.friendly_fire_penalty(target) - min(expected_damage, target.current_hp) * 120.0)
         score = min(expected_damage, target.current_hp) * 100.0
+        if has_non_hp_damage_value(target):
+            score += estimate_attack_non_hp_value(
+                battle, actor, target, payload,
+                attack_power=attack_power, area_cell_hits=hit_count)
         if self.services.scored_kill_probability(expected_damage, target.current_hp - 1e-9) > 0:
             score += 95.0 * self.services.scored_kill_probability(expected_damage, target.current_hp - 1e-9)
         score += self.services.hostile_unit_value(target) * 0.8

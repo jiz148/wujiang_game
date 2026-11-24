@@ -520,8 +520,8 @@ class RoomBPMixin:
         candidates = self._bp_candidates(kind, team)
         context = self._bp_context(team if kind == "pick" else 3 - team)
         store = runtime.MATCH_HISTORY_STORE
-        contextual = store.bp_rates(*context, fallback=True)
-        broad = store.bp_results(context[0])
+        contextual = store.bp_rates(context[1], context[2], fallback=True)
+        broad = store.bp_results()
 
         def score(code):
             prior = broad.get(code, {})
@@ -774,9 +774,9 @@ class RoomBPMixin:
             from wujiang.platform.http import runtime
             team = step[1] if step[0] == "pick" else 3 - step[1]
             context = self._bp_context(team)
-            rates["overall"] = runtime.MATCH_HISTORY_STORE.bp_rates(*context, fallback=True)
+            rates["overall"] = runtime.MATCH_HISTORY_STORE.bp_rates(context[1], context[2], fallback=True)
             if viewer and viewer.account_user_id is not None:
-                rates["personal"] = runtime.MATCH_HISTORY_STORE.bp_rates(*context, user_id=viewer.account_user_id, fallback=True)
+                rates["personal"] = runtime.MATCH_HISTORY_STORE.bp_rates(context[1], context[2], user_id=viewer.account_user_id, fallback=True)
         return {
             "rates": rates,
             "team_size": self.bp_team_size,

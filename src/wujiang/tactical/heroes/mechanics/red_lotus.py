@@ -8,8 +8,11 @@ from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HeroUnit
 from wujiang.tactical.engine.core import TargetContext
 from wujiang.tactical.engine.core import Trait
+from wujiang.tactical.engine import core as engine_core
+from wujiang.tactical.query_purity import readonly_query_methods
 
 
+@readonly_query_methods('modify_stat',dependencies=((Battle,'destroyed_hero_count'),(engine_core,'is_army_soldier')))
 class RedLotusDestroyedHeroesTrait(Trait):
     def __init__(self) -> None:
         super().__init__("破坏武将攻守成长", "双方每有一个被破坏的武将本体，自身攻、守随时 +1。")
@@ -48,6 +51,7 @@ class RedLotusSkillDamageImmunityTrait(Trait):
         )
 
 
+@readonly_query_methods('basic_attack_payload_metadata')
 class RedLotusUnevadableAttackTrait(Trait):
     def __init__(self) -> None:
         super().__init__("普攻无法被回避", "自身普攻无法被回避，且不会消耗目标的回避次数。")

@@ -12,6 +12,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 REPORT=ROOT/'reports/ai-general-evaluation-20261120'
+LATEST_REPORT=ROOT/'reports/ai-move-checkpoints-20261121'
 OLD_CASES=['equipped-electronic-24','chess-electronic-24','electronic-24','chess-hell-24','standard-24',
            'reaction-electronic-24','swap-electronic-24','swap-hell-24','teleport-electronic-24']
 KEYWORDS={'summons':('召唤',),'area':('周围','范围','×','*'),'mobility':('位移','瞬移','交换','移动'),
@@ -21,6 +22,9 @@ KEYWORDS={'summons':('召唤',),'area':('周围','范围','×','*'),'mobility':(
 
 
 def cases():
+    saved=LATEST_REPORT/'validated-cases.json'
+    if saved.is_file():
+        return json.loads(saved.read_text(encoding='utf-8'))['cases']
     new=sorted(p.name.removesuffix('-fixture.json') for p in (REPORT/'fixtures').glob('*-fixture.json')
                if p.name!='autochess-history-24-fixture.json')
     return OLD_CASES+new
@@ -34,7 +38,10 @@ def coverage(rotation):
     present,actors=set(),set()
     fixtures=[]
     for name in cases()[len(OLD_CASES):]:
-        data=json.loads((REPORT/'fixtures'/(name+'-fixture.json')).read_text(encoding='utf-8'))
+        filename=name+'-fixture.json'
+        path=LATEST_REPORT/'fixtures'/filename
+        if not path.is_file():path=REPORT/'fixtures'/filename
+        data=json.loads(path.read_text(encoding='utf-8'))
         present.update(h['code'] for h in data['heroes']);actors.add(data['actor'])
         fixtures.append({'case':name,'units':data['actual_units'],'actor':data['actor'],
                          'clones':data.get('clones',0),'dead_history':data.get('dead_history',0),
@@ -67,15 +74,19 @@ def main():
     args=parser.parse_args()
     if args.coverage:
         data=coverage(args.rotation)
-        (REPORT/'coverage.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
+        output=LATEST_REPORT if (LATEST_REPORT/'validated-cases.json').is_file() else REPORT
+        (output/'coverage.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
         print(json.dumps({k:v for k,v in data.items() if k not in ('inventory','next_actor_rotation','fixtures')},ensure_ascii=True))
     elif args.case:
         env=os.environ.copy()
         replay_report=REPORT
+        if (LATEST_REPORT/'validated-cases.json').is_file():replay_report=LATEST_REPORT
         label='before-final' if args.source=='before' else 'verified' if args.source=='verified' else 'manual'
         if args.source=='verified':
             latest=ROOT/'reports/ai-position-purity-20261120'
-            if (latest/'validated-release').is_dir():
+            if (LATEST_REPORT/'verified-head').is_dir():
+                env['AI_BENCH_SOURCE']=str(LATEST_REPORT/'verified-head')
+            elif (latest/'validated-release').is_dir():
                 replay_report=latest
                 env['AI_BENCH_SOURCE']=str(latest/'validated-release')
             else:

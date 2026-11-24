@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from wujiang.tactical.skill_damage_catalog import DAMAGING_SKILL_CODES
+
 AI_DIFFICULTIES = {"easy", "standard", "aggressive"}
 
 SUPPORT_HERO_CODES = {"blood_eater", "ellie", "bard", "element_hunter", "chanter", "excel_r139", "excel_r031"}
@@ -82,82 +84,6 @@ MOVE_SKILL_CODES.update({"true_red_free_leap", "true_red_free_dash"})
 MOVE_SKILL_CODES.add("electronic_storm")
 MOVE_SKILL_CODES.update({"surprise_step", "gentleman_duel"})
 AREA_ESCAPE_REACTION_CODES = {"evasion", "backstep_shot", "card_transposition", "shadow_counter", "ghost_step"}
-DAMAGING_SKILL_CODES = {
-    "gale_halberd", "black_night_shadow",
-    "shield_charge", "barbarian_axe", "barbarian_harass", "barbarian_harass_free",
-    "shield_sweep", "shield_volley",
-    "shield_flat_shot",
-    "shield_lob",
-    "ancient_cursed_rust",
-    "ancient_jaw",
-    "ancient_arm",
-    "hell_dragon_fire",
-    "hell_orb",
-    "hell_orb_free",
-    "hell_spear",
-    "hell_spear_free",
-    "hell_ranged_spear",
-    "hell_ranged_spear_free",
-    "paralyzing_glove",
-    "machine_gun",
-    "pierce",
-    "chess_synergy_pierce",
-    "complete_burn",
-    "blizzard",
-    "great_funeral",
-    "judgment_fire",
-    "rending",
-    "wind_sand",
-    "crazy_sand",
-    "dragon_breath",
-    "rock_cannon",
-    "remote_dragon_breath",
-    "water_wave_cannon",
-    "apocalypse",
-    "missile",
-    "laser",
-    "magnetic_wave",
-    "dragon_slash",
-    "whirlwind_attack",
-    "lao_wave_bullet",
-    "lao_mage_hand",
-    "demon_blade",
-    "nuclear_mutation",
-    "gravity_field",
-    "migratory_bird_mark",
-    "deadly_bow",
-    "large_pierce_plus",
-    "large_pierce",
-    "hundred_bird_burial",
-    "remi_chaos",
-    "black_cat_paw",
-    "nian_large_dragon_breath",
-    "nian_roar",
-    "kaiser_fist",
-    "fuma_shuriken",
-    "fantasy_move",
-    "undead_boy_devour",
-    "illumination_light",
-    "hell_slash",
-    "vitality_blast",
-    "sun_slash",
-    "thor_heavy_hammer",
-    "thor_rage_impact",
-    "thor_destroy_lightning",
-    "beetle_spear",
-    "electronic_laser",
-    "solar_flame",
-    "solar_judgment",
-    "iron_chain_path",
-    "gladiator_claw",
-    "gladiator_gale",
-    "battle_hurricane",
-    "earth_shatter",
-    "bird_dash",
-    "bird_dash_free",
-    "tianyuan_breakthrough",
-    "great_crow_flock",
-}
 CONTROL_SKILL_CODES = {
     "great_feather_fan", "absolute_zero", "poison_feather",
     "curse",
@@ -209,7 +135,6 @@ REACTION_SHIELD_CODES = {
     "natsume_wind_wall",
     "floating_cannon_cover",
 }
-DAMAGING_SKILL_CODES.update({"frey_quick_flash", "frey_god_stab", "frey_lion_spear"})
 
 HOSTILE_EFFECT_SKILL_CODES = (
     CONTROL_SKILL_CODES

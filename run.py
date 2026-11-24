@@ -103,6 +103,8 @@ def configure_server_ai(scoring=None):
         "WUJIANG_AI_SETTLEMENT_REUSE": "1",
         "WUJIANG_AI_ATTACK_PROBE_REUSE": "1",
         "WUJIANG_AI_POSITION_QUERY_PURITY": "1",
+        "WUJIANG_AI_MOVE_CANDIDATE_BATCHES": "1",
+        "WUJIANG_AI_STORED_CHILD_CHECKPOINTS": "1",
         "WUJIANG_AI_PREDICTION_NATIVE": "1",
         "WUJIANG_AI_WORKERS": "4",
         "WUJIANG_AI_ATTACK_IDS": "1",

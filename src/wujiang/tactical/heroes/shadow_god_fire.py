@@ -296,14 +296,15 @@ class ShadowSummonedBurnField(BattleFieldEffect):
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         owner = battle.units.get(self.source_unit_id)
-        active = battle.current_turn_unit()
-        if (not _present(owner) or not owner.has_status("永火王召唤余焰")
-                or active is None or active.player_id == owner.player_id or not _present(active)):
+        if not _present(owner) or not owner.has_status("永火王召唤余焰"):
             return
-        battle.resolve_damage(DamageContext(
-            source=owner, target=active, attack_power=0, raw_damage=active.max_health / 4,
-            is_skill=False, action_name="永火王召唤余焰", tags={"shadow_summoned_burn"},
-        ))
+        for active in list(battle.current_turn_bundle_units(include_banished=False)):
+            if active.player_id == owner.player_id or not _present(active):
+                continue
+            battle.resolve_damage(DamageContext(
+                source=owner, target=active, attack_power=0, raw_damage=active.max_health / 4,
+                is_skill=False, action_name="永火王召唤余焰", tags={"shadow_summoned_burn"},
+            ))
 
 
 class ShadowSummonedBurnTrait(Trait):

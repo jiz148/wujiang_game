@@ -14,6 +14,7 @@ from typing import Any, Iterable, Optional
 
 from wujiang.tools.audit_review_packet import write_review_packet
 
+from wujiang.tactical.heroes.excel_roster import EXCEL_HERO_REGISTRY
 from wujiang.tactical.heroes.registry import create_hero
 from wujiang.tactical.rooms import ai as ai_policy
 from wujiang.tools.match_audit import DEFAULT_MAX_STEPS, parse_roster, sanitize_label, write_json
@@ -311,7 +312,7 @@ def analyze_target(
                 metrics["action_code_counts"][action_code(event)] += 1
                 metrics["decision_reason_counts"][str(event.get("reason") or "unknown")] += 1
                 metrics["actions_by_actor_code"][actor_code] += 1
-                if not bool(event.get("success", True)):
+                if not bool(event.get("success", True)) and not bool(event.get("blind_hidden_collision")):
                     metrics["failed_actions"] += 1
                 decision = event.get("decision") if isinstance(event.get("decision"), dict) else {}
                 if str(event.get("reason") or "") == "ai_turn":
@@ -546,10 +547,12 @@ def run_all_hero_deep_audit(
     design_path: Path = DEFAULT_DESIGN_PATH,
     resume: bool = False,
     regression_filter: str | None = None,
+    include_unlisted_targets: bool = False,
 ) -> Path:
     target_codes = [str(code) for code in targets]
     public_codes = set(public_hero_codes())
-    unknown_codes = [code for code in target_codes if code not in public_codes]
+    unknown_codes = [code for code in target_codes if code not in public_codes
+                     and (not include_unlisted_targets or code not in EXCEL_HERO_REGISTRY)]
     if not target_codes:
         raise ValueError("At least one audit target is required.")
     if unknown_codes:
@@ -589,10 +592,16 @@ def run_all_hero_deep_audit(
         label="all-hero-deep-audit",
         resume=resume,
         progress=True,
+        include_unlisted_targets=include_unlisted_targets,
     )
     summary = read_json(base.summary_path)
     findings = read_jsonl(base.findings_path)
     catalog = {str(hero["code"]): dict(hero) for hero in public_hero_catalog()}
+    if include_unlisted_targets:
+        for code in target_codes:
+            if code not in catalog:
+                unit = create_hero(code, 1)
+                catalog[code] = {"code": code, "name": unit.name}
     designs = load_design_profiles(design_path)
     reviews = [
         analyze_target(
@@ -639,6 +648,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         description="Audit every public hero with detailed AI traces, per-hero metrics, and design-intent comparison."
     )
     parser.add_argument("--targets", default=None, help="Comma-separated hero codes; defaults to every public hero.")
+    parser.add_argument("--include-unlisted-targets", action="store_true",
+                        help="Allow explicitly targeted registered Excel heroes in this audit only; do not publish them in the game roster.")
     parser.add_argument(
         "--current",
         action="store_true",
@@ -664,6 +675,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         parser.error("--current already selects the current review batch; do not combine it with --limit")
     if args.regression_filter and not args.targets:
         parser.error("--regression-filter requires explicit --targets so the focused run names its complete hero batch")
+    if args.include_unlisted_targets and not args.targets:
+        parser.error("--include-unlisted-targets requires explicit --targets")
     if args.regression_filter and not any(item.strip() for item in args.regression_filter.split(",")):
         parser.error("--regression-filter needs at least one non-empty pattern")
 
@@ -693,6 +706,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             design_path=args.design,
             resume=args.resume,
             regression_filter=args.regression_filter,
+            include_unlisted_targets=args.include_unlisted_targets,
         )
     except Exception:
         output_dir.mkdir(parents=True, exist_ok=True)

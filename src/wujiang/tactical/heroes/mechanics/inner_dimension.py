@@ -116,7 +116,62 @@ class KingsInsightField(BattleFieldEffect):
 
 class KingsInsightSkill(Skill):
     def ai_self_buff_score(self, context: AISkillScoreContext) -> float:
-        return context.shared.kings_insight_score(context)
+        from wujiang.tactical.heroes.ai_heuristics import damage_capability, present_enemies, ready_skills
+        battle, actor = context.battle, context.actor
+        if battle.has_weather("王者的看破") or actor.position is None:
+            return -1000.0
+        with context.probe_rollback():
+            attack_ready = not actor.cannot_attack and actor.attacks_used < actor.attack_actions_per_turn()
+            spells = [skill for skill in ready_skills(battle, actor)
+                      if (damage_capability(skill, context.is_damaging_skill) or skill.ai_always_hostile_effect)
+                      and (skill.max_uses_per_turn is None or skill.uses_this_turn < skill.max_uses_per_turn)
+                      and skill.mana_cost <= actor.current_mana]
+            if not attack_ready and not spells:
+                return -20.0
+            field = KingsInsightField(actor.player_id)
+            allies = list(battle.hero_units(actor.player_id))
+            move = actor.remaining_normal_move_distance(battle) if not actor.cannot_move and not actor.cannot_normal_move else 0
+            enemies = present_enemies(battle, actor)
+            score = 0.0
+
+            def reaction(unit):
+                return next((skill for skill in ready_skills(battle, unit, timings=('passive', 'reaction'))
+                             if skill.mana_cost <= unit.current_mana), None)
+
+            def observed(unit, skill, chance):
+                hp = unit.current_hp
+                mana = {ally.unit_id:ally.current_mana for ally in allies if ally.alive}
+                field.on_owner_action_declared(battle, "skill", {
+                    "unit_id":unit.unit_id, "skill_code":skill.code, "queued_resolution":True})
+                loss = hp - unit.current_hp
+                value = loss * (100.0 if unit.player_id != actor.player_id else -130.0)
+                # Unrelated unlimited-mana allies must not turn inf-inf into
+                # NaN or hide a finite Fei Wang's capped restoration.
+                value += sum(max(0.0, ally.current_mana - mana[ally.unit_id])
+                             for ally in allies if ally.alive and ally.unit_id in mana
+                             and ally.current_mana != mana[ally.unit_id]) * 16.0
+                return value * chance
+
+            for enemy in enemies:
+                skill = reaction(enemy)
+                if skill is None:
+                    continue
+                distance = battle.distance_between_units(actor, enemy)
+                reach = actor.targeting_range() + (2 if spells else 0)
+                if distance > reach + move:
+                    continue
+                immediate = battle.unit_target_in_range_and_line(actor, enemy, reach)
+                score += observed(enemy, skill, .8 if immediate else .4)
+            # Friendly defensive reactions are possible too; value their actual
+            # field loss, without predicting an entire hostile action tree.
+            for ally in allies:
+                if not ally.alive or ally.position is None:
+                    continue
+                skill = reaction(ally)
+                if skill is not None and any(battle.distance_between_units(enemy, ally)
+                        <= enemy.targeting_range() for enemy in enemies if enemy.alive):
+                    score += observed(ally, skill, .25)
+            return score + 28.0 if score > 10.0 else -20.0
 
     def __init__(self) -> None:
         super().__init__("kings_insight", "王者的看破", "普通技能：2 轮一次；本回合天气，非己方飞王使用被动技能血 -3/4，己方飞王魔 +2。", cooldown_turns=2, target_mode="self")

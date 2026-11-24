@@ -228,7 +228,7 @@ class RoomLobbyMixin:
                 self._reset_random_quotas_to_defaults()
             if self.mode == "autochess":
                 from wujiang.tactical.rooms.autochess import AutoChessState
-                self.autochess = AutoChessState(next_count)
+                self.autochess = AutoChessState(next_count, learning_enabled=True)
             self.invalidate_readiness()
             self.touch()
 
@@ -429,7 +429,7 @@ class RoomLobbyMixin:
                 for player_id in range(len(self.seats) + 1, AUTOCHESS_SEAT_COUNT + 1):
                     self.seats[player_id] = PlayerSeat(player_id=player_id, team_id=default_team_for_seat(player_id))
                 from wujiang.tactical.rooms.autochess import AutoChessState
-                self.autochess = AutoChessState(len(self.seats))
+                self.autochess = AutoChessState(len(self.seats), learning_enabled=True)
             else:
                 self.autochess = None
                 if previous_mode == "autochess":

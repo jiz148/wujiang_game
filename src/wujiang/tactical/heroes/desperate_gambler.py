@@ -59,6 +59,20 @@ class GamblerWoundDefenseTrait(Trait):
     def ai_damage_impact_without_hp_loss(self, ctx: DamageContext) -> bool:
         return ctx.target is self.owner and "gambler_defense_lost" in ctx.modifier_receipts
 
+    def ai_non_hp_damage_value(self, ctx: DamageContext) -> float:
+        if not self.ai_damage_impact_without_hp_loss(ctx):
+            return 0.0
+        return 190.0 if self.owner.stat("defense") <= 1 else 65.0
+
+    def ai_non_hp_effect_snapshot(self) -> int:
+        return self.defense_loss
+
+    def ai_non_hp_effect_score(self, defense_loss_before: int) -> float:
+        lost = max(0, self.defense_loss - defense_loss_before)
+        if not lost:
+            return 0.0
+        return lost * 65.0 + (125.0 if self.owner.stat("defense") <= 1 else 0.0)
+
     def wager(self, battle: Battle) -> None:
         if self.owner is None or self.owner.stat("defense") <= 1:
             raise ActionError("守已到最低1，不能再筹码强化。")

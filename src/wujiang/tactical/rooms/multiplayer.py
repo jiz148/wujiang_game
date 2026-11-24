@@ -1141,7 +1141,7 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
         self._lock = threading.RLock()
         if self.mode == "autochess":
             from wujiang.tactical.rooms.autochess import AutoChessState
-            self.autochess = AutoChessState(AUTOCHESS_SEAT_COUNT)
+            self.autochess = AutoChessState(AUTOCHESS_SEAT_COUNT, learning_enabled=True)
 
     def __getstate__(self) -> dict[str, Any]:
         state = dict(self.__dict__)

@@ -41,6 +41,7 @@ class AIOpportunityScoringServices(Protocol):
     _ai_reachable_coordinates: Callable[..., Any]
     _r21_queued_loss_expectations: Callable[..., Any]
     _r21_queued_loss_vector: Callable[..., Any]
+    ai_probe_rollback: Callable[..., Any]
     ai_reachable_positions: Callable[..., Any]
     copied_skill_action: Any
     dedupe_damage_area_payloads: Callable[..., Any]
@@ -203,34 +204,8 @@ class AIOpportunityScoring:
 
 
     def r21_winged_contact_value(self, battle: Battle, actor: Unit, *, allow_leap: bool = True, allow_move: bool = True) -> float:
-        if actor.position is None or actor.cannot_attack or actor.attacks_used >= actor.attack_actions_per_turn():
-            return 0.0
-        with ai_probe_rollback(battle):
-            origin = actor.position
-            destinations = {origin}
-            if allow_move and not actor.cannot_move and not actor.cannot_normal_move and actor.remaining_normal_move_distance(battle) > 0:
-                destinations.update(self.services.ai_reachable_positions(battle, actor, max_distance=actor.remaining_normal_move_distance(battle), use_movement_cost=True))
-            leap = actor.get_skill("fly_leap")
-            if allow_leap and leap.can_use(battle, actor, {})[0]:
-                landings = set()
-                for start in list(destinations):
-                    actor.position = start
-                    landings.update(self.services.preview_positions(leap.preview(battle, actor).get("cells")))
-                destinations.update(landings)
-                if allow_move and not actor.cannot_normal_move:
-                    for landing in landings:
-                        actor.position = landing
-                        destinations.update(self.services.ai_reachable_positions(battle, actor, max_distance=actor.normal_move_distance(), use_movement_cost=True))
-            best = 0.0
-            for target in battle.effect_units(battle.enemy_units(actor.player_id)):
-                if not battle.unit_can_be_selected(target, actor=actor)[0]:
-                    continue
-                for cell in sorted(destinations, key=lambda position: position.distance_to(target.position)):
-                    actor.position = cell
-                    if battle.attack_target_allowed(actor, target)[0]:
-                        best = max(best, self.services.r21_attack_value(battle, actor, target, {"target_unit_id": target.unit_id}))
-                        break
-            return best
+        return actor.get_skill("fly_leap").ai_contact_value(
+            battle, actor, self.services, allow_leap=allow_leap, allow_move=allow_move)
 
 
     def r21_winged_leap_score(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:

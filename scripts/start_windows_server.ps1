@@ -21,6 +21,12 @@ $quickTunnelProcess = $null
 $quickTunnelStdOutPath = ""
 $quickTunnelStdErrPath = ""
 $quickTunnelLogsDir = Join-Path $projectRoot ".runtime"
+$browserReadyJob = $null
+
+$existingListener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($existingListener) {
+    throw "Port $Port is already served by process $($existingListener.OwningProcess). Close that server before launching another one, or choose a different port."
+}
 
 function Get-LanIpv4Candidates {
     $candidates = @()
@@ -378,15 +384,34 @@ Write-Host ""
 
 if ((-not $NoBrowser) -and $PublicBaseUrl) {
     try {
-        Start-Process $PublicBaseUrl | Out-Null
+        $browserReadyJob = Start-Job -ScriptBlock {
+            param([string]$Url, [int]$ServerPort)
+            $deadline = (Get-Date).AddMinutes(5)
+            do {
+                try {
+                    $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$ServerPort/" -TimeoutSec 2
+                    if ($response.StatusCode -eq 200) {
+                        Start-Process $Url | Out-Null
+                        return
+                    }
+                } catch {
+                }
+                Start-Sleep -Seconds 1
+            } while ((Get-Date) -lt $deadline)
+        } -ArgumentList $PublicBaseUrl, $Port
+        Write-Host "The browser will open when the local server is ready."
     } catch {
-        Write-Warning "Could not open the browser automatically: $($_.Exception.Message)"
+        Write-Warning "Could not schedule the browser to open: $($_.Exception.Message)"
     }
 }
 
 try {
     & $PythonExe @pythonArgs
 } finally {
+    if ($browserReadyJob) {
+        Stop-Job -Job $browserReadyJob -ErrorAction SilentlyContinue
+        Remove-Job -Job $browserReadyJob -Force -ErrorAction SilentlyContinue
+    }
     Stop-RunningProcess -Process $quickTunnelProcess -Label "Public temporary tunnel"
 
     if ($temporaryFirewallOpened) {

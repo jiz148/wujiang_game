@@ -633,11 +633,11 @@ static int plain_flag(PyObject *value, PyObject *missing) {
 
 static int empty_component(PyObject *value, PyObject *checker, PyObject *checked, PyObject *plans,
                            PyObject *hook, PyObject *names, PyObject *missing,
-                           PyObject *skill_type, int real_men) {
+                           PyObject *skill_type, int real_men, int child_depth) {
     PyObject *plan = empty_class_plan(checker, checked, plans, value, 0);
     if (plan == NULL) return -1;
     if (plan == Py_False) { Py_DECREF(plan); return 0; }
-    if (!PyTuple_CheckExact(plan) || (PyTuple_GET_SIZE(plan) != 2 && PyTuple_GET_SIZE(plan) != 3)) {
+    if (!PyTuple_CheckExact(plan) || (PyTuple_GET_SIZE(plan) != 2 && PyTuple_GET_SIZE(plan) != 3 && PyTuple_GET_SIZE(plan) != 5)) {
         Py_DECREF(plan); PyErr_SetString(PyExc_TypeError, "class proof pair required"); return -1;
     }
     PyObject *data = PyObject_GenericGetDict(value, NULL);
@@ -667,6 +667,22 @@ static int empty_component(PyObject *value, PyObject *checker, PyObject *checked
         }
     }
     result = 1;
+    if (PyTuple_GET_SIZE(plan) == 5) {
+        /* A direct stored child is yielded once, not recursively discovered.
+         * Decline nested providers rather than approximating their behavior. */
+        if (child_depth) { result = 0; goto done; }
+        PyObject *fields = PyTuple_GET_ITEM(plan, 3);
+        int optional = PyTuple_GET_ITEM(plan, 4) == Py_True;
+        if (!PyTuple_CheckExact(fields)) { result = 0; goto done; }
+        for (Py_ssize_t i = 0; result > 0 && i < PyTuple_GET_SIZE(fields); i++) {
+            PyObject *field = PyTuple_GET_ITEM(fields, i);
+            if (!PyUnicode_CheckExact(field)) { result = 0; break; }
+            PyObject *child = PyDict_GetItemWithError(data, field);
+            if (child == NULL || (!optional && child == Py_None)) { result = 0; break; }
+            if (child != Py_None)
+                result = empty_component(child, checker, checked, plans, hook, names, missing, skill_type, real_men, 1);
+        }
+    }
 done:
     Py_DECREF(data); Py_DECREF(plan);
     return PyErr_Occurred() ? -1 : result;
@@ -712,7 +728,7 @@ static PyObject *empty_component_pass(PyObject *self, PyObject *args) {
             if (group == NULL || !PyList_CheckExact(group)) { result = 0; break; }
             for (Py_ssize_t j = 0; j < PyList_GET_SIZE(group) && result > 0; j++) {
                 result = empty_component(PyList_GET_ITEM(group, j), checker, checked_components, component_plans,
-                                         hook, names, missing, skill_type, real_men);
+                                         hook, names, missing, skill_type, real_men, 0);
             }
         }
         PyObject *definitions = PyDict_GetItemWithError(data, PyTuple_GET_ITEM(names, 11));
@@ -723,7 +739,7 @@ static PyObject *empty_component_pass(PyObject *self, PyObject *args) {
                 PyObject *component;
                 while (result > 0 && PyDict_Next(definitions, &pos, NULL, &component)) {
                     result = empty_component(component, checker, checked_components, component_plans,
-                                             hook, names, missing, skill_type, real_men);
+                                             hook, names, missing, skill_type, real_men, 0);
                 }
             }
         }
@@ -737,10 +753,10 @@ static PyObject *empty_component_pass(PyObject *self, PyObject *args) {
 
 static PyObject *component_snapshot(PyObject *self, PyObject *args) {
     PyObject *units, *battle, *unit, *checker, *hook, *skill_type, *names, *missing, *unit_plans, *component_plans;
-    int arena;
-    if (!PyArg_ParseTuple(args, "O!OOOOpOO!OO!O!:component_snapshot", &PyDict_Type, &units,
+    int arena, forced_suppression = 0;
+    if (!PyArg_ParseTuple(args, "O!OOOOpOO!OO!O!|p:component_snapshot", &PyDict_Type, &units,
                           &battle, &unit, &checker, &hook, &arena, &skill_type,
-                          &PyTuple_Type, &names, &missing, &PyDict_Type, &unit_plans, &PyDict_Type, &component_plans)) return NULL;
+                          &PyTuple_Type, &names, &missing, &PyDict_Type, &unit_plans, &PyDict_Type, &component_plans, &forced_suppression)) return NULL;
     if (PyTuple_GET_SIZE(names) != 16) { PyErr_SetString(PyExc_ValueError, "instance names required"); return NULL; }
     PyObject *checked_units = PyDict_New(), *checked = PyDict_New(), *data = NULL, *result = NULL, *seen = NULL;
     int eligible = 0;
@@ -754,6 +770,7 @@ static PyObject *component_snapshot(PyObject *self, PyObject *args) {
     if (data == NULL) goto done;
     if (!PyDict_CheckExact(data)) goto unsupported;
     for (int i = 0; i < 3; i++) if (PyDict_GetItemWithError(data, PyTuple_GET_ITEM(names, i)) != NULL) goto unsupported;
+    if (PyDict_GetItemString(data, "is_bp_benched") != NULL) goto unsupported;
     PyObject *reference = PyDict_GetItemWithError(data, PyTuple_GET_ITEM(names, 3));
     if (reference == NULL || !PyWeakref_CheckRefExact(reference) || PyWeakref_GET_OBJECT(reference) != battle) goto unsupported;
     PyObject *flags[4];
@@ -761,14 +778,16 @@ static PyObject *component_snapshot(PyObject *self, PyObject *args) {
         flags[i] = PyDict_GetItemWithError(data, PyTuple_GET_ITEM(names, i + 4));
         if (flags[i] == NULL || !PyBool_Check(flags[i])) goto unsupported;
     }
-    if (arena && flags[0] == Py_True) { result = PyList_New(0); goto done; }
+    /* Bench semantics include unit-owned flags, not just arena mode. Let the
+     * original iterator handle every banished unit without approximating it. */
+    if (flags[0] == Py_True) goto unsupported;
     PyObject *groups[3];
     for (int i = 0; i < 3; i++) {
         groups[i] = PyDict_GetItemWithError(data, PyTuple_GET_ITEM(names, i + 8));
         if (groups[i] == NULL || !PyList_CheckExact(groups[i])) goto unsupported;
         for (Py_ssize_t j = 0; j < PyList_GET_SIZE(groups[i]); j++) {
             int safe = empty_component(PyList_GET_ITEM(groups[i], j), checker, checked, component_plans,
-                                       hook, names, missing, skill_type, 0);
+                                       hook, names, missing, skill_type, 0, 0);
             if (safe < 0) goto done;
             if (!safe) goto unsupported;
         }
@@ -779,7 +798,7 @@ static PyObject *component_snapshot(PyObject *self, PyObject *args) {
         Py_ssize_t pos = 0;
         PyObject *value;
         while (PyDict_Next(definitions, &pos, NULL, &value)) {
-            int safe = empty_component(value, checker, checked, component_plans, hook, names, missing, skill_type, 0);
+            int safe = empty_component(value, checker, checked, component_plans, hook, names, missing, skill_type, 0, 0);
             if (safe < 0) goto done;
             if (!safe) goto unsupported;
         }
@@ -797,7 +816,7 @@ static PyObject *component_snapshot(PyObject *self, PyObject *args) {
         Py_DECREF(safe);
         if (!eligible) goto unsupported;
     }
-    int suppressed = 0;
+    int suppressed = forced_suppression;
     for (Py_ssize_t i = 0; !suppressed && i < PyList_GET_SIZE(groups[2]); i++) {
         PyObject *status = PyList_GET_ITEM(groups[2], i);
         PyObject *state = PyObject_GenericGetDict(status, NULL);
@@ -826,6 +845,32 @@ static PyObject *component_snapshot(PyObject *self, PyObject *args) {
                 Py_DECREF(identity);
                 if (added < 0) goto done;
             }
+            if (i == 2) {
+                PyObject *row = PyDict_GetItemWithError(checked, (PyObject *)Py_TYPE(value));
+                if (row == NULL) goto done;
+                if (PyTuple_GET_SIZE(row) == 5) {
+                    PyObject *state = PyObject_GenericGetDict(value, NULL);
+                    if (state == NULL) goto done;
+                    PyObject *fields = PyTuple_GET_ITEM(row, 3);
+                    for (Py_ssize_t k = 0; k < PyTuple_GET_SIZE(fields); k++) {
+                        PyObject *child = PyDict_GetItemWithError(state, PyTuple_GET_ITEM(fields, k));
+                        if (child == NULL || child == Py_None) continue;
+                        int is_skill = PyObject_IsInstance(child, skill_type);
+                        if (is_skill < 0) { Py_DECREF(state); goto done; }
+                        if (is_skill) {
+                            PyObject *identity = PyLong_FromVoidPtr(child);
+                            if (identity == NULL) { Py_DECREF(state); goto done; }
+                            int contains = PySet_Contains(seen, identity);
+                            int added = contains < 0 ? -1 : PySet_Add(seen, identity);
+                            Py_DECREF(identity);
+                            if (added < 0) { Py_DECREF(state); goto done; }
+                            if (contains) continue;
+                        }
+                        if (PyList_Append(result, child) < 0) { Py_DECREF(state); goto done; }
+                    }
+                    Py_DECREF(state);
+                }
+            }
         }
     }
     if (definitions != NULL) {
@@ -848,7 +893,132 @@ done:
     return result;
 }
 
+/* Same readonly-instance checks as query_purity.component, without Python
+ * generators for every field. No world/value cache; inspect each live object.
+ * Class code/getter/provider proofs remain owned and checked by Python. */
+static int readonly_number(PyObject *v) {
+    return v != NULL && (PyBool_Check(v) || PyLong_CheckExact(v) || PyFloat_CheckExact(v));
+}
+
+static int readonly_scalar(PyObject *v) {
+    return readonly_number(v) || v == Py_None || (v != NULL && PyUnicode_CheckExact(v));
+}
+
+static int readonly_data(PyObject *v, PyObject *position_type, PyObject *seen) {
+    if (readonly_scalar(v) || PyBytes_CheckExact(v) || (PyObject *)Py_TYPE(v) == position_type) return 1;
+    if (!PyDict_CheckExact(v) && !PyList_CheckExact(v) && !PyTuple_CheckExact(v)
+            && !PySet_CheckExact(v) && !PyFrozenSet_CheckExact(v)) return 0;
+    PyObject *identity = PyLong_FromVoidPtr(v);
+    if (identity == NULL) return -1;
+    int present = PySet_Contains(seen, identity);
+    if (present < 0 || present) { Py_DECREF(identity); return present; }
+    int added = PySet_Add(seen, identity);
+    Py_DECREF(identity);
+    if (added < 0) return -1;
+    if (Py_EnterRecursiveCall(" in readonly component data")) return -1;
+    int result = 1;
+    if (PyDict_CheckExact(v)) {
+        Py_ssize_t pos = 0;
+        PyObject *key, *value;
+        while (result > 0 && PyDict_Next(v, &pos, &key, &value)) {
+            result = readonly_data(key, position_type, seen);
+            if (result > 0) result = readonly_data(value, position_type, seen);
+        }
+    } else if (PyList_CheckExact(v) || PyTuple_CheckExact(v)) {
+        Py_ssize_t size = PySequence_Size(v);
+        for (Py_ssize_t i = 0; result > 0 && i < size; i++)
+            result = readonly_data(PyList_CheckExact(v) ? PyList_GET_ITEM(v, i) : PyTuple_GET_ITEM(v, i), position_type, seen);
+    } else {
+        PyObject *iterator = PyObject_GetIter(v), *value;
+        if (iterator == NULL) result = -1;
+        else {
+            while (result > 0 && (value = PyIter_Next(iterator)) != NULL) {
+                result = readonly_data(value, position_type, seen);
+                Py_DECREF(value);
+            }
+            if (PyErr_Occurred()) result = -1;
+            Py_DECREF(iterator);
+        }
+    }
+    Py_LeaveRecursiveCall();
+    return result;
+}
+
+static PyObject *readonly_component_state(PyObject *self, PyObject *args) {
+    PyObject *part, *unit, *fields, *owner_fields, *children, *empty, *hooks, *missing, *position_type;
+    int optional;
+    if (!PyArg_ParseTuple(args, "OOO!O!O!OpO!OO:readonly_component_state", &part, &unit,
+            &PyTuple_Type, &fields, &PyTuple_Type, &owner_fields, &PyTuple_Type, &children,
+            &empty, &optional, &PyTuple_Type, &hooks, &missing, &position_type)) return NULL;
+    PyObject *data = PyObject_GenericGetDict(part, NULL), *seen = NULL, *result = NULL;
+    if (data == NULL) return NULL;
+    if (!PyDict_CheckExact(data)) goto unsupported;
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(hooks); i++) {
+        if (PyDict_GetItemWithError(data, PyTuple_GET_ITEM(hooks, i)) != NULL) goto unsupported;
+    }
+    PyObject *owner = PyDict_GetItemString(data, "owner");
+    if (owner != unit) goto unsupported;
+    const char *flags[] = {"suppresses_innate_traits", "suppresses_projected_traits"};
+    for (int i = 0; i < 2; i++) {
+        PyObject *value = PyObject_GetAttrString(part, flags[i]);
+        if (value == NULL) {
+            if (!PyErr_ExceptionMatches(PyExc_AttributeError)) goto done;
+            PyErr_Clear();
+        } else {
+            int valid = readonly_scalar(value);
+            Py_DECREF(value);
+            if (!valid) goto unsupported;
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        PyObject *object = i == 0 ? part : unit, *names = i == 0 ? fields : owner_fields;
+        for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(names); j++) {
+            PyObject *name = PyTuple_GET_ITEM(names, j);
+            if (!PyUnicode_CheckExact(name)) goto unsupported;
+            PyObject *descriptor = _PyType_Lookup(Py_TYPE(object), name);
+            if (descriptor != NULL && Py_TYPE(descriptor)->tp_descr_get != NULL) goto unsupported;
+            PyObject *value = PyObject_GetAttr(object, name);
+            if (value == NULL) goto done;
+            int valid = readonly_scalar(value) || (PyUnicode_CompareWithASCIIString(name, "owner") == 0 && value == unit);
+            Py_DECREF(value);
+            if (!valid) goto unsupported;
+        }
+    }
+    if (empty != Py_None && PyDict_GetItemWithError(data, empty) != Py_None) goto unsupported;
+    seen = PySet_New(NULL);
+    if (seen == NULL) goto done;
+    Py_ssize_t pos = 0;
+    PyObject *key, *value;
+    while (PyDict_Next(data, &pos, &key, &value)) {
+        if (!PyUnicode_CheckExact(key)) goto unsupported;
+        if (PyUnicode_CompareWithASCIIString(key, "owner") == 0) continue;
+        int child = PySequence_Contains(children, key);
+        if (child < 0) goto done;
+        if (child) continue;
+        int valid = readonly_data(value, position_type, seen);
+        if (valid < 0) goto done;
+        if (!valid) goto unsupported;
+    }
+    result = PyTuple_New(PyTuple_GET_SIZE(children));
+    if (result == NULL) goto done;
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(children); i++) {
+        value = PyDict_GetItemWithError(data, PyTuple_GET_ITEM(children, i));
+        if (value == NULL) value = missing;
+        if (!optional && value == Py_None) goto unsupported;
+        PyTuple_SET_ITEM(result, i, Py_NewRef(value));
+    }
+    goto done;
+unsupported:
+    Py_CLEAR(result);
+    result = Py_NewRef(Py_None);
+done:
+    Py_DECREF(data); Py_XDECREF(seen);
+    if (PyErr_Occurred()) { Py_XDECREF(result); return NULL; }
+    return result;
+}
+
 static PyMethodDef methods[] = {
+    {"readonly_component_state", readonly_component_state, METH_VARARGS, "Validate live readonly component fields without caching values."},
     {"component_snapshot", component_snapshot, METH_VARARGS, "Build only certified static eager component snapshots, otherwise return None."},
     {"empty_component_pass", empty_component_pass, METH_VARARGS, "Inspect current no-op notification members without caching battle state."},
     {"capture_inputs", capture_inputs, METH_VARARGS, "Save exact closure/input containers and count visited references."},

@@ -734,7 +734,10 @@ def action_diagnostic(
             legal_payloads: list[dict[str, Any]] = []
             effective_payloads: list[dict[str, Any]] = []
             for payload in diagnostic_payloads:
-                generated_from_preview = bool(payload.get("cells")) and selection_mode in {"pattern_cells", "choice_pattern", ""}
+                # A choice pattern may change the cost (for example full/weak
+                # Barbarian Axe). Its geometry can be valid while that choice
+                # cannot be paid, so it still needs ordinary declaration checks.
+                generated_from_preview = bool(payload.get("cells")) and selection_mode in {"pattern_cells", ""}
                 legal = generated_from_preview or ai_policy.payload_is_legal(battle, payload)
                 if legal:
                     legal_payloads.append(payload)
@@ -987,6 +990,7 @@ def is_blind_hidden_collision(battle: Battle, decision: dict[str, Any], exc: Exc
     if action_type == "skill" and str(exc) not in {
         "该位置不能修复机甲武将。", "该位置不能作为献祭仪式的召唤落点。",
         "分身位置不合法。", "飞跃必须选择恰好3格且完整身体可落地的位置。",
+        "目标位置已被占用。",
     }:
         return False
     actor = unit_from_ref(battle, decision.get("actor"))
@@ -1045,6 +1049,7 @@ def apply_decision(
         event["success"] = False
         event["error"] = f"{type(exc).__name__}: {exc}"
         blind_hidden_collision = is_blind_hidden_collision(battle, decision, exc)
+        event["blind_hidden_collision"] = blind_hidden_collision
         findings.add(
             severity="info" if blind_hidden_collision else "error",
             category="blind_hidden_collision" if blind_hidden_collision else "action_error",

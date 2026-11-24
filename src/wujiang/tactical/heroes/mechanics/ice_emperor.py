@@ -149,8 +149,11 @@ class FloatingCraneCityField(SimpleGlobalWeatherEffect):
         return value
 
     def on_owner_action_declared(self, battle: Battle, action_type: str, payload: dict[str, Any]) -> None:
+        from wujiang.tactical.heroes.mechanics.weather_benefit import ignores_adverse_weather
+
         actor = battle.units.get(str(payload.get("unit_id") or ""))
         if (actor is None or action_type != "skill" or self.exempt(actor)
+                or ignores_adverse_weather(battle, actor, self.weather_name)
                 or not battle.weather_effect_applies(self, actor)
                 or getattr(battle, "_ai_probe_active", False) or payload.get("floating_crane_checked")):
             return
@@ -169,12 +172,16 @@ class FloatingCraneCityField(SimpleGlobalWeatherEffect):
 
 class FloatingCraneCitySkill(Skill):
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
+        from wujiang.tactical.heroes.mechanics.weather_benefit import ignores_adverse_weather
+
         battle, actor = context.battle, context.actor
         if battle.has_weather("浮鹤城"):
             return -1000.0
         score = 0.0
         for unit in battle.all_units():
-            if not unit.alive or unit.banished or unit.position is None or unit.name.startswith("冰帝。浮鹤"):
+            if (not unit.alive or unit.banished or unit.position is None
+                    or unit.name.startswith("冰帝。浮鹤")
+                    or ignores_adverse_weather(battle, unit, "浮鹤城")):
                 continue
             lost_range = min(3.0, max(0.0, unit.targeting_range() - 1.0))
             active = sum(skill.timing == "active" for skill in unit.skills)

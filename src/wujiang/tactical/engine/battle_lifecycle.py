@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any, Optional
 
 class BattleLifecycleMixin:
@@ -75,6 +76,8 @@ class BattleLifecycleMixin:
         unit.banish_turns_remaining = 0
         unit.position = destination
         self.sync_linked_units()
+        for component in list(unit.iter_components()):
+            component.on_owner_restored(self)
         if origin is not None and destination == origin:
             self.log(f"{unit.name} 在原位重新出现。")
         else:
@@ -295,6 +298,17 @@ class BattleLifecycleMixin:
             return
 
 
+    @contextmanager
+    def defer_win_condition(self):
+        """Keep a multi-body replacement atomic for victory evaluation."""
+        self._deferred_win_checks = getattr(self, "_deferred_win_checks", 0) + 1
+        try:
+            yield
+        finally:
+            self._deferred_win_checks -= 1
+            if self._deferred_win_checks == 0:
+                self.check_win_condition()
+
     def cleanup_dead_units(self) -> None:
         for effect in list(self.field_effects):
             hook = getattr(effect, "on_before_dead_cleanup", None)
@@ -413,7 +427,8 @@ class BattleLifecycleMixin:
         from wujiang.tactical.engine.core import (
             forecasting_active,
         )
-        if self.winner is not None or self.pending_followup_actions or self.pending_chain is not None:
+        if (getattr(self, "_deferred_win_checks", 0) or self.winner is not None
+                or self.pending_followup_actions or self.pending_chain is not None):
             return
         alive_players = {
             player_id

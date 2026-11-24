@@ -73,11 +73,21 @@ class WuchangMistField(BattleFieldEffect):
 
     @staticmethod
     def affects_actor(actor: HeroUnit) -> bool:
-        return getattr(actor, "hero_code", "") != "excel_r027" and not actor.has_status("侯鸟标记") and not actor.direct_effects_blocked()
+        from wujiang.tactical.heroes.mechanics.weather_benefit import ignores_adverse_weather
+
+        battle_ref = getattr(actor, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        return (getattr(actor, "hero_code", "") != "excel_r027"
+                and not actor.has_status("侯鸟标记") and not actor.direct_effects_blocked()
+                and (battle is None or not ignores_adverse_weather(battle, actor, "无常之雾")))
 
     def on_owner_action_declared(self, battle: Battle, action_type: str, payload: dict[str, Any]) -> None:
+        from wujiang.tactical.heroes.mechanics.weather_benefit import ignores_adverse_weather
+
         actor = battle.units.get(str(payload.get("unit_id") or ""))
         if actor is None or not self.affects_actor(actor) or getattr(battle, "_ai_probe_active", False):
+            return
+        if ignores_adverse_weather(battle, actor, self.weather_name):
             return
         if payload.get("wuchang_mist_checked"):
             return

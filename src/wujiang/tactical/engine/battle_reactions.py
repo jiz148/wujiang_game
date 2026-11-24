@@ -12,7 +12,12 @@ class BattleReactionMixin:
             Position,
             ReactionOption,
         )
-        if self.shield_auto_blocks_chain(unit, queued_action):
+        passive_counter_phase = bool(
+            self.pending_chain is not None
+            and self.pending_chain.queued_action is queued_action
+            and self.pending_chain.passive_counter_phase
+        )
+        if self.shield_auto_blocks_chain(unit, queued_action) and not passive_counter_phase:
             return []
         source = self.units.get(queued_action.actor_id)
         if source is not None and any(
@@ -36,7 +41,11 @@ class BattleReactionMixin:
             and unit.unit_id not in affected_by_source
         )
         options: list[ReactionOption] = []
-        for skill in ([] if bystander_skill_locked else unit.skills):
+        for skill in ([] if bystander_skill_locked and not passive_counter_phase else unit.action_skills()):
+            if passive_counter_phase and not skill.reacts_to_enemy_passive_reaction:
+                continue
+            if queued_action.action_type == "move" and not skill.reacts_to_enemy_move:
+                continue
             ok, _ = skill.can_react_to(self, unit, queued_action)
             if not ok:
                 continue
@@ -112,6 +121,7 @@ class BattleReactionMixin:
             return False
         recipient = self.effect_recipient(unit)
         anti_pierce = any(component.ignores_incoming_piercing for component in recipient.iter_components())
+        target_piercing = recipient.unit_id in queued_action.payload.get("piercing_target_unit_ids", ())
         actor = self.units.get(queued_action.actor_id)
         piercing_followup = queued_action.action_type == "attack" and actor is not None and any(
             callable(hook := getattr(component, "piercing_basic_attack_followup_applies", None))
@@ -122,7 +132,7 @@ class BattleReactionMixin:
             queued_action.action_type in {"attack", "skill", "skill_effect"}
             and queued_action.speed == 1
             and recipient.total_shields() > 0
-            and (anti_pierce or not (queued_action.payload.get("ignore_shield") or queued_action.payload.get("half_ignore_shield")
+            and (anti_pierce or not (target_piercing or queued_action.payload.get("ignore_shield") or queued_action.payload.get("half_ignore_shield")
                                      or queued_action.payload.get("piercing_followup") or piercing_followup))
         )
 
@@ -176,12 +186,16 @@ class BattleReactionMixin:
             prediction_note,
             random,
         )
-        if queued_action.speed >= 3 or not queued_action.hostile or not queued_action.target_unit_ids:
+        enemy_move = queued_action.action_type == "move" and queued_action.source_player_id in {1, 2}
+        if enemy_move and not any(skill.reacts_to_enemy_move for unit in self.player_units(3 - queued_action.source_player_id)
+                                  for skill in unit.skills):
             return None
-        affected_units = self.reaction_affected_units(queued_action)
-        if not affected_units:
+        if queued_action.speed >= 3 or (not enemy_move and (not queued_action.hostile or not queued_action.target_unit_ids)):
             return None
-        reactive_player_id = affected_units[0].player_id
+        affected_units = [] if enemy_move else self.reaction_affected_units(queued_action)
+        if not affected_units and not enemy_move:
+            return None
+        reactive_player_id = 3 - queued_action.source_player_id if enemy_move else affected_units[0].player_id
         candidate_ids: list[str] = []
         options_by_unit: dict[str, list[ReactionOption]] = {}
         candidates_by_id: dict[str, Unit] = {}
@@ -233,11 +247,21 @@ class BattleReactionMixin:
         candidate_ids.extend(source_side_ids)
         if not candidate_ids:
             return None
+        # A passive reaction is declared after the ordinary defenders are
+        # offered their choices. Give opt-in counter skills a final choice once
+        # those declarations are known, before reverse-order resolution.
+        deferred_counter_ids = [
+            unit.unit_id for player_id in (reactive_player_id, queued_action.source_player_id)
+            for unit in self.player_units(player_id)
+            if unit.alive and unit.position is not None and not unit.banished
+            and any(skill.reacts_to_enemy_passive_reaction for skill in unit.skills)
+        ]
         return ReactionWindow(
             reactive_player_id=candidates_by_id[candidate_ids[0]].player_id,
             queued_action=queued_action,
             pending_reactor_ids=candidate_ids,
             options_by_unit=options_by_unit,
+            deferred_passive_counter_ids=deferred_counter_ids,
         )
 
 
@@ -263,8 +287,10 @@ class BattleReactionMixin:
             TemporaryDefenseStatus,
         )
         if action_code == "block":
+            status = next((replacement for component in actor.iter_components()
+                           if (replacement := component.block_status_for_reaction(self, actor)) is not None), None)
             actor.add_status(
-                TemporaryDefenseStatus(
+                status or TemporaryDefenseStatus(
                     "格挡",
                     defense_delta=1,
                     description="下一次伤害结算时守 +1。",
@@ -302,6 +328,8 @@ class BattleReactionMixin:
         queued.payload["passive_attack_preventer_ids"] = []
         self.pending_chain = None
         chain_turn = self.turn_number
+        previous_suppression = getattr(self, "_reaction_trait_suppression_action", None)
+        self._reaction_trait_suppression_action = queued
         try:
             for reaction in reactions:
                 enemy_skill = track_prevention and reaction.action_type == "reaction_skill" and reaction.source_player_id != queued.source_player_id
@@ -328,8 +356,25 @@ class BattleReactionMixin:
                             queued.payload["passive_attack_preventer_ids"].append(reactor.unit_id)
                 if self.winner is not None:
                     return
-            self.resolve_queued_action(queued)
+            self._reaction_trait_suppression_action = previous_suppression
+            before_source = getattr(self, "_before_reaction_source_actions", [])
+            if before_source:
+                self._before_reaction_source_actions = []
+                queued.payload["_resume_after_reaction_action"] = True
+                self.pending_followup_actions.appendleft(queued)
+                for action in reversed(before_source):
+                    self.pending_followup_actions.appendleft(action)
+            else:
+                previous_priority = getattr(self, "_priority_followup_insert_at", None)
+                if queued.payload.get("_before_reaction_source_action"):
+                    self._priority_followup_insert_at = 0
+                try:
+                    self.resolve_queued_action(queued)
+                finally:
+                    self._priority_followup_insert_at = previous_priority
         finally:
+            self._before_reaction_source_actions = []
+            self._reaction_trait_suppression_action = previous_suppression
             self.expire_chain_temporary_statuses()
             self.advance_followup_actions()
 
@@ -339,6 +384,21 @@ class BattleReactionMixin:
             return
         while self.pending_chain.pending_reactor_ids and not self.pending_chain.options_by_unit.get(self.pending_chain.pending_reactor_ids[0]):
             self.pending_chain.pending_reactor_ids.pop(0)
+        if not self.pending_chain.pending_reactor_ids and not self.pending_chain.passive_counter_phase:
+            window = self.pending_chain
+            window.passive_counter_phase = True
+            for unit_id in window.deferred_passive_counter_ids:
+                unit = self.units.get(unit_id)
+                if unit is None or not unit.alive or unit.banished:
+                    continue
+                options = [
+                    option for option in self.available_reaction_options(unit, window.queued_action)
+                    if option.action_type == "skill" and unit.get_skill(
+                        option.action_code).reacts_to_enemy_passive_reaction
+                ]
+                if options:
+                    window.pending_reactor_ids.append(unit_id)
+                    window.options_by_unit[unit_id] = options
         if not self.pending_chain.pending_reactor_ids:
             self.finalize_reaction_window()
         else:

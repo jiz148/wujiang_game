@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import ActionError, Battle, Position, Skill, Stats, StatusEffect, Trait, Unit
+from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import positions_to_dict
 
@@ -122,6 +123,35 @@ class TigerPackBond(Trait):
                                     source=destroyed_unit, target=sibling)
 
 
+class TigerSpiritAIPolicy(HeroAIPolicy):
+    """Approach enemies the tiger's normal attack can actually damage."""
+
+    @staticmethod
+    def _attackable_enemies(battle: Battle, actor: Unit) -> list[Unit]:
+        attack = actor.stat("attack")
+        return [enemy for enemy in battle.enemy_units(actor.player_id)
+                if _present(enemy) and not enemy.physical_immunity
+                and battle.damage_rule.calculate_damage(attack, enemy.stat("defense")) > 0]
+
+    def focused_move_shortlist(self, battle: Battle, actor: Unit,
+                               cells: list[Position]) -> list[Position] | None:
+        enemies = self._attackable_enemies(battle, actor)
+        if not enemies:
+            return None
+        return sorted(cells, key=lambda cell: min(cell.distance_to(enemy.position)
+                                                  for enemy in enemies))[:8]
+
+    def normal_move_candidate_score(self, battle: Battle, actor: Unit,
+                                    destination: Position, profile: Any,
+                                    score: float, shared: Any) -> float:
+        enemies = self._attackable_enemies(battle, actor)
+        if not enemies or actor.position is None:
+            return score
+        before = min(actor.position.distance_to(enemy.position) for enemy in enemies)
+        after = min(destination.distance_to(enemy.position) for enemy in enemies)
+        return score + max(0, before - after) * 6.0
+
+
 class TigerSpirit(AbstractHero):
     hero_code = "orc_tiger_spirit"
     hero_name = "虎灵"
@@ -132,6 +162,7 @@ class TigerSpirit(AbstractHero):
     base_stats = Stats(attack=3, defense=2, speed=3, attack_range=1, mana=0)
     raw_skill_text = ""
     raw_trait_text = "同源虎灵同命"
+    ai_policy = TigerSpiritAIPolicy()
 
     def __init__(self, player_id: int) -> None:
         super().__init__(player_id, is_summon=True)

@@ -385,6 +385,10 @@ class BattleComponent(ABC):
         """Report a useful hit whose effect is not visible in ordinary unit fields."""
         return False
 
+    def evasion_stays_in_place(self, battle: "Battle", actor: "Unit") -> bool:
+        """Let a source aura preserve 回避 while suppressing only its movement."""
+        return False
+
     def limit_hp_loss(self, amount: float) -> float:
         """Pure final-loss limit; may reduce, never amplify, an individual loss."""
         return amount
@@ -427,6 +431,18 @@ class BattleComponent(ABC):
     def blocks_basic_attack_non_damage_effects(self) -> bool:
         return False
 
+    def blocks_declared_action_effect(self, battle: "Battle", queued_action: "QueuedAction") -> bool:
+        return False
+
+    def declared_action_failure_reason(self, battle: "Battle",
+                                       queued_action: "QueuedAction") -> str | None:
+        """Cancel an already declared attack or active skill at resolution."""
+        return None
+
+    def blocks_reaction_resolution(self, battle: "Battle", queued_action: "QueuedAction") -> bool:
+        """Cancel one queued reaction before its skill effect resolves."""
+        return False
+
     def grants_magic_immunity_to(self, battle: "Battle", unit: "Unit") -> bool:
         return False
 
@@ -446,6 +462,10 @@ class BattleComponent(ABC):
 
     def grants_counter(self, battle: "Battle", unit: "Unit") -> bool:
         return False
+
+    def block_status_for_reaction(self, battle: "Battle", actor: "Unit") -> Optional["StatusEffect"]:
+        """Override the ordinary one-hit block status for an owned block trait."""
+        return None
 
     def allied_basic_heal_amount(self, battle: "Battle", actor: "Unit", target: "Unit") -> float:
         return 0.0
@@ -469,7 +489,34 @@ class BattleComponent(ABC):
     def modify_targeting_range(self, value: int) -> int:
         return value
 
+    def allows_negative_mana(self) -> bool:
+        return False
+
+    def on_any_mana_spent(self, battle: "Battle", spender: "Unit", amount: float) -> None:
+        return None
+
     def ignores_direct_unit_target_line(self, battle: "Battle", actor: "Unit") -> bool:
+        return False
+
+    def ignores_basic_attack_target_line(self, battle: "Battle", actor: "Unit") -> bool:
+        """Allow an attack shape to aim off-axis without changing spell targeting."""
+        return False
+
+    def can_attack_mounted_rider_directly(self, battle: "Battle", actor: "Unit") -> bool:
+        return False
+
+    def can_skill_target_mounted_rider_directly(
+        self, battle: "Battle", actor: "Unit", skill: "Skill"
+    ) -> bool:
+        """Whether this component lets a skill keep a rider as its own recipient."""
+        return False
+
+    def can_mount_unit(self, battle: "Battle", rider: "Unit", mount: "Unit") -> bool:
+        """Allow an owner-specific rider to board a friendly unit without changing its turn owner."""
+        return False
+
+    def can_be_mounted_by(self, battle: "Battle", mount: "Unit", rider: "Unit") -> bool:
+        """Let a mount object declare who may board it by overlap movement."""
         return False
 
     def modify_normal_move_distance(self, value: int) -> int:
@@ -509,6 +556,10 @@ class BattleComponent(ABC):
         """Offer a separately owned use beyond the skill's battle limit."""
         return 0
 
+    def ignores_skill_turn_limit(self, battle: "Battle", actor: "Unit", skill: "Skill") -> bool:
+        """Lift a per-turn use cap while retaining mana payment and cooldown."""
+        return False
+
     def consume_additional_battle_skill_use(self, battle: "Battle", actor: "Unit", skill: "Skill") -> None:
         return None
 
@@ -517,11 +568,19 @@ class BattleComponent(ABC):
         """Observe a committed declaration after its ordinary or extra quota is charged."""
         return None
 
+    def on_own_skill_finished(self, battle: "Battle", actor: "Unit", skill: "Skill") -> None:
+        """Observe a completed use after its effects have queued their followups."""
+        return None
+
     def skill_mana_payer(self, battle: "Battle", actor: "Unit", skill: "Skill") -> Optional["Unit"]:
         """Optionally provide the resource owner for a skill cast by this unit."""
         return None
 
     def allows_split_normal_movement(self, battle: "Battle", actor: "Unit") -> bool:
+        return False
+
+    def allows_normal_terrain_traversal(self, battle: "Battle", actor: "Unit") -> bool:
+        """Permit crossing terrain during a normal move, never standing on it."""
         return False
 
     def normal_movement_step_cost(
@@ -618,6 +677,10 @@ class BattleComponent(ABC):
         """React to a validated movement attempt before the body changes cells."""
         return None
 
+    def prevents_move_cancellation(self, battle: "Battle", ctx: "MoveContext") -> bool:
+        """Preserve a legal movement against effects that cancel its resolution."""
+        return False
+
     def on_before_damage(self, battle: "Battle", ctx: "DamageContext") -> None:
         return None
 
@@ -634,6 +697,10 @@ class BattleComponent(ABC):
         return None
 
     def on_after_damage(self, battle: "Battle", ctx: "DamageContext") -> None:
+        return None
+
+    def on_owned_status_removed(self, battle: "Battle", status: "StatusEffect") -> None:
+        """Observe a status removed from this component's owner."""
         return None
 
     def on_battle_damage(self, battle: "Battle", ctx: "DamageContext") -> None:
@@ -654,10 +721,18 @@ class BattleComponent(ABC):
     def accepts_status(self, status: "StatusEffect") -> bool:
         return True
 
+    def allows_new_shields(self) -> bool:
+        """Whether this component permits a fresh shield on its owner."""
+        return True
+
     def modify_received_stat_change(self, status: "BattleComponent", stat_name: str, before: float, after: float) -> float:
         return after
 
     def on_owner_banished(self, battle: "Battle") -> None:
+        return None
+
+    def on_owner_restored(self, battle: "Battle") -> None:
+        """Observe the owner's actual return to a legal board position."""
         return None
 
     def on_damage_cancelled(self, battle: "Battle", ctx: "DamageContext") -> None:
@@ -700,12 +775,42 @@ class BattleComponent(ABC):
     ) -> tuple[bool, str]:
         return False, ""
 
+    def blocks_skill_payload(
+        self,
+        battle: "Battle",
+        actor: "Unit",
+        skill: "Skill",
+        payload: Optional[dict[str, Any]],
+    ) -> tuple[bool, str]:
+        """Validate a component-owned restriction on a selected skill payload."""
+        return False, ""
+
+    def ai_requires_skill_candidate_legality(
+        self, battle: "Battle", actor: "Unit", skill: "Skill",
+    ) -> bool:
+        """Ask AI to validate preview-generated skill payloads against this component."""
+        return False
+
+    def modify_skill_action_entry(
+        self, battle: "Battle", actor: "Unit", skill: "Skill", entry: dict[str, Any]
+    ) -> None:
+        """Narrow a player's skill preview under this component's restrictions."""
+        return None
+
     def can_attack_target(
         self,
         battle: "Battle",
         actor: "Unit",
         target: "Unit",
     ) -> tuple[bool, str]:
+        return True, ""
+
+    def can_be_attack_target(
+        self,
+        battle: "Battle",
+        actor: "Unit",
+    ) -> tuple[bool, str]:
+        """Target-owned qualification for a new basic-attack declaration."""
         return True, ""
 
     def can_attack_target_with_payload(
@@ -740,6 +845,13 @@ class BattleComponent(ABC):
         payload: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         return None
+
+    def basic_attack_secondary_preview_cells(
+        self, battle: "Battle", actor: "Unit", payload: dict[str, Any],
+        target_unit_ids: list[str],
+    ) -> list["Position"]:
+        """Extra conditional cells to highlight beside an ordinary attack preview."""
+        return []
 
     def basic_attack_payload_metadata(
         self,
@@ -810,6 +922,15 @@ class Trait(BattleComponent):
 
 class StatusEffect(BattleComponent):
     kind = "status"
+    stat_modifiers_suppressed = False
+
+    def allows_unit_position(self, battle: "Battle", unit: "Unit", position: "Position") -> bool:
+        """Whether this status permits a proposed landing or traversal cell."""
+        return True
+
+    def finalize_stat(self, stat_name: str, value: float) -> float:
+        """Apply a status-owned final adjustment after field and component modifiers."""
+        return value
 
     def __init__(
         self,
@@ -851,9 +972,25 @@ class StatusEffect(BattleComponent):
 class BattleFieldEffect(BattleComponent):
     kind = "field"
 
+    def weather_is_active(self, battle: "Battle") -> bool:
+        """Whether a source-owned weather still contributes to the battlefield."""
+        return True
+
+    def modify_mana_gain_for_unit(self, battle: "Battle", unit: "Unit", amount: float) -> float:
+        """Adjust recovery for any unit while this field is active."""
+        return amount
+
+    def grants_pass_through_to(self, battle: "Battle", unit: "Unit") -> bool:
+        """Dynamic field-granted traversal, evaluated at the mover's current footprint."""
+        return False
+
     def allows_unit_entry(self, battle: "Battle", unit: "Unit") -> tuple[bool, str]:
         """Reject an incoming body before placement or revival changes its state."""
         return True, ""
+
+    def allows_unit_position(self, battle: "Battle", unit: "Unit", position: "Position") -> bool:
+        """Whether placement or movement may use this position, including preview queries."""
+        return True
 
     def blocks_action_effect(self, battle: "Battle", unit: "Unit", queued_action: "QueuedAction") -> bool:
         return False
@@ -867,6 +1004,12 @@ class BattleFieldEffect(BattleComponent):
     def blocks_unit_movement(self, battle: "Battle", unit: "Unit") -> bool:
         return False
 
+    def blocks_normal_terrain_step(
+        self, battle: "Battle", unit: "Unit", start: "Position", end: "Position",
+    ) -> bool:
+        """A field-owned terrain edge may block ordinary traversal at each step."""
+        return False
+
     def modify_unit_stat(self, battle: "Battle", unit: "Unit", stat_name: str, value: float) -> float:
         return value
 
@@ -877,6 +1020,15 @@ class BattleFieldEffect(BattleComponent):
         return False
 
     def on_unit_entered(self, battle: "Battle", unit: "Unit") -> None:
+        return None
+
+    def suppresses_unit_traits(self, battle: "Battle", unit: "Unit", *, projected: bool = False) -> bool:
+        """Whether this field pauses a recipient's traits at its current footprint."""
+        return False
+
+    def lethal_damage_substitute(self, battle: "Battle", ctx: "DamageContext",
+                                *, clone_destruction: bool = False) -> Optional["Unit"]:
+        """Offer a replacement recipient after defenses establish a real destruction."""
         return None
 
     def __init__(
@@ -1029,6 +1181,7 @@ class Skill(BattleComponent, ABC):
     ai_action_control_requires_attack_pause = False
     ai_damage_probe_resolves_as_attack = False
     ai_damage_probe_shielded_damage = False
+    ai_damage_probe_ignore_targeting_restrictions = False
     ai_reaction_simulation_bonus = 4.0
     ai_nonhostile_throttle_exempt = False
     ai_candidate_requires_explicit_legality = False
@@ -1085,6 +1238,13 @@ class Skill(BattleComponent, ABC):
     resolves_from_current_position = False
     is_displacement_skill = False
     source_side_reaction = False
+    reacts_to_enemy_move = False
+    reacts_to_enemy_passive_reaction = False
+
+    def ai_lightweight_reaction_candidates(
+        self, battle: "Battle", actor: "Unit", queued_action: "QueuedAction",
+    ) -> list[tuple[float, dict[str, Any]]]:
+        return []
 
     def __init__(
         self,
@@ -1210,7 +1370,8 @@ class Skill(BattleComponent, ABC):
         can_use_as_instant = self.timing == "instant" and actor.player_id != battle.active_player
         if not can_use_as_instant and not actor.can_take_turn_actions(battle):
             return False, "这个单位当前不能行动。"
-        if not can_use_as_instant and actor.player_id != battle.active_player:
+        if (not can_use_as_instant and actor.player_id != battle.active_player
+                and not battle.controlled_action_allowed(actor)):
             return False, "还没有轮到这个单位行动。"
         if actor.banished:
             return False, "该单位暂时不在战场上。"
@@ -1231,17 +1392,22 @@ class Skill(BattleComponent, ABC):
             blocked, reason = component.blocks_skill_use(battle, actor, self)
             if blocked:
                 return False, reason
+            blocked, reason = component.blocks_skill_payload(battle, actor, self, payload)
+            if blocked:
+                return False, reason
         if self.cooldown_remaining > 0 and not self.allows_additional_use_during_cooldown(battle, actor):
             return False, f"还需冷却 {self.cooldown_remaining} 个己方回合。"
         if (self.max_uses_per_turn is not None and self.uses_this_turn >= self.max_uses_per_turn
-                and self.extra_turn_use_provider(battle, actor) is None):
+                and self.extra_turn_use_provider(battle, actor) is None
+                and not any(component.ignores_skill_turn_limit(battle, actor, self)
+                            for component in actor.iter_components() if component is not self)):
             return False, "本回合使用次数已满。"
         if (self.max_uses_per_battle is not None
                 and self.uses_this_battle >= self.max_uses_per_battle + self.additional_battle_uses(battle, actor)):
             return False, "本场战斗使用次数已满。"
         if getattr(self, "_ancient_stolen_charges", 1) <= 0:
             return False, "夺得技能的一次使用权已用完。"
-        if self.mana_payer(battle, actor).current_mana + 1e-9 < self.mana_cost_for_payload(battle, actor, payload):
+        if not self.mana_payer(battle, actor).can_pay_mana(self.mana_cost_for_payload(battle, actor, payload)):
             return False, "魔力不足。"
         block_reason = battle.shared_stealth_action_block_reason(actor)
         if block_reason:
@@ -1267,7 +1433,7 @@ class Skill(BattleComponent, ABC):
         self.uses_this_turn = 0
 
     def extra_turn_use_provider(self, battle: "Battle", actor: "Unit") -> Optional[BattleComponent]:
-        return next((component for component in actor.iter_components()
+        return next((component for component in (*actor.iter_components(), *battle.field_effects)
                      if component is not self and component.extra_turn_skill_use_available(battle, actor, self)), None)
 
     def additional_battle_uses(self, battle: "Battle", actor: "Unit") -> int:
@@ -1280,7 +1446,7 @@ class Skill(BattleComponent, ABC):
         actor: "Unit",
         payload: Optional[dict[str, Any]] = None,
     ) -> float:
-        cost = float(self.mana_cost)
+        cost = float(self.base_mana_cost_for_payload(battle, actor, payload))
         if self.is_reaction and battle.pending_chain is not None:
             multiplier = float(battle.pending_chain.queued_action.payload.get("reaction_mana_multiplier", 1.0) or 1.0)
             cost *= max(0.0, multiplier)
@@ -1291,6 +1457,15 @@ class Skill(BattleComponent, ABC):
         for effect in list(battle.field_effects):
             cost = effect.modify_skill_mana_cost(battle, actor, self, payload, cost)
         return 0.0 if self.extra_turn_use_provider(battle, actor) is not None else max(0.0, float(cost))
+
+    def base_mana_cost_for_payload(
+        self,
+        battle: "Battle",
+        actor: "Unit",
+        payload: Optional[dict[str, Any]] = None,
+    ) -> float:
+        """Printed cost before reaction and component modifiers."""
+        return float(self.mana_cost)
 
     def mana_payer(self, battle: "Battle", actor: "Unit") -> "Unit":
         """Keep the acting unit and the unit funding its skill independent."""
@@ -1369,6 +1544,9 @@ class Skill(BattleComponent, ABC):
     def finalize_use(self, battle: "Battle", actor: "Unit") -> None:
         if self.timing == "active":
             actor.performed_active_skill = True
+        for component in list(actor.iter_components()):
+            if component is not self:
+                component.on_own_skill_finished(battle, actor, self)
 
     def spend_resources(
         self,
@@ -1382,6 +1560,12 @@ class Skill(BattleComponent, ABC):
     @abstractmethod
     def execute(self, battle: "Battle", actor: "Unit", payload: dict[str, Any]) -> None:
         raise NotImplementedError
+
+    def automatic_reaction_payload(
+        self, battle: "Battle", actor: "Unit", queued_action: "QueuedAction",
+    ) -> Optional[dict[str, Any]]:
+        """Return a mandatory chain response, or None to leave the player in control."""
+        return None
 
     def can_react_to(
         self,
@@ -1423,7 +1607,7 @@ class Skill(BattleComponent, ABC):
         if (self.max_uses_per_battle is not None
                 and self.uses_this_battle >= self.max_uses_per_battle + self.additional_battle_uses(battle, actor)):
             return False, "本场战斗使用次数已满。"
-        if self.mana_payer(battle, actor).current_mana + 1e-9 < self.mana_cost_for_payload(battle, actor, {}):
+        if not self.mana_payer(battle, actor).can_pay_mana(self.mana_cost_for_payload(battle, actor, {})):
             return False, "魔力不足。"
         block_reason = battle.shared_stealth_action_block_reason(actor)
         if block_reason:
@@ -1451,7 +1635,11 @@ class Skill(BattleComponent, ABC):
                 blocked, reason = payload_check(battle, actor, self, payload)
                 if blocked:
                     return False, reason
-        if self.mana_payer(battle, actor).current_mana + 1e-9 < self.mana_cost_for_payload(battle, actor, payload):
+        for component in list(actor.iter_components()):
+            blocked, reason = component.blocks_skill_payload(battle, actor, self, payload)
+            if blocked:
+                return False, reason
+        if not self.mana_payer(battle, actor).can_pay_mana(self.mana_cost_for_payload(battle, actor, payload)):
             return False, "魔力不足。"
         ship = battle.passive_support_ship(actor, self, queued_action, payload)
         if (ship is not None and ship.ship_passive_claim_turn == battle.turn_number
@@ -1667,6 +1855,7 @@ class DamageContext:
     cannot_evade: bool = False
     area_cell_hits: int = 1
     raw_damage: Optional[float] = None
+    raw_damage_was_explicit: bool = False
     shield_consumed: bool = False
     protection_broken: bool = False
     cancelled: bool = False
@@ -1677,6 +1866,7 @@ class DamageContext:
     tags: set[str] = field(default_factory=set)
     actual_damage: float = 0.0
     declared_source_attack: Optional[float] = None
+    weather_base_attack_power: Optional[float] = None
     modifier_receipts: set[str] = field(default_factory=set)
     defense_override: Optional[float] = None
     complete_block_chance: float = 0.0
@@ -1806,6 +1996,8 @@ class ReactionWindow:
     options_by_unit: dict[str, list[ReactionOption]]
     chosen_reactions: list[QueuedAction] = field(default_factory=list)
     decision_log: list[str] = field(default_factory=list)
+    deferred_passive_counter_ids: list[str] = field(default_factory=list)
+    passive_counter_phase: bool = False
 
     def current_unit_id(self) -> Optional[str]:
         return self.pending_reactor_ids[0] if self.pending_reactor_ids else None
@@ -1853,6 +2045,12 @@ class Unit(ABC):
         state = dict(self.__dict__)
         state.pop("_battle_ref", None)
         return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self.__dict__.setdefault("successful_active_skill_history", [])
+        # Older room checkpoints predate multi-rider mounts.
+        self.__dict__.setdefault("allows_multiple_riders", False)
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name not in {"current_hp", "current_mana"}:
@@ -1987,6 +2185,9 @@ class Unit(ABC):
         battle = battle_ref() if battle_ref is not None else None
         if any(getattr(status, "suppresses_projected_traits", False) for status in getattr(self, "statuses", ())):
             return
+        if battle is not None and any(effect.suppresses_unit_traits(battle, self, projected=True)
+                                      for effect in battle.field_effects):
+            return
         if battle is None or not (self.is_summon or self.is_clone) or not self.alive or self.banished or self.position is None:
             return
         if direct_scoring() and os.environ.get('WUJIANG_AI_PROJECTION_QUERIES', '1') != '0':
@@ -2031,7 +2232,20 @@ class Unit(ABC):
         yield from self.projected_traits()
 
     def innate_traits_suppressed(self) -> bool:
-        return any(getattr(status, "suppresses_innate_traits", False) for status in getattr(self, "statuses", ()))
+        if any(getattr(status, "suppresses_innate_traits", False) for status in getattr(self, "statuses", ())):
+            return True
+        battle_ref = getattr(self, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        if battle is None:
+            return False
+        if any(effect.suppresses_unit_traits(battle, self) for effect in battle.field_effects):
+            return True
+        action = (getattr(battle, "_opening_reaction_action", None)
+                  or getattr(battle, "_reaction_trait_suppression_action", None)
+                  or (battle.pending_chain.queued_action if battle.pending_chain is not None else None))
+        return bool(action is not None
+                    and action.payload.get("suppress_target_traits_during_chain")
+                    and self.unit_id in action.target_unit_ids)
 
     def action_skills(self) -> list[Skill]:
         skills = list(self.skills)
@@ -2052,9 +2266,17 @@ class Unit(ABC):
                 return component
         raise ActionError(f"{self.name} 没有技能 {code}")
 
+    def _declared_action_effect_blocked(self, battle: "Battle") -> bool:
+        action = battle.resolving_action
+        return action is not None and any(
+            status.blocks_declared_action_effect(battle, action) for status in self.statuses
+        )
+
     def add_status(self, status: StatusEffect, *, source: Optional["Unit"] = None) -> None:
         battle_ref = getattr(self, "_battle_ref", None)
         battle = battle_ref() if battle_ref is not None else None
+        if battle is not None and self._declared_action_effect_blocked(battle):
+            return
         if battle is not None and self.is_bp_benched():
             return
         if source is None and battle is not None:
@@ -2102,6 +2324,8 @@ class Unit(ABC):
             self.statuses.remove(status)
             if battle is not None:
                 status.on_removed(battle)
+                for component in tuple(self.iter_components()):
+                    component.on_owned_status_removed(battle, status)
             if battle is not None:
                 battle.log(f"{self.name} 的状态【{status.name}】结束。")
 
@@ -2239,8 +2463,12 @@ class Unit(ABC):
     def total_shields(self) -> int:
         return self.shields + self.temporary_shields
 
+    def can_gain_new_shields(self) -> bool:
+        return not self.direct_effects_blocked() and all(
+            component.allows_new_shields() for component in self.iter_components())
+
     def add_temporary_shields(self, amount: int) -> None:
-        if not self.direct_effects_blocked():
+        if self.can_gain_new_shields():
             self.temporary_shields += amount
 
     def consume_one_shield(self) -> bool:
@@ -2297,10 +2525,11 @@ class Unit(ABC):
                          and not self.is_clone and self.physical_immunity)):
             return True
         return any(
-            trait.grants_magic_immunity_to(battle, self)
+            component.grants_magic_immunity_to(battle, self)
             for source in battle.all_units()
             if source.alive and not source.banished and source.position is not None
-            for trait in source.traits
+            for component in (*(source.traits if not source.innate_traits_suppressed() else ()),
+                              *source.statuses)
         )
 
     @magic_immunity.setter
@@ -2309,17 +2538,20 @@ class Unit(ABC):
 
     @property
     def physical_immunity(self) -> bool:
-        if getattr(self, "_base_physical_immunity", False):
-            return True
         battle_ref = getattr(self, "_battle_ref", None)
         battle = battle_ref() if battle_ref is not None else None
+        if battle is not None and battle.has_weather("白兵战"):
+            return False
+        if getattr(self, "_base_physical_immunity", False):
+            return True
         if battle is None or not self.alive or self.banished or self.position is None:
             return False
         return any(
             component.grants_physical_immunity_to(battle, self)
             for source in battle.all_units()
             if source.alive and not source.banished and source.position is not None
-            for component in (*source.traits, *source.statuses)
+            for component in (*(source.traits if not source.innate_traits_suppressed() else ()),
+                              *source.statuses)
         )
 
     @physical_immunity.setter
@@ -2331,6 +2563,8 @@ class Unit(ABC):
             return 0.0
         battle_ref = getattr(self, "_battle_ref", None)
         battle = battle_ref() if battle_ref is not None else None
+        if battle is not None and self._declared_action_effect_blocked(battle):
+            return 0.0
         if battle is not None and self.is_bp_benched():
             return 0.0
         if amount > 0 and battle is not None and "no_recovery" in getattr(battle, "special_mode_codes", ()):
@@ -2339,6 +2573,9 @@ class Unit(ABC):
         if recovery_requested:
             for component in self.iter_components():
                 amount = component.modify_mana_gain_amount(amount)
+            if amount > 0 and battle is not None:
+                for effect in list(battle.field_effects):
+                    amount = effect.modify_mana_gain_for_unit(battle, self, amount)
             if amount < 0:
                 lost = self.drain_mana(-amount)
                 if lost > 0 and battle is not None:
@@ -2348,21 +2585,43 @@ class Unit(ABC):
         before = self.current_mana
         requested = round(self.current_mana + amount, 2)
         maximum = max(self.max_mana(), requested) if self.allow_unbounded_mana else self.max_mana()
-        self.current_mana = round(min(max(requested, 0.0), maximum), 2)
+        self.current_mana = round(min(max(requested, self.mana_floor()), maximum), 2)
         gained = round(self.current_mana - before, 2)
         return gained
 
-    def spend_mana(self, amount: float) -> float:
+    def mana_floor(self) -> float:
+        return float("-inf") if any(component.allows_negative_mana()
+                                    for component in self.iter_components()) else 0.0
+
+    def can_pay_mana(self, amount: float) -> bool:
+        return self.mana_floor() < 0 or self.current_mana + 1e-9 >= amount
+
+    def spend_mana(self, amount: float, *, notify_payment: bool = True) -> float:
         if self.direct_effects_blocked():
+            return 0.0
+        battle_ref = getattr(self, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        if battle is not None and self._declared_action_effect_blocked(battle):
             return 0.0
         if any(getattr(component, "prevents_mana_loss", False) for component in self.iter_components()):
             return 0.0
         before = self.current_mana
-        self.current_mana = round(max(0.0, self.current_mana - amount), 2)
-        return round(before - self.current_mana, 2)
+        self.current_mana = round(max(self.mana_floor(), self.current_mana - amount), 2)
+        spent = round(max(0.0, before - self.current_mana), 2)
+        if (notify_payment and spent > 0 and battle is not None
+                and getattr(battle, "_has_mana_spend_observers", False)):
+            for unit in list(battle.all_units()):
+                if unit.alive and not unit.banished:
+                    for component in list(unit.iter_components()):
+                        component.on_any_mana_spent(battle, self, spent)
+        return spent
 
     def gain_mana_points(self, amount: float) -> float:
         if self.direct_effects_blocked():
+            return 0.0
+        battle_ref = getattr(self, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        if battle is not None and self._declared_action_effect_blocked(battle):
             return 0.0
         before = self.mana_points
         self.mana_points = round(min(getattr(self, "max_mana_points", float("inf")), max(self.mana_points + amount, 0.0)), 2)
@@ -2371,11 +2630,15 @@ class Unit(ABC):
     def drain_mana(self, amount: float) -> float:
         """Return the actual resource loss, distinct from paying a cost."""
         before = self.current_mana
-        self.spend_mana(amount)
+        self.spend_mana(amount, notify_payment=False)
         return round(max(0.0, before - self.current_mana), 2)
 
     def spend_mana_points(self, amount: float) -> float:
         if self.direct_effects_blocked():
+            return 0.0
+        battle_ref = getattr(self, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        if battle is not None and self._declared_action_effect_blocked(battle):
             return 0.0
         before = self.mana_points
         self.mana_points = round(max(self.mana_points - amount, 0.0), 2)
@@ -2409,14 +2672,22 @@ class Unit(ABC):
         value = float(base_value)
         for component in self.iter_components():
             before = value
-            value = component.modify_stat(stat_name, value)
+            if not (isinstance(component, StatusEffect)
+                    and component.stat_modifiers_suppressed):
+                value = component.modify_stat(stat_name, value)
             for trait in (() if self.innate_traits_suppressed() else self.traits):
                 value = trait.modify_received_stat_change(component, stat_name, before, value)
         battle_ref = getattr(self, "_battle_ref", None)
         battle = battle_ref() if battle_ref is not None else None
         if battle is not None and not self.is_bp_benched():
             for effect in battle.field_effects:
+                before = value
                 value = effect.modify_unit_stat(battle, self, stat_name, value)
+                for trait in (() if self.innate_traits_suppressed() else self.traits):
+                    value = trait.modify_received_stat_change(effect, stat_name, before, value)
+        for status in self.statuses:
+            if not status.stat_modifiers_suppressed:
+                value = status.finalize_stat(stat_name, value)
         if stat_name in self.stat_minimums:
             return max(self.stat_minimums[stat_name], value)
         return value
@@ -2452,6 +2723,8 @@ class Unit(ABC):
         requested_recovery = amount > 0
         battle_ref = getattr(self, "_battle_ref", None)
         battle = battle_ref() if battle_ref is not None else None
+        if battle is not None and self._declared_action_effect_blocked(battle):
+            return
         if battle is not None and self.is_bp_benched():
             return
         if amount > 0 and battle is not None and "no_recovery" in getattr(battle, "special_mode_codes", ()):
@@ -2497,7 +2770,24 @@ class Unit(ABC):
         if self.current_hp <= 0:
             self.alive = False
 
+    def has_independent_clone_actions(self, battle: "Battle") -> bool:
+        """Whether this clone may use its own actions after a sibling moves."""
+        return False
+
+    def clone_dissolves_from_skill_effect(self) -> bool:
+        """Whether a direct skill effect dissolves this clone on contact."""
+        return True
+
+    def clone_dissolves_on_damage(self, ctx: "DamageContext") -> bool:
+        """Whether a confirmed hit destroys this clone regardless of HP."""
+        return True
+
     def can_take_turn_actions(self, battle: "Battle") -> bool:
+        if battle.controlled_action_allowed(self):
+            return (self.alive and not self.banished
+                    and not getattr(self, "equipped_to_id", None)
+                    and (self.has_independent_clone_actions(battle)
+                         or battle.clone_can_act_this_turn(self)))
         return (
             self.alive
             and not self.banished
@@ -2505,7 +2795,7 @@ class Unit(ABC):
             and self.player_id == battle.active_player
             and battle.unit_belongs_to_current_turn(self)
             and self.turn_ready
-            and battle.clone_can_act_this_turn(self)
+            and (self.has_independent_clone_actions(battle) or battle.clone_can_act_this_turn(self))
         )
 
     def refresh_for_turn(self, battle: "Battle") -> None:
@@ -2621,7 +2911,7 @@ class Unit(ABC):
             "siege_family": str(getattr(self, "siege_family", "") or ""),
             "siege_tier": int(getattr(self, "siege_tier", 0) or 0),
             "splash_radius": int(getattr(self, "splash_radius", 0) or 0),
-            "ignore_units_while_moving": self.ignore_units_while_moving,
+            "ignore_units_while_moving": battle.unit_passes_through_units(self),
             "allow_enemy_destination_overlap": self.allow_enemy_destination_overlap,
             "standable_terrain": bool(getattr(self, "standable_terrain", False)),
             "raw_skill_text": self.raw_skill_text,
@@ -2633,7 +2923,13 @@ class Unit(ABC):
         }
 
     def allows_destination_overlap_with(self, battle: "Battle", occupant: "Unit") -> bool:
-        return self.allow_enemy_destination_overlap and occupant.player_id != self.player_id
+        if self.allow_enemy_destination_overlap and occupant.player_id != self.player_id:
+            return True
+        return (self.player_id == occupant.player_id and len(self.footprint_offsets) == 1
+                and (any(component.can_mount_unit(battle, self, occupant)
+                         for component in self.iter_components())
+                     or any(component.can_be_mounted_by(battle, occupant, self)
+                            for component in occupant.iter_components())))
 
 
 class HeroUnit(Unit, ABC):
@@ -2652,7 +2948,21 @@ def _native_innate_traits_suppressed(self) -> bool:
     original = _PYTHON_INNATE_TRAITS_SUPPRESSED
     if (_NATIVE_COMPONENT_SCAN is not None and original.__code__ is _PYTHON_INNATE_TRAITS_SUPPRESSED_CODE
             and any is _COMPONENT_SCAN_ANY):
-        return _NATIVE_COMPONENT_SCAN[0](self, _COMPONENT_SCAN_GLOBALS, _COMPONENT_SCAN_BUILTINS, _COMPONENT_SCAN_NAMES)
+        if _NATIVE_COMPONENT_SCAN[0](self, _COMPONENT_SCAN_GLOBALS, _COMPONENT_SCAN_BUILTINS, _COMPONENT_SCAN_NAMES):
+            return True
+        # The optional native scan only covers statuses. A queued attack may
+        # additionally suppress its actual recipient's innate traits.
+        battle_ref = getattr(self, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        if battle is None:
+            return False
+        if any(effect.suppresses_unit_traits(battle, self) for effect in battle.field_effects):
+            return True
+        action = (getattr(battle, "_opening_reaction_action", None)
+                  or getattr(battle, "_reaction_trait_suppression_action", None)
+                  or (battle.pending_chain.queued_action if battle.pending_chain is not None else None))
+        return bool(action is not None and action.payload.get("suppress_target_traits_during_chain")
+                    and self.unit_id in action.target_unit_ids)
     return original(self)
 
 
@@ -2736,6 +3046,7 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         self.round_number = 1
         self.winner: Optional[int] = None
         self.logs: list[str] = []
+        self.successful_active_skill_history: list[tuple[str, str]] = []
         self.pending_chain: Optional[ReactionWindow] = None
         self.pending_followup_actions: deque[QueuedAction] = deque()
         self._separate_attack_sequences: dict[str, dict[str, Any]] = {}
@@ -3061,7 +3372,13 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         resolved_payload = self.resolved_basic_attack_payload(actor, payload)
         area_attack = (resolved_payload.get("attack_variant") != "allied_heal"
                        and self.basic_attack_area_cells_for_payload(actor, resolved_payload) is not None)
-        ignore_line = (any(component.ignores_direct_unit_target_line(self, actor) for component in actor.iter_components())
+        for effect in list(self.field_effects):
+            ok, reason = effect.can_attack_target_with_payload(self, actor, target, resolved_payload)
+            if not ok:
+                return False, reason
+        ignore_line = (any(component.ignores_direct_unit_target_line(self, actor)
+                           or component.ignores_basic_attack_target_line(self, actor)
+                           for component in actor.iter_components())
                        or any(effect.ignores_direct_unit_target_line(self, actor) for effect in self.field_effects))
         if not declared_resolution and not area_attack and not ignore_line and not any(
             origin.distance_to(cell) <= actor.targeting_range() and self.cells_are_straight_aligned(origin, cell)
@@ -3087,6 +3404,11 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
             ok, reason = component.can_attack_target(self, actor, target)
             if not ok:
                 return False, reason
+        if not declared_resolution:
+            for component in list(target.iter_components()):
+                ok, reason = component.can_be_attack_target(self, actor)
+                if not ok:
+                    return False, reason
         component_payload = None if payload is None else resolved_payload
         for component in list(actor.iter_components()):
             ok, reason = component.can_attack_target_with_payload(self, actor, target, component_payload)
@@ -3184,6 +3506,14 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
     ) -> Optional[Unit]:
         preferred_ids = self.payload_target_unit_ids(payload)
         declared = self.declared_target_position(payload)
+        is_basic_attack = (self.resolving_action is not None
+                           and self.resolving_action.action_type == "attack"
+                           and self.resolving_action.actor_id == actor.unit_id)
+
+        def recipient(unit: Unit) -> Unit:
+            return (self.basic_attack_recipient(actor, unit, payload) if is_basic_attack
+                    else self.effect_recipient(unit))
+
         if declared is not None:
             for unit_id in preferred_ids:
                 preferred = self.selectable_unit_at(
@@ -3193,16 +3523,16 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
                     preferred_unit_id=unit_id,
                 )
                 if preferred is not None:
-                    return self.effect_recipient(preferred)
+                    return recipient(preferred)
             selected = self.selectable_unit_at(declared, actor=actor, ignore_stealth=ignore_stealth)
-            return self.effect_recipient(selected) if selected is not None else None
+            return recipient(selected) if selected is not None else None
         for unit_id in preferred_ids:
             unit = self.units.get(unit_id)
             if unit is None:
                 continue
             ok, _ = self.unit_can_be_selected(unit, actor=actor, ignore_stealth=ignore_stealth)
             if ok:
-                return self.effect_recipient(unit)
+                return recipient(unit)
         return None
 
     def resolve_from_declared_origin(
@@ -3277,6 +3607,12 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
             return False, "本回合攻击次数已用完。"
         for component in actor.iter_components():
             ok, reason = component.can_use_basic_attack(self, actor, payload)
+            if not ok:
+                return False, reason
+        for effect in self.field_effects:
+            if actor.direct_effects_blocked() and not getattr(effect, "ignores_direct_effect_immunity", False):
+                continue
+            ok, reason = effect.can_use_basic_attack(self, actor, payload)
             if not ok:
                 return False, reason
         return True, ""
@@ -3356,8 +3692,17 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
                               if self.allied_basic_heal_amount(actor, self.get_unit(target_id)) > 0]
         if _target_ids_only:
             return {"target_unit_ids": attack_targets}
+        secondary: dict[tuple[int, int], dict[str, int]] = {}
+        if not healing_only:
+            for component in actor.iter_components():
+                if type(component).basic_attack_secondary_preview_cells is BattleComponent.basic_attack_secondary_preview_cells:
+                    continue
+                for cell in component.basic_attack_secondary_preview_cells(
+                        self, actor, resolved_payload, attack_targets):
+                    secondary[(cell.x, cell.y)] = cell.to_dict()
         return {"cells": attack_cells, "target_unit_ids": attack_targets, "requires_target": True,
-                "allied_heal_target_ids": allied_heal_targets}
+                "allied_heal_target_ids": allied_heal_targets,
+                "secondary_cells": list(secondary.values())}
 
     _canonical_basic_attack_preview = basic_attack_preview_for_payload
 
@@ -3397,6 +3742,48 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
                 attack_power += bonus_attack
         return attack_power
 
+    def basic_attack_has_effect_beyond_action_cost(self, action: QueuedAction | dict[str, Any]) -> bool:
+        """Check an attack with zero power without committing its resolution."""
+        actor_id = action.actor_id if isinstance(action, QueuedAction) else str(action.get("unit_id") or "")
+        actor = self.units.get(actor_id)
+        if actor is None:
+            return True
+        payload = action.payload if isinstance(action, QueuedAction) else action
+        if self.basic_attack_preview_power(actor, payload) > 0:
+            return True
+        from wujiang.platform.id_sequence import isolated_ids
+        with isolated_ids(), battle_state_rollback(self), self.suppress_logs():
+            try:
+                def effect_state() -> tuple[Any, ...]:
+                    units = []
+                    for unit in self.all_units():
+                        data = deepcopy(unit.to_public_dict(self))
+                        if unit.unit_id == actor_id:
+                            data.pop("attacks_used", None)
+                            for skill_data in data.get("skills", []):
+                                skill_data.pop("extra_turn_uses_available", None)
+                        units.append((unit.unit_id, data))
+                    fields = [deepcopy(effect.to_public_dict(self)) for effect in self.field_effects]
+                    return (units, fields, set(self.special_terrain_cells),
+                            len(self.pending_followup_actions))
+
+                before = effect_state()
+                queued = action if isinstance(action, QueuedAction) else self.build_queued_action(payload)
+                if not isinstance(action, QueuedAction):
+                    actor.notify_action_declared(self, "attack", queued.payload)
+                    queued.payload["declared_source_attack"] = actor.stat("attack")
+                    declared_ids = ([segment["target_unit_id"] for segment in queued.payload.get("separate_attack_segments", [])]
+                                    or queued.target_unit_ids)
+                    for target_id in declared_ids:
+                        target = self.units.get(target_id)
+                        if target is not None:
+                            for component in list(target.iter_components()):
+                                component.on_target_action_declared(self, actor, "attack", queued.payload)
+                self.resolve_queued_action(replace(queued, payload=dict(queued.payload)))
+                return effect_state() != before
+            except Exception:
+                return True
+
 
 
 
@@ -3434,11 +3821,14 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         with battle_state_rollback(self), self.suppress_logs():
             self._damage_probe_target_unit_id = target.unit_id
             self._damage_probe_hit = False
+            before_hp = target.current_hp
             try:
                 self.resolve_queued_action(replace(queued, payload=dict(queued.payload)))
             except ActionError:
                 return False
-            return self._damage_probe_hit
+            # Some skills deduct a fixed fraction directly rather than creating
+            # a DamageContext. They still qualify as damaging declarations.
+            return self._damage_probe_hit or target.current_hp < before_hp
 
 
 
@@ -3484,6 +3874,10 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
 
 _CANONICAL_CHESS_RNG_DESCRIPTOR = Battle.chess_rng
 
+_DIRECT_STEP_COST_BINDINGS = tuple((owner, name, getattr(owner, name), getattr(owner, name).__code__)
+    for owner, name in ((BattleComponent, 'normal_movement_step_cost'),
+                        (BattleFieldEffect, 'normal_movement_step_cost'), (Unit, 'is_bp_benched')))
+
 _DIRECT_COMPONENT_DISCOVERY = (
     Unit.iter_components, Unit.projected_traits, Unit.innate_traits_suppressed,
     BattleComponent.provided_components, BattleComponent.projected_trait_for,
@@ -3503,12 +3897,14 @@ _DIRECT_COMPONENT_CODES += tuple((method, method.__code__) for method in _DIRECT
 _DIRECT_STAT_METHODS = tuple((method, method.__code__) for method in (
     Unit.stat, Unit._stat_without_query_cache, Unit.is_bp_benched, Unit.total_shields,
     BattleComponent.modify_stat, BattleComponent.modify_received_stat_change,
+    StatusEffect.finalize_stat,
     BattleFieldEffect.modify_unit_stat, *_DIRECT_COMPONENT_DISCOVERY,
 ))
 _DIRECT_STAT_BINDINGS = tuple((owner, name, getattr(owner, name), getattr(owner, name).__code__)
     for owner, names in (
         (Unit, ('stat', '_stat_without_query_cache', 'is_bp_benched', 'total_shields')),
         (BattleComponent, ('modify_stat', 'modify_received_stat_change', 'grants_magic_immunity_to')),
+        (StatusEffect, ('finalize_stat',)),
         (BattleFieldEffect, ('modify_unit_stat',)),
     ) for name in names)
 from wujiang.tactical.stat_queries import cached_stat_value as _direct_stat_value

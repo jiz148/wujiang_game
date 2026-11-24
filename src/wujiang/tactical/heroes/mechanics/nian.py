@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 from wujiang.tactical.heroes.ai_impact_rule import R13_IMPACT
+from wujiang.tactical.heroes.ai_candidate_plan import POSITIVE_RANKED_CANDIDATES
+from wujiang.tactical.heroes.ai_heuristics import damage_capability, extension_fraction, ready_skills, recovery_capacity, resource_sample, resource_value
 
 from typing import Any
 from wujiang.tactical.engine.core import Battle
@@ -103,20 +105,53 @@ class NianRoarStatus(StatusEffect):
 
 
 class NianRoarSkill(Skill):
-    def ai_simulation_before(self, battle, actor, services):
-        protected = [unit for unit in battle.player_units(actor.player_id) if unit.alive and unit.unit_id != actor.unit_id]
-        return {unit.unit_id: services.r19_incoming_position_risk(battle, unit) for unit in protected}
+    ai_candidate_plan = POSITIVE_RANKED_CANDIDATES
 
-    def ai_simulation_after(self, battle, actor, queued, services, profile, saved, before, units) -> float:
-        if not any(unit.alive and unit.has_status("怒吼") and "怒吼" not in before[unit.unit_id][4]
-                   for unit in units):
-            return 0.0
-        return min(90.0, sum(max(0.0, risk - services.r19_incoming_position_risk(battle, battle.get_unit(unit_id)))
-                               for unit_id, risk in saved.items() if battle.units.get(unit_id) is not None))
-
-    ai_effective_impact_rule = R13_IMPACT
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        return context.r13_effect_score(self)
+        battle, actor = context.battle, context.actor
+        with context.probe_rollback():
+            before = resource_sample(battle)
+            allies = [unit for unit in battle.effect_units(battle.player_units(actor.player_id))
+                      if unit.alive and unit.position is not None and unit is not actor]
+            limits = {}
+            for unit in battle.effect_units(battle.all_units()):
+                old = next((status for status in unit.statuses if isinstance(status,NianRoarStatus)
+                            and status.forced_target_id == actor.unit_id),None)
+                limits[unit.unit_id] = (unit,old,old.duration if old else 0,
+                    {status.forced_target_id for status in unit.statuses if isinstance(status,NianRoarStatus)})
+            try:
+                cost = self.mana_cost_for_payload(battle,actor,context.payload)
+                queued = battle.build_queued_action(context.payload)
+                battle.resolving_action = queued
+                self.execute(battle,actor,queued.payload)
+            except (ActionError,KeyError,ValueError,TypeError):
+                return -1000.0
+            score = resource_value(actor,before) - cost * 12.0
+            protection = 0.0
+            for unit,old,duration,old_limits in limits.values():
+                status = next((status for status in unit.statuses if isinstance(status,NianRoarStatus)
+                               and status.forced_target_id==actor.unit_id),None)
+                fraction = extension_fraction(old,duration,status)
+                if not unit.alive or unit.position is None or fraction <= 0 or unit.player_id == actor.player_id:
+                    continue
+                capacity = (0 if unit.cannot_attack else 1.0) + .5 * min(2,sum(
+                    damage_capability(skill,context.is_damaging_skill) for skill in ready_skills(battle,unit)))
+                for ally in allies:
+                    if old_limits and old_limits != {ally.unit_id}:
+                        continue
+                    if battle.distance_between_units(unit,ally) > unit.targeting_range() + unit.normal_move_distance():
+                        continue
+                    raw = max(0.0,battle.damage_rule.calculate_damage(unit.stat('attack'),ally.stat('defense')))
+                    protection += min(ally.current_hp,raw*capacity) * 45.0 * fraction
+            score += min(90.0,protection)
+            return score if score > 0 else -1000.0
+
+    def ai_effective_enemy_impact(self,battle,actor,payload,targets=None,shared=None,action=None):
+        if shared is None:
+            return None
+        context=shared._skill_score_context(battle,actor,action or {"code":self.code},payload,
+                                             shared.difficulty_profile("standard"))
+        return self.ai_priority_score(context)>0
 
     def __init__(self) -> None:
         super().__init__("nian_roar", "怒吼", "普通技能：2 轮一次，破魔；按当前攻击造成技能伤害，并使目标 2 轮内只能对年兽造成伤害。", cooldown_turns=2, target_mode="enemy")
@@ -191,13 +226,42 @@ class NianNoHealStatus(StatusEffect):
 
 class NianJadeFlashSkill(Skill):
     ai_simulated_control_status = "碧玉闪光"
+    ai_candidate_plan = POSITIVE_RANKED_CANDIDATES
 
-    def ai_simulated_control_value(self, battle, actor, target, services) -> float:
-        return services.r13_recovery_value(battle, target)
-
-    ai_effective_impact_rule = R13_IMPACT
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        return context.r13_effect_score(self)
+        battle, actor = context.battle, context.actor
+        with context.probe_rollback():
+            before = resource_sample(battle)
+            recovery = {unit.unit_id:(unit, unit.cannot_heal)
+                        for unit in battle.effect_units(battle.all_units())}
+            try:
+                cost = self.mana_cost_for_payload(battle, actor, context.payload)
+                queued = battle.build_queued_action(context.payload)
+                battle.resolving_action = queued
+                self.execute(battle, actor, queued.payload)
+            except (ActionError, KeyError, ValueError, TypeError):
+                return -1000.0
+            score = resource_value(actor, before) - cost * 12.0
+            enemy_benefit = False
+            for unit, blocked in recovery.values():
+                if blocked or not unit.alive or not unit.has_status("碧玉闪光") or not unit.cannot_heal:
+                    continue
+                # Only the actual newly locked recipients need a recovery
+                # feature query. The lock does not remove their capabilities.
+                value = recovery_capacity(battle, unit, context.is_heal_skill) * 100.0
+                if unit.player_id == actor.player_id:
+                    score -= value * 1.3
+                else:
+                    score += value
+                    enemy_benefit |= value > 0
+            return score if enemy_benefit and score > 0 else -1000.0
+
+    def ai_effective_enemy_impact(self, battle, actor, payload, targets=None, shared=None, action=None):
+        if shared is None:
+            return None
+        context = shared._skill_score_context(battle, actor, action or {"code": self.code}, payload,
+                                               shared.difficulty_profile("standard"))
+        return self.ai_priority_score(context) > 0
 
     def __init__(self) -> None:
         super().__init__("nian_jade_flash", "碧玉闪光", "普通技能：每回合最多 1 次；身前 3*3，破魔，没有伤害；被击中单位直到下回合结束前不能回复。", max_uses_per_turn=1, target_mode="cell")

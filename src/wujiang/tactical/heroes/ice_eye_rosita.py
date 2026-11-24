@@ -247,7 +247,7 @@ class FrostVenomLockStatus(StatusEffect):
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
-        if owner is not None and active_unit.player_id == owner.player_id and battle.turn_number > self.activated_turn:
+        if owner is active_unit and battle.turn_number > self.activated_turn:
             owner.remove_status(self, battle)
 
     def on_unit_destroyed(self, battle: Battle, destroyed_unit: Unit) -> None:

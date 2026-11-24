@@ -24,9 +24,9 @@ class FrancisTurnMana(Trait):
     def __init__(self) -> None:
         super().__init__("光羽回魔", "每次己方进攻轮结束时魔+5，受魔上限限制。")
 
-    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
+    def on_owner_turn_end(self, battle: Battle) -> None:
         owner = self.owner
-        if owner is not None and owner.alive and ended_player_id == owner.player_id:
+        if owner is not None and owner.alive:
             gained = owner.gain_mana(5)
             if gained:
                 battle.log_public_event(f"{owner.name} 在己方轮末回魔 {gained:g}。", source=owner)

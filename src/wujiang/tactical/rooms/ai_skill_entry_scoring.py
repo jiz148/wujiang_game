@@ -96,7 +96,7 @@ class AISkillEntryScoring:
             payer = skill.mana_payer(battle, actor)
         except (ActionError, ValueError, KeyError, TypeError):
             return 0.0
-        if cost <= 0 or payer.current_mana + 1e-9 < cost:
+        if cost <= 0 or not payer.can_pay_mana(cost):
             return 0.0
         adjustment = 0.0
         if battle.unit_in_weather("电磁场", payer):

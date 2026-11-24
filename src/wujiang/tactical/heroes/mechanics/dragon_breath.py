@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from wujiang.tactical.engine.core import Battle
+from wujiang.tactical.engine.core import ActionError, Battle
 from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HeroUnit
 from wujiang.tactical.engine.core import Position
@@ -20,6 +20,7 @@ from wujiang.tactical.heroes.mechanics.next_five_geometry import nearby_rectangl
 
 class DragonBreathSkill(Skill):
     ai_area_bonus_codes = frozenset({"dragon_breath", "remote_dragon_breath"})
+    ai_payload_value_owned = True
 
     excludes_caster_from_effect = True
 
@@ -38,6 +39,33 @@ class DragonBreathSkill(Skill):
 
     def patterns(self, battle: Battle, actor: HeroUnit) -> list[list[Position]]:
         return nearby_rectangle_patterns(battle, actor, 2, 2)
+
+    def ai_payload_candidates(self, battle: Battle, actor: HeroUnit,
+                              action: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
+                 "cells": positions_to_dict(pattern)}
+                for pattern in self.patterns(battle, actor)]
+
+    def ai_payload_value(self, battle: Battle, actor: HeroUnit,
+                         payload: dict[str, Any]) -> float:
+        try:
+            cells = self.chosen_cells(battle, actor, payload)
+        except (ActionError, ValueError, KeyError):
+            return -1000.0
+        value = 0.0
+        for target in battle.effect_units_at_cells(cells, ignore=actor):
+            if target.magic_immunity:
+                continue
+            hostile = target.player_id != actor.player_id
+            if target.total_shields() > 0:
+                value += 7.0 if hostile else -12.0
+                continue
+            damage = battle.damage_rule.calculate_damage(
+                actor.stat("attack"), target.stat("defense"))
+            impact = max(0.0, float(damage)) * 8.0
+            value += (35.0 if hostile else -55.0) * impact * max(
+                1, battle.unit_hit_count_for_cells(target, cells))
+        return value - self.mana_cost_for_payload(battle, actor, payload) * 7.0
 
     def chosen_cells(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Position]:
         return match_payload_pattern(payload, self.patterns(battle, actor))

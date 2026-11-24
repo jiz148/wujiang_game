@@ -52,6 +52,8 @@ class AttackCandidateBuilder:
         for payload in payloads:
             if not self.services.payload_is_legal(battle, payload):
                 continue
+            if not battle.basic_attack_has_effect_beyond_action_cost(payload):
+                continue
             copied_support = (actor.has_status("武装复制") and str(payload.get("target_unit_id") or "") in battle.units
                               and battle.units[str(payload["target_unit_id"])].player_id == actor.player_id
                               and self.services.red_attack_value(battle, actor, payload) > 0)

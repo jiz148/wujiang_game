@@ -539,6 +539,8 @@ class BattlePresentationMixin:
                 and skill.requires_direct_unit_target_line,
                 line_target_range=skill.direct_unit_target_range(self, unit, {}),
             )
+            for component in list(unit.iter_components()):
+                component.modify_skill_action_entry(self, unit, skill, data)
             actions.append(data)
         return {
             "move_targets": move_targets,
@@ -612,7 +614,8 @@ class BattlePresentationMixin:
             "damage_rule": self.damage_rule.name,
             "units": [unit.to_public_dict(self) for unit in self.all_units()],
             "destroyed_units": [unit.to_public_dict(self) for unit in self.destroyed_units],
-            "field_effects": [effect.to_public_dict(self) for effect in self.field_effects],
+            "field_effects": [effect.to_public_dict(self) for effect in self.field_effects
+                              if effect.weather_is_active(self)],
             "pending_chain": self.pending_chain.to_public_dict(self) if self.pending_chain else None,
             "pending_respawn": respawn_prompt.to_public_dict() if respawn_prompt else None,
             "hell_dragon_returns": [
@@ -625,7 +628,9 @@ class BattlePresentationMixin:
             "pending_damage_choice": (
                 {**{key: damage_prompt[key] for key in ("unit_id", "action_name", "damage", "event_index", "stats")},
                  "kind": damage_prompt.get("kind", "stat"), "options": damage_prompt.get("options", []),
-                 "protected_unit_id": damage_prompt.get("protected_unit_id")}
+                 "protected_unit_id": damage_prompt.get("protected_unit_id"),
+                 "choice_context": {"option_labels": dict(
+                     (damage_prompt.get("choice_context") or {}).get("option_labels") or {})}}
                 if damage_prompt is not None else None
             ),
             "logs": self.logs,

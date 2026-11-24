@@ -708,7 +708,7 @@ export function currentPreview() {
     };
   }
   const action = hoveredAction();
-  if (["mimic_skill", "ancient_fusion", "unit_skill_multi"].includes(action?.preview?.selection?.mode)) {
+  if (["mimic_skill", "ancient_fusion", "unit_skill_multi", "unit_skill_declare"].includes(action?.preview?.selection?.mode)) {
     return { cellKeys: new Set(), targetIds: new Set(), secondaryCellKeys: new Set(), destinationCellKeys: new Set() };
   }
   if (!action) {

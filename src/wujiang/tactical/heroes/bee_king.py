@@ -80,15 +80,13 @@ class PurpleBeeSkill(SummonFollowerSkill):
 
 class BeeAutoSummonTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("紫蜂自动生成", "每个己方英雄回合开始免费生成两只；蜂王本人轮再生成一只。")
+        super().__init__("紫蜂自动生成", "蜂王自己的回合开始免费生成两只紫蜂，另因攻击回合开始生成一只。")
 
-    def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
+    def on_owner_turn_start(self, battle: Battle) -> None:
         king = self.owner
-        if (king is None or not king.alive or king.banished or king.position is None
-                or active_unit.player_id != king.player_id or active_unit.is_summon
-                or active_unit.is_clone):
+        if king is None or not king.alive or king.banished or king.position is None:
             return
-        for _ in range(3 if active_unit is king else 2):
+        for _ in range(3):
             cells = bee_destinations(battle, king)
             if not cells:
                 break

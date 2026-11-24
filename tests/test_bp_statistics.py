@@ -33,12 +33,12 @@ class BPStatisticsTests(unittest.TestCase):
                      team=1, hero=hero, user_id=user)])
             self.assertTrue(self.store.record_match(match=match, participants=[]))
             self.assertFalse(self.store.record_match(match=match, participants=[]))
-        self.assertEqual(self.store.bp_rates("r", "[]", "[]"), {
+        self.assertEqual(self.store.bp_rates("[]", "[]"), {
             "a": dict(available=1, picks=1, wins=1), "b": dict(available=2, picks=1, wins=0)})
-        self.assertEqual(self.store.bp_rates("r", "[]", "[]", user_id=10)["b"],
+        self.assertEqual(self.store.bp_rates("[]", "[]", user_id=10)["b"],
                          dict(available=1, picks=0, wins=0))
-        self.assertEqual(self.store.bp_rates("r", '["x"]', "[]")["a"]["wins"], 0)
-        self.assertEqual(self.store.bp_rates("other", "[]", "[]"), {})
+        self.assertEqual(self.store.bp_rates('["x"]', "[]")["a"]["wins"], 0)
+        self.assertEqual(set(self.store.bp_results()), {"a", "b"})
 
     def test_draft_against_ai_and_record_result(self):
         for fmt in ("full", "tier"):
@@ -69,11 +69,11 @@ class BPStatisticsTests(unittest.TestCase):
                     room_state_with_strategy_sync(room, token, base_url=None)
                     self.assertFalse(record_finished_room_history(room))
                     for sample in room.bp_choice_samples:
-                        args = (sample["rules"], sample["allies"], sample["enemies"])
+                        args = (sample["allies"], sample["enemies"])
                         self.assertGreater(self.store.bp_rates(*args)[sample["hero"]]["picks"], 0)
                         self.assertEqual(sample["user_id"], 10 if sample["team"] == 1 else None)
 
-    def test_next_draft_uses_most_specific_available_history_per_hero(self):
+    def test_next_draft_ignores_format_and_prefers_matching_lineup(self):
         rules = '["tier", 3, ["arena"], false, 2, null]'
         for i, (context, allies, eligible, hero, user) in enumerate([
             (rules, "[]", ["a"], "a", 10),
@@ -85,17 +85,16 @@ class BPStatisticsTests(unittest.TestCase):
                           eligible=eligible, team=1, hero=hero, user_id=user)
             self.store.record_match(match=dict(match_id=str(i), winner_team_id=1, bp_choices=[sample]),
                                     participants=[])
-        counts = self.store.bp_rates(rules, "[]", "[]", fallback=True)
+        counts = self.store.bp_rates("[]", "[]", fallback=True)
         self.assertEqual(counts, {
             "a": dict(available=2, picks=1, wins=1, scope="lineup"),
             "b": dict(available=1, picks=0, wins=0, scope="lineup"),
             "c": dict(available=1, picks=1, wins=1, scope="lineup"),
+            "d": dict(available=1, picks=1, wins=1, scope="lineup"),
         })
-        new_rule = rules.replace("arena", "new")
-        self.assertEqual(self.store.bp_rates(new_rule, "[]", "[]", fallback=True), counts)
-        self.assertEqual(set(self.store.bp_results(new_rule)), {"a", "b", "c"})
-        personal = self.store.bp_rates(new_rule, "[]", "[]", fallback=True, user_id=10)
+        self.assertEqual(set(self.store.bp_results()), {"a", "b", "c", "d"})
+        personal = self.store.bp_rates("[]", "[]", fallback=True, user_id=10)
         self.assertEqual(personal["a"], dict(available=1, picks=1, wins=1, scope="lineup"))
-        self.assertEqual(personal["b"], dict(available=1, picks=1, wins=1, scope="format"))
-        self.assertEqual(set(personal), {"a", "b"})
-        self.assertEqual(set(self.store.bp_rates(rules, "[]", "[]")), {"a"})
+        self.assertEqual(personal["b"], dict(available=1, picks=1, wins=1, scope="overall"))
+        self.assertEqual(set(personal), {"a", "b", "d"})
+        self.assertEqual(set(self.store.bp_rates("[]", "[]")), {"a", "b", "c", "d"})

@@ -107,7 +107,8 @@ class AISupportScoring:
                 risk = self.services.r19_incoming_position_risk(battle, actor)
                 if risk > 0 and not target.direct_effects_blocked():
                     with ai_probe_rollback(battle):
-                        target.shields += protection.shield_amount
+                        if target.can_gain_new_shields():
+                            target.shields += protection.shield_amount
                         prevented = risk - self.services.r19_incoming_position_risk(battle, actor)
                     if prevented > 0:
                         value = max(value, min(24.0, prevented))
@@ -706,10 +707,20 @@ class AISupportScoring:
                         unit, max_distance=unit.remaining_normal_move_distance(battle), use_movement_cost=True))
                 for destination in dict.fromkeys(destinations):
                     unit.position = destination
+                    attack_payload = next((offered for component in unit.iter_components()
+                                           if (offered := component.ai_basic_attack_variant_payload(
+                                               battle, unit, {})) is not None), {})
+                    try:
+                        area = battle.basic_attack_area_cells_for_payload(unit, attack_payload)
+                    except (ActionError, KeyError, TypeError, ValueError):
+                        continue
                     for target in opponents:
-                        if not battle.attack_target_allowed(unit, target)[0]:
+                        if not battle.attack_target_allowed(unit, target, payload=attack_payload)[0]:
                             continue
-                        damage = estimate_attack_damage(battle, unit, target, {}, attack_power=unit.stat("attack"))
+                        if area is not None and not set(area).intersection(battle.unit_cells(target)):
+                            continue
+                        damage = estimate_attack_damage(battle, unit, target, attack_payload,
+                                                        attack_power=unit.stat("attack"))
                         attack = max(attack, min(target.current_hp, damage) * 100.0)
         active = []
         if not unit.cannot_use_skills:

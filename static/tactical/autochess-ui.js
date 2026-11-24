@@ -7,6 +7,7 @@ import { setScreen } from '../core/ui.js';
 import { bindHeroHover, hideHeroHover, renderHeroDetails } from './hero-hover.js';
 import { applyRoomPayload, setRoomChessBattleSpeed } from './room-api.js';
 import { chessEffectTiming } from './spectator-timing.js';
+import { manaDisplayClass, manaPipsMarkup, trimNumber } from './vfx.js';
 
 let selectedPieceId = '';
 let selectedHeroCode = '';
@@ -70,7 +71,7 @@ function withPieceGrowth(hero, piece, synergies) {
   const combat = piece?.hp != null && piece?.mana != null;
   const waitingBattle = piece?.position && !combat;
   const currentState = combat
-    ? [piece.restrictions?.length ? piece.restrictions.join('、') : '交战中', piece.position ? `位置 ${piece.position.x + 1}列${piece.position.y + 1}行` : '离场'].join(' · ')
+    ? [piece.is_summon ? '召唤物' : '交战中', piece.position ? `位置 ${piece.position.x + 1}列${piece.position.y + 1}行` : '离场'].join(' · ')
     : waitingBattle ? '等待开战'
       : piece ? [piece.x == null ? '后备席' : `已上场 · ${piece.x + 1}列${piece.y + 1}行`,
       `装备 ${piece.equipment?.length || 0}/3`, piece.pending_upgrades ? `待选能力 +${piece.pending_upgrades}` : ''].filter(Boolean).join(' · ')
@@ -78,8 +79,16 @@ function withPieceGrowth(hero, piece, synergies) {
   return {...hero, stats: combat ? piece.stats || hero.stats : hero.stats,
     upgrades: combat ? {} : piece?.upgrades || {}, active_synergies: lines,
     star: Number(piece?.star || 0), current_state: currentState,
-    current_resources: combat ? `生命 ${piece.hp}/${piece.max_hp} · 魔法 ${piece.mana}/${piece.max_mana}` : '',
-    current_effects: combat ? piece.statuses || [] : []};
+    current_resources: combat ? `生命 ${trimNumber(piece.hp)}/${trimNumber(piece.max_hp)} · 魔法 ${piece.unbounded_mana ? '∞' : `${trimNumber(piece.mana)}/${trimNumber(piece.max_mana)}`}` : '',
+    current_effects: combat ? [...(piece.statuses || []), ...(piece.restrictions || [])] : []};
+}
+
+function battleUnitHover(unit, preview) {
+  const hero = unit.is_summon || !preview
+    ? {name: unit.name, stats: unit.stats, raw_skill_text: '', raw_trait_text: ''}
+    : preview;
+  return withPieceGrowth(hero, {...unit, star: unit.chess_star,
+    upgrades: unit.chess_upgrades, synergyLines: unit.synergy_lines});
 }
 
 function chessActionText(event) {
@@ -341,7 +350,10 @@ function renderStandings(chess) {
 
 function renderShop(chess, me, locked) {
   const section = node('section', 'autochess-shop');
-  section.append(node('p', 'meta-note', `武将价格随原生等级加速上涨（1/2/3/5/7…30金）；五个商店格抽到已拥有武将的机会依次为 ${(me.owned_shop_slot_chances || []).map(chance => `${Math.round(Number(chance) * 100)}%`).join('、')}`));
+  const rules = node('details', 'chess-shop-rules');
+  rules.append(node('summary', '', '商店抽取规则'),
+    node('p', 'meta-note', `武将价格随原生等级加速上涨（1/2/3/5/7…30金）；五个商店格抽到已拥有武将的机会依次为 ${(me.owned_shop_slot_chances || []).map(chance => `${Math.round(Number(chance) * 100)}%`).join('、')}`));
+  section.append(rules);
   section.append(node('p', 'meta-note', '特殊说明：红莲魔。盖泽尔暂时不会出现在自走棋商店。'));
   const list = node('div', 'chess-shop-list');
   (me.shop || []).forEach((entry) => {
@@ -354,10 +366,23 @@ function renderShop(chess, me, locked) {
     const selected = matching.find((piece) => piece.id === selectedPieceId);
     const target = selected || matching.sort((left, right) => Number(left.x === null) - Number(right.x === null) || right.star - left.star)[0];
     const benchFull = !target && (me.pieces || []).filter((piece) => piece.x === null).length >= (chess.config.bench_capacity || 8);
-    const item = button('', 'buy', {slot: entry.slot, ...(target ? {pieceId: target.id} : {})}, locked || me.gold < entry.cost || benchFull);
-    item.className = 'chess-block';
-    item.append(node('strong', '', entry.name));
-    item.append(node('small', '', `${entry.level}级 · ${entry.cost}金 · ${hero?.role || '—'} / ${hero?.attribute || '—'} / ${hero?.race || '—'}`));
+    const item = node('div', 'chess-block');
+    const buy = button('', 'buy', {slot: entry.slot, ...(target ? {pieceId: target.id} : {})}, locked || me.gold < entry.cost || benchFull);
+    buy.className = 'chess-block__buy';
+    buy.append(node('strong', '', entry.name), node('small', '', `${entry.level}级 · ${entry.cost}金`));
+    item.append(buy);
+    const categories = node('div', 'chess-shop-categories');
+    for (const [index, category] of ['role', 'attribute', 'race'].entries()) {
+      if (index) categories.append(' / ');
+      const name = hero?.[category] || '—';
+      const label = node('button', 'chess-shop-synergy-name', name);
+      label.type = 'button';
+      const synergy = hero?.synergies?.find((entry) => entry.category === category);
+      if (synergy) bindSynergyNameTip(label, synergy, me.synergies);
+      else label.disabled = true;
+      categories.append(label);
+    }
+    item.append(categories);
     if (matching.length) item.append(node('em', 'chess-upgrade-tag', '可升级'));
     if (hero) bindHeroHover(item, withPieceGrowth(hero, target, me.synergies));
     list.append(item);
@@ -477,7 +502,11 @@ function renderSelectedHero(chess) {
   const hero = selectedHero(chess);
   if (hero) {
     const details = node('div', 'autochess-hero-details-body');
-    renderHeroDetails(details, hero);
+    const me = chess.players.find((player) => player.seat_id === chess.viewer_id);
+    renderHeroDetails(details, hero, {
+      onSynergyEnter: (anchor, synergy) => showSynergyTip(anchor, currentSynergy(synergy, me?.synergies)),
+      onSynergyLeave: hideSynergyTip,
+    });
     section.append(details);
   } else {
     section.append(node('p', 'meta-note', '点商店武将名字查看资料；鼠标悬停或键盘聚焦名字可快速查看。'));
@@ -496,16 +525,33 @@ function hideSynergyTip() {
   synergyTip = null;
 }
 
+function currentSynergy(item, activeSynergies) {
+  const current = (activeSynergies || []).find((entry) =>
+    entry.category === item.category && entry.name === item.name);
+  return {...item, count: Number(current?.count || 0)};
+}
+
+function bindSynergyNameTip(anchor, item, activeSynergies) {
+  const show = () => showSynergyTip(anchor, currentSynergy(item, activeSynergies));
+  anchor.setAttribute('aria-label', `${item.category_name || '羁绊'} ${item.name}，3名：${item.first || '无'}；6名：${item.second || '无'}`);
+  anchor.addEventListener('mouseenter', show);
+  anchor.addEventListener('mouseleave', hideSynergyTip);
+  anchor.addEventListener('focus', show);
+  anchor.addEventListener('blur', hideSynergyTip);
+}
+
 function showSynergyTip(anchor, item) {
   if (!anchor?.isConnected) return;
   hideSynergyTip();
   hideHeroHover();
   const face = synergyFace(item);
   const card = node('aside', 'chess-synergy-tip');
-  card.append(node('strong', '', `${item.name}${face.mark}`));
-  card.append(node('p', '', `I · 3名：${item.first || ''}`));
-  card.append(node('p', '', `II · 6名：${item.second || ''}`));
-  card.append(node('p', face.active ? 'is-on' : '', face.active ? '已激活' : '尚未激活'));
+  const count = Number(item.count || 0);
+  card.setAttribute('role', 'tooltip');
+  card.append(node('strong', '', `${item.category_name || '羁绊'} · ${item.name}`));
+  card.append(node('p', count >= 3 ? 'is-on' : '', `I · 3名：${item.first || '无'}`));
+  card.append(node('p', count >= 6 ? 'is-on' : '', `II · 6名：${item.second || '无'}`));
+  card.append(node('p', face.active ? 'is-on' : '', face.active ? `当前 ${count} 名` : '尚未激活'));
   document.body.append(card);
   synergyTip = card;
   const anchorRect = anchor.getBoundingClientRect();
@@ -587,7 +633,29 @@ function renderBodies(layer, bodies) {
     if (!body.hideRing) {
       const ring = node('div', 'piece-ring');
       ring.append(node('div', 'piece-name', body.name));
+      if (body.unit) {
+        piece.classList.add('has-battle-resources');
+        const percent = Math.round(Math.max(0, Math.min(1, body.hpRatio ?? 0)) * 100);
+        const health = node('small', 'autochess-piece-health', `${percent}%`);
+        health.setAttribute('aria-label', `生命 ${trimNumber(body.unit.hp)} / ${trimNumber(body.unit.max_hp)}，${percent}%`);
+        ring.append(health);
+      }
       piece.append(ring);
+    }
+    if (body.unit && body.hideRing) {
+      const percent = Math.round(Math.max(0, Math.min(1, body.hpRatio ?? 0)) * 100);
+      const mountStatus = node('div', 'autochess-mounted-resources');
+      mountStatus.append(node('span', '', body.name), node('b', '', `${percent}%`),
+        node('span', '', `魔 ${trimNumber(body.unit.mana)}`));
+      mountStatus.setAttribute('aria-label', `${body.name}，生命 ${trimNumber(body.unit.hp)} / ${trimNumber(body.unit.max_hp)}，魔力 ${trimNumber(body.unit.mana)}`);
+      piece.append(mountStatus);
+    }
+    if (body.unit && !body.hideRing) {
+      const mana = node('div', manaDisplayClass(body.unit));
+      mana.setAttribute('aria-label', body.unit.unbounded_mana ? '魔力 无限'
+        : `魔力 ${trimNumber(body.unit.mana)} / ${trimNumber(body.unit.max_mana)}`);
+      mana.innerHTML = manaPipsMarkup(body.unit);
+      piece.append(mana);
     }
     if (Number(body.star) > 0) piece.append(node('small', 'autochess-piece-star', `★${body.star}`));
     if (body.extra) piece.append(node('small', 'autochess-piece-note', body.extra));
@@ -770,7 +838,7 @@ function renderBattleBoard(battle, previews, viewerSide = 1) {
   renderBodies(pieces, bodies.map((body) => ({
     ...body,
     side: body.side === focusSide ? 1 : 2,
-    hero: withPieceGrowth(previews?.[body.heroCode], {...body.unit, upgrades: body.upgrades, synergyLines: body.synergyLines, star: body.star}),
+    hero: battleUnitHover(body.unit, previews?.[body.heroCode]),
     cells: [...body.cells.values()].map((cell) => ({...cell, x: visualX(cell.x)})),
   })));
   return stage;

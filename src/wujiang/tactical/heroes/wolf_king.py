@@ -19,16 +19,17 @@ def _present(unit: Unit | None) -> bool:
 
 
 class WolfBiteMark(StatusEffect):
-    def __init__(self, wolf_id: str, player_id: int) -> None:
-        super().__init__("召狼咬伤", "每个召唤方队伍回合结束时血-1/8。")
+    def __init__(self, wolf_id: str) -> None:
+        super().__init__("召狼咬伤", "被咬伤单位在自己的回合结束时血-1/8。")
         self.wolf_id = wolf_id
-        self.player_id = player_id
 
-    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
+    def on_owner_turn_end(self, battle: Battle) -> None:
         target = self.owner
-        if ended_player_id != self.player_id or not _present(target):
-            return
         wolf = battle.units.get(self.wolf_id)
+        if wolf is None:
+            wolf = next((unit for unit in battle.destroyed_units if unit.unit_id == self.wolf_id), None)
+        if not _present(target):
+            return
         battle.resolve_damage(DamageContext(
             source=wolf if _present(wolf) else None, target=target,
             attack_power=0, raw_damage=0.125, is_skill=False,
@@ -54,7 +55,7 @@ class WolfBiteTrait(Trait):
         for status in list(ctx.target.statuses):
             if isinstance(status, WolfBiteMark) and status.wolf_id == wolf.unit_id:
                 ctx.target.remove_status(status, battle)
-        ctx.target.add_status(WolfBiteMark(wolf.unit_id, wolf.player_id), source=wolf)
+        ctx.target.add_status(WolfBiteMark(wolf.unit_id), source=wolf)
         battle.log_public_event(f"{ctx.target.name} 被 {wolf.name} 咬伤。", source=wolf, target=ctx.target)
 
 

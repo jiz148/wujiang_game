@@ -98,6 +98,25 @@ class DirectStatQueryTests(unittest.TestCase):
             self.assertGreater(prediction._session.get()['statistics'].get('stat_view_hits', 0), 0)
         self.assertEqual((pickle.dumps(self.battle), random.getstate(), _id_state()), before)
 
+    def test_field_trait_suppression_disables_cached_component_snapshot(self):
+        from wujiang.tactical.direct_queries import component_snapshot
+
+        field = core.BattleFieldEffect("测试特性封锁")
+        field.suppresses_unit_traits = lambda battle, unit: unit is self.actor
+        with ai.ai_enemy_view(self.battle, 1):
+            self.assertIsNotNone(component_snapshot(self.battle, self.actor))
+            self.battle.field_effects.append(field)
+            self.assertTrue(self.actor.innate_traits_suppressed())
+            self.assertIsNone(component_snapshot(self.battle, self.actor))
+
+    def test_instance_final_stat_override_invalidates_cached_value(self):
+        status = core.StatusEffect("测试最终值")
+        self.actor.add_status(status)
+        with ai.ai_enemy_view(self.battle, 1):
+            before = self.actor.stat("attack")
+            status.finalize_stat = lambda name, value: value + 2 if name == "attack" else value
+            self.assertEqual(self.actor.stat("attack"), before + 2)
+
     def test_base_slots_and_minima_invalidate_cached_values(self):
         with ai.ai_enemy_view(self.battle, 1):
             self.check_stats()

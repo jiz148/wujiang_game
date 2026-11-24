@@ -80,10 +80,20 @@ function renderBoardAlert() {
     return;
   }
 
+  if (action?.preview?.selection?.mode === "unit_skill_declare") {
+    const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+    const selection = action.preview.selection;
+    const buttons = (selection.targets || []).flatMap((target) => (target.skills || []).map((skill) =>
+      `<button type="button" class="board-alert-choice" data-unit-skill-declare-target="${escape(target.unit_id)}" data-unit-skill-declare-code="${escape(skill.code)}">${escape(target.name)} · ${escape(selection.verb || "选择")}${escape(skill.name)}</button>`
+    )).join("");
+    showBoardHint(action.name, selection.prompt || "选择场上单位的一项技能。", buttons);
+    return;
+  }
+
   if (action?.preview?.selection?.mode === "mimic_skill") {
     const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
     const buttons = (action.preview.selection.targets || []).flatMap((source) => source.skills.map((skill) =>
-      `<button type="button" class="board-alert-choice" data-mimic-source="${escape(source.unit_id)}" data-mimic-code="${escape(skill.code)}" ${skill.action.available ? "" : "disabled"} title="${escape(skill.action.reason || "")}">${escape(source.name)} · ${escape(skill.name)}（${action.code === "agency_borrowed_skill" ? "" : "1点 + "}${trimNumber(skill.action.mana_cost)}魔）</button>`
+      `<button type="button" class="board-alert-choice" data-mimic-source="${escape(source.unit_id)}" data-mimic-code="${escape(skill.code)}" ${skill.action.available ? "" : "disabled"} title="${escape(skill.action.reason || "")}">${escape(source.name)} · ${escape(skill.name)}（${["agency_borrowed_skill", "joe_touchdown", "divine_grace", "mirror_reaction"].includes(action.code) ? "" : "1点 + "}${trimNumber(skill.action.mana_cost)}魔）</button>`
     )).join("");
     showBoardHint(action.name, "选择技能后，按高亮范围选择目标或落点。费用与使用限制按自身计算，其他特殊代价仍需支付。", buttons);
     return;
@@ -1130,9 +1140,18 @@ function escapeStatusMarkup(value) {
   })[char]);
 }
 
+function traitDisplayName(trait) {
+  const count = Number(trait.revivals);
+  const remaining = Number(trait.revivals_remaining);
+  if (Number.isInteger(count) && count >= 0 && Number.isInteger(remaining) && remaining >= 0) {
+    return `${trait.name}（复活 ${count}/${count + remaining}）`;
+  }
+  return trait.name;
+}
+
 function renderUnitHoverCard(unit) {
   const statuses = escapeStatusMarkup(unitStatusSummary(unit).join(" · ") || "无");
-  const traits = unit.traits.map((trait) => trait.name).join(" · ") || "无";
+  const traits = escapeStatusMarkup((unit.traits || []).map(traitDisplayName).join(" · ") || "无");
   return `
     <strong>${unit.name}</strong>
     <p>${unit.role} · ${unit.attribute} / ${unit.race} · 玩家 ${unit.player_id}</p>
@@ -1338,7 +1357,7 @@ export function renderSelectedCard() {
     statusEntries.unshift(`消失${unit.banish_turns_remaining > 0 ? `(${unit.banish_turns_remaining})` : ""}`);
   }
   const statuses = escapeStatusMarkup(statusEntries.join(" · ") || "无");
-  const traits = (unit.traits || []).map((trait) => trait.name).join(" · ") || "无";
+  const traits = escapeStatusMarkup((unit.traits || []).map(traitDisplayName).join(" · ") || "无");
   const maxMana = unitMaxMana(unit);
   const hpPercent = Math.round(resourceRatio(unit.hp, unit.max_hp) * 100);
   const manaPercent = unit.unbounded_mana ? 100 : Math.round(resourceRatio(unit.mana, maxMana) * 100);
@@ -1729,6 +1748,8 @@ export function renderChainPanel() {
         ? `${prompt.action_name}：选择一个合法落点。`
       : prompt.kind === "required_direction"
         ? `${prompt.action_name}：选择一个方向。`
+      : prompt.kind === "required_option_selection"
+        ? `${prompt.action_name}：选择一项效果。`
       : prompt.kind === "optional_skill_use"
         ? `${prompt.action_name}：现在可使用，或留待之后的敌方轮末。`
       : prompt.kind === "rotation"

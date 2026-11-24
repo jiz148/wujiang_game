@@ -227,9 +227,10 @@ export function displayActions() {
       return (prompt.options || []).map((option, index) => {
         const [x, y] = option.split(",").map(Number);
         const isDevourBlast = String(prompt.action_name || "").startsWith("吞噬：选择范内破魔伤害格");
+        const isDragonRush = String(prompt.action_name || "").startsWith("DRDUSH第");
         return {
           code: `required_placement_${index}`,
-          name: `${isDevourBlast ? "攻击" : "召至"}（${x + 1},${y + 1}）`,
+          name: `${isDevourBlast ? "攻击" : isDragonRush ? "移至" : "召至"}（${x + 1},${y + 1}）`,
           kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
           description: prompt.action_name || "选择合法落点。",
           preview: { cells: [{ x, y }], target_unit_ids: [], requires_target: false },
@@ -243,6 +244,15 @@ export function displayActions() {
         code: `required_direction_${index}`, name: labels[option] || option,
         kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
         description: prompt.action_name || "选择一个方向。",
+        preview: { cells: [], target_unit_ids: [], requires_target: false },
+      }));
+    }
+    if (prompt.kind === "required_option_selection") {
+      const labels = prompt.choice_context?.option_labels || {};
+      return (prompt.options || []).map((option, index) => ({
+        code: `required_option_${index}`, name: labels[option] || option,
+        kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
+        description: prompt.action_name || "选择一项效果。",
         preview: { cells: [], target_unit_ids: [], requires_target: false },
       }));
     }
@@ -447,7 +457,8 @@ export function selectedAction() {
     const source = wrapper?.preview?.selection?.targets?.find((entry) => entry.unit_id === state.mimicChoice.sourceId);
     const skill = source?.skills?.find((entry) => entry.code === state.mimicChoice.code);
     if (!wrapper?.available || !skill?.action?.available) return null;
-    return { ...skill.action, name: `${wrapper.code === "agency_borrowed_skill" ? "代行" : "模仿"}·${skill.name}`, _mimicSourceId: source.unit_id, _copyWrapperCode: wrapper.code };
+    const verb = wrapper.code === "agency_borrowed_skill" ? "代行" : wrapper.code === "divine_grace" ? "恩惠" : wrapper.code === "mirror_reaction" ? "镜反" : "模仿";
+    return { ...skill.action, name: `${verb}·${skill.name}`, _mimicSourceId: source.unit_id, _copyWrapperCode: wrapper.code };
   }
   const live = actionByCode(state.selectedActionCode);
   if (live) {
@@ -469,7 +480,11 @@ export function wrapCopiedActionPayload(payload, action) {
       ? { type: "chain_react", unit_id: payload.unit_id, action_code: "agency_borrowed_skill", contract_payload: { ...payload, skill_code: action.code } }
       : { type: "skill", unit_id: payload.unit_id, skill_code: "agency_borrowed_skill", contract_payload: { ...payload } };
   }
-  return { type: "skill", unit_id: payload.unit_id, skill_code: "mimic_skill",
+  if (action._copyWrapperCode === "mirror_reaction") {
+    return { type: "chain_react", unit_id: payload.unit_id, action_code: "mirror_reaction",
+      copied_payload: { ...payload, skill_code: action.code } };
+  }
+  return { type: "skill", unit_id: payload.unit_id, skill_code: action._copyWrapperCode || "mimic_skill",
     target_unit_id: action._mimicSourceId, mimic_skill_code: action.code, copied_payload: { ...payload } };
 }
 

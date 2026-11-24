@@ -81,7 +81,7 @@ class AISkillScoreCoordinator:
             return skill_owned_effect_score(battle, actor, skill, payload, profile)
         targets = skill_effect_units(battle, actor, skill, payload)
         role = hero_style(actor)
-        if code in MOVE_SKILL_CODES:
+        if code in MOVE_SKILL_CODES or getattr(skill, "ai_pure_movement", False):
             destination = payload_destination(payload)
             if destination is None:
                 return -5.0

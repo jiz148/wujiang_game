@@ -89,12 +89,35 @@ class BattleGeometryMixin:
                 allow_stealth_overlap=allow_stealth_overlap,
             ):
                 return False
+        if any(not effect.allows_unit_position(self, unit, position)
+               for effect in self.field_effects):
+            return False
+        if any(not status.allows_unit_position(self, unit, position)
+               for status in unit.statuses):
+            return False
         return True
 
 
     def can_traverse_position(self, unit: Unit, position: Position, *, ignore_units: bool) -> bool:
         if ignore_units and unit.has_flying:
-            return all(self.in_bounds(cell) for cell in self.unit_cells_at(unit, position))
+            return (all(self.in_bounds(cell) for cell in self.unit_cells_at(unit, position))
+                    and all(effect.allows_unit_position(self, unit, position)
+                            for effect in self.field_effects)
+                    and all(status.allows_unit_position(self, unit, position)
+                            for status in unit.statuses))
+        if any(component.allows_normal_terrain_traversal(self, unit)
+               for component in unit.iter_components()):
+            return (all(self.in_bounds(cell)
+                        for cell in self.unit_cells_at(unit, position))
+                    and all(ignore_units or not self.blocks_position_for(other, mover=unit)
+                            for cell in self.unit_cells_at(unit, position)
+                            for other in self.units_at(cell, ignore=unit)
+                            if not getattr(other, "is_terrain", False)
+                            and not getattr(other, "standable_terrain", False))
+                    and all(effect.allows_unit_position(self, unit, position)
+                            for effect in self.field_effects if not getattr(effect, "is_terrain", False))
+                    and all(status.allows_unit_position(self, unit, position)
+                            for status in unit.statuses))
         return self.can_place_unit(unit, position, ignore=unit, mover=unit, ignore_units=ignore_units)
 
 
@@ -180,7 +203,7 @@ class BattleGeometryMixin:
     ) -> bool:
         if getattr(occupant, "attached_to_unit_id", None):
             return False
-        if (mover is not None and occupant.allows_multiple_riders
+        if (mover is not None and getattr(occupant, "allows_multiple_riders", False)
                 and mover.player_id == occupant.player_id and not mover.is_mount
                 and len(mover.footprint_offsets) == 1):
             return False  # An allied unit may board an empty ship cell.

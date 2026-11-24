@@ -129,7 +129,10 @@ class ElectromagneticFieldEffect(SimpleGlobalWeatherEffect):
         self.description = "全场天气：双方每次真正支付正数魔力时失去最大生命的1/8；同名不叠。"
 
     def on_skill_mana_paid(self, battle: Battle, actor: Unit, skill: Skill, amount: float) -> None:
-        if amount <= 0 or not battle.weather_effect_applies(self, actor):
+        from wujiang.tactical.heroes.mechanics.weather_benefit import ignores_adverse_weather
+
+        if (amount <= 0 or not battle.weather_effect_applies(self, actor)
+                or ignores_adverse_weather(battle, actor, self.weather_name)):
             return
         before = actor.current_hp
         actor.take_damage_fraction(actor.max_health / 8)

@@ -32,9 +32,9 @@ class RodickPressureTrait(Trait):
     def modify_stat(self, stat_name: str, value: float) -> float:
         return value + self.stacks if stat_name in {"attack", "defense"} else value
 
-    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
+    def on_owner_turn_end(self, battle: Battle) -> None:
         owner = self.owner
-        if owner is None or not owner.alive or ended_player_id != owner.player_id:
+        if owner is None or not owner.alive:
             return
         area = set(_area(battle, owner, 5))
         if any(unit.player_id != owner.player_id and unit.alive and unit.position is not None

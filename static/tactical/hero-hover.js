@@ -44,14 +44,46 @@ function statRow(hero) {
   return row;
 }
 
-function heroDetailNodes(hero) {
+function positionRow(hero, options = {}) {
+  if (!options.onSynergyEnter) {
+    return detail('定位', [hero.role, hero.attribute, hero.race].filter(Boolean).join(' / '));
+  }
+  const row = document.createElement('div');
+  row.className = 'hero-hover__row';
+  const caption = document.createElement('span');
+  caption.className = 'hero-hover__label';
+  caption.textContent = '定位';
+  const body = document.createElement('span');
+  for (const [index, category] of ['role', 'attribute', 'race'].entries()) {
+    if (index) body.append(' / ');
+    const name = hero[category] || '—';
+    const synergy = hero.synergies?.find((item) => item.category === category);
+    const value = document.createElement('span');
+    value.textContent = name;
+    if (synergy) {
+      value.className = 'hero-hover__synergy-name';
+      value.tabIndex = 0;
+      value.setAttribute('role', 'button');
+      value.setAttribute('aria-label', `${synergy.category_name || '羁绊'} ${name}，3名：${synergy.first || '无'}；6名：${synergy.second || '无'}`);
+      value.addEventListener('mouseenter', () => options.onSynergyEnter(value, synergy));
+      value.addEventListener('mouseleave', options.onSynergyLeave);
+      value.addEventListener('focus', () => options.onSynergyEnter(value, synergy));
+      value.addEventListener('blur', options.onSynergyLeave);
+    }
+    body.append(value);
+  }
+  row.append(caption, body);
+  return row;
+}
+
+function heroDetailNodes(hero, options = {}) {
   const title = document.createElement('strong');
   title.className = 'hero-hover__title';
-  title.textContent = `${hero.name} · Lv ${hero.level}`;
+  title.textContent = `${hero.name}${hero.level == null ? '' : ` · Lv ${hero.level}`}`;
   const synergies = (hero.active_synergies || []).filter(Boolean);
   return [
     title,
-    detail('定位', [hero.role, hero.attribute, hero.race].filter(Boolean).join(' / ')),
+    positionRow(hero, options),
     statRow(hero),
     ...(hero.current_state ? [detail('当前状态', hero.current_state)] : []),
     ...(hero.current_resources ? [detail('当前资源', hero.current_resources)] : []),
@@ -64,8 +96,8 @@ function heroDetailNodes(hero) {
   ];
 }
 
-export function renderHeroDetails(container, hero) {
-  container.replaceChildren(...heroDetailNodes(hero));
+export function renderHeroDetails(container, hero, options = {}) {
+  container.replaceChildren(...heroDetailNodes(hero, options));
 }
 
 export function showHeroHover(hero, anchor) {

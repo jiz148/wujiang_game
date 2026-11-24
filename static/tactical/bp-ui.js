@@ -35,7 +35,7 @@ function rateText(numerator, denominator) {
   return denominator ? `${(100 * numerator / denominator).toFixed(1)}%` : "—";
 }
 
-const rateScope = {lineup: "双方阵容相同", format: "同赛制综合"};
+const rateScope = {lineup: "双方阵容相同", overall: "全部对局综合"};
 
 function rateControls(bp) {
   const bar = element("div", "", "bp-rate-controls");
@@ -60,7 +60,7 @@ function rateControls(bp) {
   addSwitch("显示热度", heatVisible, value => { heatVisible = value; });
   const side = bp.current_kind === "ban" ? "对手选取" : "当前方选取";
   const coverage = Object.keys(selectedRates(bp)).length ? "" : " · 暂无样本";
-  bar.append(element("small", `${side} · 跨特殊规则统计，优先匹配当前阵容${coverage}${heatVisible ? " · 蓝色越深热度越高" : ""}`));
+  bar.append(element("small", `${side} · 汇总全部对局，优先匹配当前阵容${coverage}${heatVisible ? " · 蓝色越深热度越高" : ""}`));
   return bar;
 }
 
@@ -88,7 +88,7 @@ function createHeroDetails(bp) {
       const metrics = element("div", "", "bp-hero-rates");
       metrics.append(element("strong", `选取率 ${rateText(row.picks, row.available)}`),
         element("strong", `胜率 ${rateText(row.wins, row.picks)}`),
-        element("small", row.available ? `${rateScope[row.scope] || rateScope.lineup} · 可选 ${row.available} 次 · 选取 ${row.picks} 次 · 获胜 ${row.wins} 次` : "当前条件暂无样本"));
+        element("small", row.available ? `${rateScope[row.scope] || rateScope.overall} · 可选 ${row.available} 次 · 选取 ${row.picks} 次 · 获胜 ${row.wins} 次` : "当前条件暂无样本"));
       body.append(metrics);
     }
   };
@@ -249,10 +249,6 @@ function heroBoard(bp, details, commit) {
       cell.type = "button";
       cell.dataset.code = hero.code;
       const stat = selectedRates(bp)[hero.code];
-      if (stat?.available) {
-        cell.append(element("small", `选 ${rateText(stat.picks, stat.available)} · 胜 ${rateText(stat.wins, stat.picks)}`, "bp-cell__rates"));
-        cell.append(element("small", rateScope[stat.scope] || rateScope.lineup, "bp-cell__rates"));
-      }
       if (heatVisible && stat?.picks && legal(hero) && tone !== "is-picked") {
         const intensity = (stat.picks / stat.available + stat.wins / stat.picks) / 2;
         cell.classList.add(`bp-heat-${Math.min(3, Math.floor(4 * intensity))}`);
@@ -319,9 +315,8 @@ function renderDraftStage(panel, bp, seats, details) {
   if (Number(state.room.viewer_player_id) === captainId) banner.classList.add("is-mine");
   const kindLabel = kind === "ban" ? "禁用" : "选取";
   const who = seatLabel(bp.current_team_id, seats);
-  const step = `${Number(bp.step_index || 0) + 1}/${bp.step_count}`;
   const tier = !reviewing && bp.format === "tier" && bp.current_level ? ` ${bp.current_level}点` : "";
-  const line = element("p", reviewing ? "禁选结束" : `${who} ${kindLabel}${tier} ${step}`, "bp-phase__line");
+  const line = element("p", reviewing ? "禁选结束" : `${who} ${kindLabel}${tier}`, "bp-phase__line");
   const commit = element("button", reviewing ? "进入分配" : (kind === "ban" ? "确认禁用" : "确认选取"), "bp-commit");
   commit.type = "button";
   commit.hidden = reviewing ? !state.room.viewer_is_host : true;

@@ -21,7 +21,7 @@ def _true_hero(unit: Unit) -> bool:
 
 class DizhengSupplyTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("地正补给", "周围5×5所有单位在每名己方武将回合开始时魔+1、血+1/4。")
+        super().__init__("地正补给", "周围5×5内的单位各在自己的回合开始时魔+1、血+1/4。")
 
     def beneficiaries(self, battle: Battle) -> list[Unit]:
         owner = self.owner
@@ -31,9 +31,12 @@ class DizhengSupplyTrait(Trait):
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
-        if not present(owner) or active_unit.player_id != owner.player_id or not _true_hero(active_unit):
+        if not present(owner):
             return
+        acting_units = {unit.unit_id for unit in battle.current_turn_bundle_units(include_banished=False)}
         for unit in self.beneficiaries(battle):
+            if unit.unit_id not in acting_units:
+                continue
             gained = unit.gain_mana(1)
             if gained:
                 battle.log(f"{unit.name} 因地正补给回复 {gained} 点魔力。")

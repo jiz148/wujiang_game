@@ -12,6 +12,7 @@ from wujiang.tactical.heroes.mechanics.hell_core import HellHorseSummon
 from wujiang.tactical.heroes.mechanics.hell_core import HellRebirthGuardStatus
 from wujiang.tactical.heroes.mechanics.hell_core import HellRebirthPierceStatus
 from wujiang.tactical.heroes.mechanics.hell_core import resolve_hell_death_strike
+from wujiang.tactical.query_purity import readonly_query_properties
 
 
 class HellRespawnScoreMixin:
@@ -44,6 +45,7 @@ class HellRespawnScoreMixin:
         return -nearest_enemy * pressure - danger * safety + dog_space * 3.0
 
 
+@readonly_query_properties('rebirth_enemy_anchors_only')
 class HellRebirthTrait(HellRespawnScoreMixin, Trait):
     ai_sacrifice_future_gain: float | None = None
     ai_rescue_bonus = False

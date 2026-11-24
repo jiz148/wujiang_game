@@ -11,6 +11,7 @@ from wujiang.tactical.engine.core import Skill
 from wujiang.tactical.engine.core import StatusEffect
 from wujiang.tactical.engine.core import TargetContext
 from wujiang.tactical.engine.core import Trait
+from wujiang.tactical.engine.core import Unit
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.common import PierceSkill
 from wujiang.tactical.heroes.common import localized_line_patterns
@@ -68,10 +69,8 @@ class PermanentMagicImmunityTrait(Trait):
     def __init__(self) -> None:
         super().__init__("魔免", "免疫敌方技能伤害和技能附带效果。")
 
-    def bind(self, owner: HeroUnit) -> "PermanentMagicImmunityTrait":
-        super().bind(owner)
-        owner.magic_immunity = True
-        return self
+    def grants_magic_immunity_to(self, battle: Battle, unit: Unit) -> bool:
+        return unit is self.owner
 
 
 class BasicAttackPierceTrait(Trait):

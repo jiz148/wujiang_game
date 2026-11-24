@@ -21,6 +21,6 @@ def install(r) -> None:
         traits={
             "此单位被比此单位守低的单位攻击或使用带有伤害的技能锁定时在伤害计算时伤害-1": ElectronicBarrierPersonalGuardTrait,
             "此单位在场上名字被视为“电子龙”": ElectronicDragonNameTrait,
-            "此单位周围的单位（包括此单位）受到的伤害-1，如果是“机甲”单位则-2": ElectronicBarrierAuraTrait,
+            "此单位周围的己方单位（包括此单位）受到的伤害-1，如果是己方“机甲”单位则-2": ElectronicBarrierAuraTrait,
         },
     ))

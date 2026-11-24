@@ -9,6 +9,12 @@ if TYPE_CHECKING:
     from wujiang.tactical.engine.core import Battle, Position, QueuedAction, Unit
 
 
+def optional_choice_actor(battle: Battle, unit_id: str) -> Unit | None:
+    """A return choice may belong to a body still in the destroyed roster."""
+    return battle.units.get(unit_id) or next(
+        (unit for unit in battle.destroyed_units if unit.unit_id == unit_id), None)
+
+
 def object_owned_optional_choice(battle: Battle, actor: Unit,
                                  prompt: dict[str, Any]) -> str | None:
     """Let the owning component score a prompted choice without hero-code dispatch."""
@@ -17,7 +23,14 @@ def object_owned_optional_choice(battle: Battle, actor: Unit,
         return None
     ranked: list[tuple[float, str]] = []
     handled = False
-    for component in actor.iter_components():
+    providers = [actor]
+    source_id = str((prompt.get("choice_context") or {}).get("source_unit_id") or "")
+    source = battle.units.get(source_id) if source_id else None
+    if source is not None and source is not actor:
+        providers.append(source)
+    components = [component for provider in providers for component in provider.iter_components()]
+    components.extend(battle.field_effects)
+    for component in components:
         if not getattr(component, "ai_optional_choice_owned", False):
             continue
         for option in options:
@@ -28,7 +41,7 @@ def object_owned_optional_choice(battle: Battle, actor: Unit,
     if not handled:
         return None
     best = max(ranked, default=(0.0, "decline"))
-    if prompt.get("kind") in {"required_unit_selection", "required_placement", "required_direction"}:
+    if prompt.get("kind") in {"required_unit_selection", "required_placement", "required_direction", "required_option_selection"}:
         return best[1]
     return best[1] if best[0] > 0 else "decline"
 
@@ -230,6 +243,7 @@ class AIReactionCandidateContext:
     queued_action: Any
     option: dict
     geometry: SharedCandidateGeometry
+    shared: SharedCandidateConstruction | None = None
 
     @property
     def code(self) -> str:
@@ -245,6 +259,11 @@ class AIReactionCandidateContext:
 
     def payload_cells(self, cells: Iterable[Position]) -> list[dict[str, int]]:
         return self.geometry.positions_to_payload(cells)
+
+    def require_shared(self) -> SharedCandidateConstruction:
+        if self.shared is None:
+            raise RuntimeError("reaction candidate construction requires room services")
+        return self.shared
 
 
 class SharedReactionScoring(Protocol):
