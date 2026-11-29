@@ -51,9 +51,7 @@ def main() -> None:
             parser.error(f"Expected one locked entry in each archive for {code}")
     elif matches or rows:
         parser.error(f"Design for {code} is already locked")
-    if args.refresh_locked and not archive["heroes"][matches[0]].get("review_status", "源设计已锁定").startswith(
-        ("源设计已锁定", "源设计明确部分已锁定", "部分设计已锁定", "明确部分设计已锁定", "明确部分已锁定", "明确部分已实现")
-    ):
+    if args.refresh_locked and archive["heroes"][matches[0]].get("review_status") == "已验收":
         parser.error(f"Cannot refresh accepted design for {code}")
     if args.correct_accepted and archive["heroes"][matches[0]].get("review_status") != "已验收":
         parser.error(f"Only an accepted design can use --correct-accepted: {code}")

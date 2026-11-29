@@ -8,7 +8,7 @@ import { keyboardHelpIsOpen, syncModalIsolation } from '../core/ui.js';
 import { closeProfileModal, profileModalVisible } from '../platform/auth.js';
 import { attackTargetIdAtCell, completeTutorialUnitSelection, explainInvalidBoardChoice, performAction } from '../tactical/room-api.js';
 import { clearActionSelection } from '../tactical/session.js';
-import { actionNeedsTarget, attackChoicePatternSelection, bodyDirectionSelection, cellDirectionSelection, crowFormationSelection, currentPreview, movePathAnchorForClickedCell, movePathIndexForClickedCell, movePathSelection, multiUnitSelection, optionSelection, patternSelection, patternSelectionIsOrdered, reviveSelectionCells, reviveUnitCellSelection, sameCell, setStagedBodyCells, setStagedCellDirectionCell, setStagedCrowFormationRavenIds, setStagedCrowFormationTargetId, setStagedMovePath, setStagedMultiTargetIds, setStagedOptionTargetId, setStagedPatternCells, setStagedReviveCell, setStagedStatCells, setStagedUnitCellsPlacements, setStagedUnitCellsTargetId, setStagedUnitDirectionTargetId, stagedAttackActionPayload, stagedBodyCells, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiTargetIds, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedStatCells, stagedUnitCellsPlacements, stagedUnitCellsTargetId, statCellRequired, statCellSelection, unitCellsSelection, unitDirectionSelection, unitIsSelectableTarget } from '../tactical/targeting.js';
+import { actionNeedsTarget, attackChoicePatternSelection, bodyDirectionSelection, cellDirectionSelection, crowFormationSelection, currentPreview, movePathAnchorForClickedCell, movePathIndexForClickedCell, movePathSelection, multiUnitSelection, nextSkillPathCells, nextUnitPathCells, optionSelection, patternSelection, patternSelectionIsOrdered, reviveSelectionCells, reviveUnitCellSelection, sameCell, setStagedBodyCells, setStagedCellDirectionCell, setStagedCrowFormationRavenIds, setStagedCrowFormationTargetId, setStagedMovePath, setStagedMultiTargetIds, setStagedOptionTargetId, setStagedPatternCells, setStagedReviveCell, setStagedSkillPath, setStagedStatCells, setStagedUnitCellsPlacements, setStagedUnitCellsTargetId, setStagedUnitDirectionTargetId, setStagedUnitPath, setStagedUnitPathTargetId, skillPathSelection, stagedAttackActionPayload, stagedBodyCells, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiTargetIds, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedSkillPath, stagedStatCells, stagedUnitCellsPlacements, stagedUnitCellsTargetId, stagedUnitPath, stagedUnitPathTargetId, statCellRequired, statCellSelection, unitCellsSelection, unitDirectionSelection, unitIsSelectableTarget, unitPathSelection } from '../tactical/targeting.js';
 import { positionKey, positionsToSet, selectedAction, targetIdsToSet } from '../tactical/vfx.js';
 
 export function onBoardClick(x, y, occupant) {
@@ -31,6 +31,8 @@ export function onBoardClick(x, y, occupant) {
   const usesStructuredSelection = Boolean(
     action && (
       movePathSelection(action)
+      || skillPathSelection(action)
+      || unitPathSelection(action)
       || patternSelection(action)
       || multiUnitSelection(action)
       || unitCellsSelection(action)
@@ -142,6 +144,41 @@ export function onBoardClick(x, y, occupant) {
       return;
     }
     explainInvalidBoardChoice(action, occupant);
+    return;
+  }
+
+  if (skillPathSelection(action)) {
+    const chosen = stagedSkillPath(action);
+    const cell = { x, y };
+    if (nextSkillPathCells(action, chosen).some((entry) => sameCell(entry, cell))) {
+      setStagedSkillPath([...chosen, cell]);
+    } else {
+      const index = chosen.findIndex((entry) => sameCell(entry, cell));
+      if (index >= 0) setStagedSkillPath(chosen.slice(0, index));
+      else explainInvalidBoardChoice(action, occupant);
+    }
+    render();
+    return;
+  }
+
+  if (unitPathSelection(action)) {
+    if (occupant && (action.preview?.target_unit_ids || []).includes(occupant.id)
+      && (!stagedUnitPathTargetId(action) || !preview.cellKeys.has(key))) {
+      setStagedUnitPathTargetId(occupant.id);
+      render();
+      return;
+    }
+    const chosen = stagedUnitPath(action);
+    const next = nextUnitPathCells(action, chosen);
+    const cell = { x, y };
+    if (next.some((entry) => sameCell(entry, cell))) {
+      setStagedUnitPath([...chosen, cell]);
+    } else {
+      const index = chosen.findIndex((entry) => sameCell(entry, cell));
+      if (index >= 0) setStagedUnitPath(chosen.slice(0, index));
+      else explainInvalidBoardChoice(action, occupant);
+    }
+    render();
     return;
   }
 

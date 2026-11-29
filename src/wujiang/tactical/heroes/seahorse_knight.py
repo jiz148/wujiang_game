@@ -7,7 +7,7 @@ from typing import Any
 from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, Skill, Stats, StatusEffect, Trait, Unit
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import positions_to_dict
-from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill
+from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill, link_clone_health
 
 
 def _present(unit: Unit | None) -> bool:
@@ -119,6 +119,7 @@ class SeahorseCopyUnit(AbstractHero):
     """A full acting copy with independent actions and a shared mana pool."""
 
     hero_code = "seahorse_copy_unit"
+    sync_health_with_source = True
     hero_name = "海马骑士"
     base_stats = Stats(attack=3, defense=3, speed=3, attack_range=1, mana=4)
 
@@ -205,6 +206,7 @@ class SeahorseCopySkill(SplitSkill):
         for cell in destinations:
             copy = self._clone_probe(actor)
             battle.summon_unit(copy, cell, summoner=actor)
+            link_clone_health(battle, actor, copy)
             copies.append(copy)
         battle.log_public_event(f"{actor.name} 生成了 {len(copies)} 名共享魔力的海马骑士。", source=actor)
 

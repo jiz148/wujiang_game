@@ -40,7 +40,10 @@ class RoomTurnMixin:
         if self.battle is None:
             return None
         if self.battle.pending_damage_choice is not None:
-            return self.seats.get(self._unit_owner_seat_id(self.battle.get_unit(self.battle.pending_damage_choice["unit_id"])) or -1)
+            prompt = self.battle.pending_damage_choice
+            unit = self.battle.choice_prompt_unit(prompt["unit_id"])
+            owner_seat_id = prompt.get("owner_seat_id") or self._unit_owner_seat_id(unit)
+            return self.seats.get(owner_seat_id or -1)
         prompt = self.battle.current_respawn_prompt()
         if prompt is not None:
             return self.seats.get(self._unit_owner_seat_id(self.battle.get_unit(prompt.unit_id)) or -1)

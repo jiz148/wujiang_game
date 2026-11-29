@@ -6747,6 +6747,26 @@ class NTests(unittest.TestCase):
             },
         )
         self.assertTrue(all(clone.cannot_attack and clone.cannot_use_skills for clone in clones))
+        caster.current_hp = 0.5
+        self.assertTrue(all(clone.current_hp == 0.5 for clone in clones))
+
+    def test_clone_swap_can_choose_an_older_allied_same_name_clone(self) -> None:
+        from wujiang.tactical.heroes.mechanics.clone_split import StandardCloneSummon, maybe_swap_new_clones
+
+        battle = create_battle("n", "bard")
+        caster = primary_hero(battle, 1)
+        caster.position = Position(4, 4)
+        old = StandardCloneSummon(caster.player_id, caster)
+        new = StandardCloneSummon(caster.player_id, caster)
+        battle.summon_unit(old, Position(7, 7), summoner=caster)
+        old.summoner_id = "another-allied-source"
+        battle.summon_unit(new, Position(6, 6), summoner=caster)
+        with mock.patch.object(battle, "roll_chance", return_value=True), \
+                mock.patch.object(battle, "choose_random", side_effect=lambda choices, **kwargs: old if old in choices else choices[0]):
+            self.assertTrue(maybe_swap_new_clones(battle, caster, [new]))
+        self.assertEqual(caster.position, Position(7, 7))
+        self.assertEqual(old.position, Position(4, 4))
+        self.assertEqual(new.position, Position(6, 6))
 
     def test_basic_attack_declaration_gains_mana_points_even_when_damage_is_blocked(self) -> None:
         battle = create_battle("n", "fire_funeral")

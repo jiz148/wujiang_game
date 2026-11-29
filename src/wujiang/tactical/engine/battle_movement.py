@@ -99,6 +99,9 @@ class BattleMovementMixin:
 
     def terrain_step_allowed(self, unit: Unit, start: Position, end: Position,
                              *, skill_displacement: bool = False) -> bool:
+        if any(not effect.allows_movement_step(self, unit, start, end)
+               for effect in self.field_effects):
+            return False
         if getattr(unit, "has_flying", False) or skill_displacement:
             return True
         if any(component.allows_normal_terrain_traversal(self, unit)
@@ -567,9 +570,11 @@ class BattleMovementMixin:
                 carried_rider.moved_this_turn = True
         if mounted_on is not None and unit.position not in self.unit_cells(mounted_on):
             self.clear_mounted_state(unit)
-        if unit.mounted_on_unit_id is None and not unit.is_mount and len(self.unit_cells(unit)) == 1:
-            for ship in self.units_at(unit.position, ignore=unit):
-                if (ship.player_id == unit.player_id
+        if unit.mounted_on_unit_id is None and not unit.is_mount:
+            rider_cells = set(self.unit_cells(unit))
+            for ship in self.units_at_cells(list(rider_cells)):
+                if (ship is not unit and ship.player_id == unit.player_id
+                        and rider_cells.issubset(self.unit_cells(ship))
                         and (ship.allows_multiple_riders
                              or (ship.is_mount and ship.mount_owner_id == unit.unit_id)
                              or any(component.can_mount_unit(self, unit, ship)
@@ -750,10 +755,18 @@ class BattleMovementMixin:
     ) -> tuple[bool, str]:
         if not unit.alive or unit.position is None or unit.banished:
             return False, "目标暂时不在战场上。"
-        if getattr(unit, "attached_to_unit_id", None):
+        if getattr(unit, "attached_to_unit_id", None) and not any(
+            component.allows_targeting_while_attached(self, unit)
+            for component in unit.iter_components()
+        ):
             return False, f"{unit.name} 正在附着，无法被选中。"
         if unit.cannot_be_targeted and not ignore_stealth:
             return False, f"{unit.name} 当前无法被选中。"
+        if actor is not None:
+            for component in unit.iter_components():
+                ok, reason = component.can_be_selected_by(self, actor)
+                if not ok:
+                    return False, reason
         if (
             unit.is_stealthed()
             and not ignore_stealth

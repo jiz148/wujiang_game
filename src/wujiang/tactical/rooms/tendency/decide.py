@@ -1004,6 +1004,23 @@ def _move(battle: Battle, actor: Unit, snapshot: dict[str, Any], *, away: bool) 
     cells: list[Position] = []
     for action in snapshot.get("actions", []):
         if action.get("kind") == "move" and action.get("available"):
+            selection = (action.get("preview") or {}).get("selection") or {}
+            if selection.get("mode") == "pattern_cells":
+                pairs = [(Position(int(start["x"]), int(start["y"])),
+                          Position(int(end["x"]), int(end["y"])))
+                         for start, end in selection.get("patterns", [])]
+                if not pairs:
+                    return None
+                enemies = [unit for unit in battle.enemy_units(actor.player_id)
+                           if unit.alive and not unit.banished and unit.position is not None
+                           and not unit.is_stealthed()]
+                source, chosen = min(pairs, key=lambda pair: (
+                    (max if away else min)((pair[1].distance_to(cell)
+                                            for enemy in enemies
+                                            for cell in battle.unit_cells(enemy)), default=0),
+                    pair[0].distance_to(pair[1])))
+                return {"type": "move", "unit_id": actor.unit_id,
+                        "source_cell": [source.to_dict()], "x": chosen.x, "y": chosen.y}
             cells = _positions(action.get("preview", {}).get("cells"))
             break
     if not cells:

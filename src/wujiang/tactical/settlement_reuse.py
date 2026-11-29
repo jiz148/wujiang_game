@@ -23,7 +23,7 @@ from wujiang.tactical.prediction import _session, direct_scoring, note
 _SKILLS, _COMPONENTS, _FIELDS = {}, set(), set()
 _PROJECTION = ContextVar('independent_area_recipient', default=None)
 _MISSING = object()
-CONTRACT_DIGEST = '2d64849101c08b1fe7170a0d3e019892dae253a5aeafcfc585bd1ccb6185ccfe'
+CONTRACT_DIGEST = '2422da2bd2bb852621e32a4bfe605b2cbd2d9f29939c1f88fac6465ca5b3bfa2'
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,7 +170,7 @@ def contract_functions():
 @lru_cache(maxsize=1)
 def _contracts():
     try:
-        raw = Path(__file__).with_name('settlement_contracts_20261121_queries_chain2.json').read_bytes()
+        raw = Path(__file__).with_name('settlement_contracts_20261128_runtime.json').read_bytes()
         value = json.loads(raw)
         if hashlib.sha256(raw).hexdigest() == CONTRACT_DIGEST and value['version'] == 1:
             return value['codes']

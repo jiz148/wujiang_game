@@ -79,7 +79,7 @@ function withPieceGrowth(hero, piece, synergies) {
   return {...hero, stats: combat ? piece.stats || hero.stats : hero.stats,
     upgrades: combat ? {} : piece?.upgrades || {}, active_synergies: lines,
     star: Number(piece?.star || 0), current_state: currentState,
-    current_resources: combat ? `生命 ${trimNumber(piece.hp)}/${trimNumber(piece.max_hp)} · 魔法 ${piece.unbounded_mana ? '∞' : `${trimNumber(piece.mana)}/${trimNumber(piece.max_mana)}`}` : '',
+    current_resources: combat ? `生命 ${trimNumber(piece.hp)}/${trimNumber(piece.max_hp)} · 魔法 ${trimNumber(piece.mana)}/${piece.unbounded_mana ? '∞' : trimNumber(piece.max_mana)}` : '',
     current_effects: combat ? [...(piece.statuses || []), ...(piece.restrictions || [])] : []};
 }
 
@@ -642,18 +642,9 @@ function renderBodies(layer, bodies) {
       }
       piece.append(ring);
     }
-    if (body.unit && body.hideRing) {
-      const percent = Math.round(Math.max(0, Math.min(1, body.hpRatio ?? 0)) * 100);
-      const mountStatus = node('div', 'autochess-mounted-resources');
-      mountStatus.append(node('span', '', body.name), node('b', '', `${percent}%`),
-        node('span', '', `魔 ${trimNumber(body.unit.mana)}`));
-      mountStatus.setAttribute('aria-label', `${body.name}，生命 ${trimNumber(body.unit.hp)} / ${trimNumber(body.unit.max_hp)}，魔力 ${trimNumber(body.unit.mana)}`);
-      piece.append(mountStatus);
-    }
     if (body.unit && !body.hideRing) {
       const mana = node('div', manaDisplayClass(body.unit));
-      mana.setAttribute('aria-label', body.unit.unbounded_mana ? '魔力 无限'
-        : `魔力 ${trimNumber(body.unit.mana)} / ${trimNumber(body.unit.max_mana)}`);
+      mana.setAttribute('aria-label', `魔力 ${trimNumber(body.unit.mana)} / ${body.unit.unbounded_mana ? '无上限' : trimNumber(body.unit.max_mana)}`);
       mana.innerHTML = manaPipsMarkup(body.unit);
       piece.append(mana);
     }
@@ -671,6 +662,16 @@ function renderBodies(layer, bodies) {
     }
     piece.title = '';
     layer.append(piece);
+    if (body.unit && body.hideRing) {
+      const percent = Math.round(Math.max(0, Math.min(1, body.hpRatio ?? 0)) * 100);
+      const badge = node('div', 'mount-health-badge', `坐骑 ${percent}%`);
+      badge.style.gridColumn = String(minX + 1);
+      badge.style.gridRow = String(minY + 1);
+      badge.style.setProperty('--mount-health-ratio', `${percent}%`);
+      badge.setAttribute('aria-label', `${body.name}，生命 ${trimNumber(body.unit.hp)} / ${trimNumber(body.unit.max_hp)}，魔力 ${trimNumber(body.unit.mana)}`);
+      badge.append(node('small', 'mount-health-badge__mana', `魔 ${trimNumber(body.unit.mana)}`));
+      layer.append(badge);
+    }
   }
 }
 

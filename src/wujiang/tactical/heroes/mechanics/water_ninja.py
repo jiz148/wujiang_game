@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from wujiang.tactical.prediction import random, direct_scoring
 from wujiang.tactical.engine.core import Battle, DamageContext, HeroUnit, Trait
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
-from wujiang.tactical.heroes.mechanics.clone_split import StandardCloneSummon
+from wujiang.tactical.heroes.mechanics.clone_split import StandardCloneSummon, maybe_swap_new_clones
 from wujiang.tactical.heroes.common import ShensuSkill
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 
@@ -43,37 +42,19 @@ class WaterNinjaCloneAfterAttackTrait(Trait):
             for cell in square_around_cells(battle, body, radius=1)
             if (cell.x, cell.y) not in own_keys
         ]
-        summoned = False
+        summoned = []
         for cell in sorted(cells, key=lambda item: (item.y, item.x)):
             clone = StandardCloneSummon(owner.player_id, owner)
             if not battle.can_place_unit(clone, cell):
                 continue
             battle.summon_unit(clone, cell, summoner=owner)
             battle.log(f"{owner.name} 攻击后在周围召唤了一个分身。")
-            summoned = True
+            summoned.append(clone)
             break
         if not summoned:
             battle.log(f"{owner.name} 周围没有合法位置，无法召唤分身。")
-        clones = [
-            unit for unit in battle.all_units()
-            if unit.is_clone and unit.summoner_id == owner.unit_id
-            and unit.alive and not unit.banished and unit.position is not None
-        ]
-        if not clones:
-            return
-        if direct_scoring():
-            owner._ai_expected_positions = ((real_position, 0.5), *(
-                (clone.position, 0.5 / len(clones)) for clone in clones))
-            return
-        if not battle.roll_chance(0.5, action_name="水忍分身换位判定"):
-            return
-        swap_clone = battle.choose_random(sorted(clones, key=lambda unit: unit.unit_id),
-                                          action_name="水忍分身换位对象")
-        swap_position = swap_clone.position
-        swap_clone.position = real_position
-        owner.position = swap_position
-        if hasattr(owner, "_resolution_actual_position"):
-            owner._resolution_actual_position = swap_position
-        battle.log(f"{owner.name} 攻击后与自身分身随机交换了位置。")
+        if maybe_swap_new_clones(battle, owner, summoned, actual_position=real_position,
+                                 allow_existing_without_new=True):
+            battle.log(f"{owner.name} 攻击后与己方同名分身随机交换了位置。")
 
 

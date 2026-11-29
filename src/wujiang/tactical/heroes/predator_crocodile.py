@@ -380,6 +380,17 @@ class CrocodileHookPrey(Skill):
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
+    def ai_empty_payload_filter_reason(self, context: Any,
+                                       patterns: list[Any]) -> str | None:
+        """An ally can be previewed as first hit, but AI must not hook that ally."""
+        battle, actor = context.battle, context.actor
+        if any((hit := self.first_hit(battle, actor, route,
+                                      viewer_player_id=actor.player_id)) is not None
+               and hit[0].player_id != actor.player_id
+               for route in self.patterns(battle, actor)):
+            return None
+        return "hook_routes_have_no_visible_enemy_first_hit"
+
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         try:
             hit = self.first_hit(battle, actor, self.route(battle, actor, payload),

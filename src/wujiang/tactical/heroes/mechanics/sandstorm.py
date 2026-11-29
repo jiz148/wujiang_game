@@ -21,6 +21,28 @@ from wujiang.tactical.heroes.mechanics.next_five_geometry import position_key
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
 
 
+def apply_local_sandstorm_end(battle: Battle, area_keys: set[tuple[int, int]]) -> None:
+    """Apply the shared sandstorm weather tick once to the ending unit."""
+    if any(isinstance(effect, SandstormWeatherEffect) for effect in battle.field_effects):
+        return
+    for unit in list(battle.all_units()):
+        if not unit.alive or unit.banished or unit.position is None:
+            continue
+        if not battle.unit_belongs_to_current_turn(unit):
+            continue
+        if not any(position_key(cell) in area_keys for cell in battle.unit_cells(unit)):
+            continue
+        if unit.attribute == "土" or getattr(unit, "_sandstorm_damage_turn", None) == battle.turn_number:
+            continue
+        unit._sandstorm_damage_turn = battle.turn_number
+        battle.resolve_damage(DamageContext(
+            source=None, target=unit, attack_power=0, is_skill=False,
+            action_name="沙尘", from_field_effect=True, cannot_evade=True,
+            raw_damage=0.125 if unit.has_flying else 0.0625,
+            tags={"weather", "sandstorm"},
+        ))
+
+
 class SandstormWeatherEffect(BattleFieldEffect):
     weather_name = "沙尘"
     global_weather = True
@@ -42,7 +64,7 @@ class SandstormWeatherEffect(BattleFieldEffect):
             weather_name = getattr(effect, "weather_name", None)
             if weather_name != self.weather_name:
                 continue
-            if isinstance(effect, RockGodSandstormAura):
+            if not getattr(effect, "global_weather", False):
                 continue
             if self.duration is not None:
                 effect.duration = max(int(effect.duration or 0), self.duration)
@@ -348,34 +370,7 @@ class RockGodSandstormAura(BattleFieldEffect):
         if not self.owner_unit_ids:
             battle.remove_field_effect(self)
             return
-        if any(isinstance(effect, SandstormWeatherEffect) for effect in battle.field_effects):
-            return
         area_keys = {position_key(cell) for cell in self.affected_cells(battle)}
-        for unit in list(battle.all_units()):
-            if not unit.alive or unit.banished or unit.position is None:
-                continue
-            if not battle.unit_belongs_to_current_turn(unit):
-                continue
-            if not any(position_key(cell) in area_keys for cell in battle.unit_cells(unit)):
-                continue
-            if unit.attribute == "土":
-                continue
-            if getattr(unit, "_sandstorm_damage_turn", None) == battle.turn_number:
-                continue
-            unit._sandstorm_damage_turn = battle.turn_number
-            damage = 0.125 if unit.has_flying else 0.0625
-            battle.resolve_damage(
-                DamageContext(
-                    source=None,
-                    target=unit,
-                    attack_power=0,
-                    is_skill=False,
-                    action_name="沙尘",
-                    from_field_effect=True,
-                    cannot_evade=True,
-                    raw_damage=damage,
-                    tags={"weather", "sandstorm"},
-                )
-            )
+        apply_local_sandstorm_end(battle, area_keys)
 
 

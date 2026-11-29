@@ -264,6 +264,7 @@ class AIEarlyEffectScoring:
         cells = self.services.skill_effect_cells(battle, actor, skill, payload)
         lina_reward = next((trait for trait in actor.traits if trait.name == "击破重置"), None)
         lina_reward_kills: list[Unit] = []
+        effective_enemy_hits = 0
         for unit in affected:
             if unit.player_id == actor.player_id:
                 score -= self.services.friendly_fire_penalty(unit)
@@ -271,11 +272,12 @@ class AIEarlyEffectScoring:
             special_score = skill.ai_damage_target_score(unit, self.services.hostile_unit_value(unit))
             if special_score is not None:
                 score += special_score
+                effective_enemy_hits += special_score > 0
                 continue
             attack_power = self.services.skill_attack_power(battle, actor, skill, payload, unit, cells)
             ignore_shield = bool(skill.ignores_shield_for_payload(battle, actor, payload))
             half_ignore_shield = bool(skill.half_ignores_shield_for_payload(battle, actor, payload))
-            damage = estimate_skill_damage(
+            impact = probe_skill_damage_impact(
                 battle,
                 actor,
                 skill,
@@ -286,13 +288,12 @@ class AIEarlyEffectScoring:
                 ignore_shield=ignore_shield,
                 half_ignore_shield=half_ignore_shield,
             )
+            damage = impact.damage
             score += damage * 100.0
-            if has_non_hp_damage_value(unit):
-                score += estimate_skill_non_hp_value(
-                    battle, actor, skill, payload, unit, attack_power,
-                    cells=cells, ignore_shield=ignore_shield,
-                    half_ignore_shield=half_ignore_shield)
-            score += self.services.hostile_unit_value(unit) * 0.5
+            score += impact.non_hp_value
+            if damage > 0 or impact.changed_target or impact.non_hp_value > 0:
+                effective_enemy_hits += 1
+                score += self.services.hostile_unit_value(unit) * 0.5
             if damage >= unit.current_hp - 1e-9:
                 score += 90.0
                 if lina_reward is not None and lina_reward._eligible_target(unit):
@@ -307,8 +308,8 @@ class AIEarlyEffectScoring:
                 battle, actor, {unit.unit_id for unit in lina_reward_kills}
             ):
                 score += 55.0
-        score += len([unit for unit in affected if unit.player_id != actor.player_id]) * skill.ai_area_hit_bonus()
-        if self.services.hero_style(actor) != "support":
+        score += effective_enemy_hits * skill.ai_area_hit_bonus()
+        if effective_enemy_hits and self.services.hero_style(actor) != "support":
             score += profile.aggressive_bonus
         return score
 

@@ -10,7 +10,7 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import payload_target_unit, positions_to_dict
-from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill
+from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill, maybe_swap_new_clones
 
 
 def _present(unit: Unit | None) -> bool:
@@ -21,6 +21,8 @@ class DragonRiderCopy(AbstractHero):
     """An acting copy whose mana and skill use history are independent of its source."""
 
     hero_code = "dragon_rider_copy"
+    counts_as_clone_for_swap = True
+    sync_health_with_source = True
     hero_name = "D。龙骑"
     base_stats = Stats(attack=4, defense=4, speed=4, attack_range=1, mana=5)
 
@@ -80,7 +82,9 @@ class DragonRiderSplitSkill(SplitSkill):
             return
         copy = self._clone_probe(actor)
         battle.summon_unit(copy, destinations[0], summoner=actor)
-        battle.log_public_event(f"{actor.name} 分裂出独立魔力的同名单位。", source=actor)
+        swapped = maybe_swap_new_clones(battle, actor, [copy])
+        battle.log_public_event(f"{actor.name} 分裂出独立魔力的同名单位"
+                                + ("，并与己方同名分身换位。" if swapped else "。"), source=actor)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         try:
@@ -89,7 +93,9 @@ class DragonRiderSplitSkill(SplitSkill):
             return -1000.0
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
         distance = min((battle.unit_distance_to_cell(enemy, cells[0]) for enemy in enemies), default=5)
-        return 50.0 - 4.0 * distance
+        # A permanent acting copy brings its own mana and future actions.
+        # Keep this one-battle investment ahead of the repeatable decoy split.
+        return 100.0 - 4.0 * distance
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:

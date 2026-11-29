@@ -677,6 +677,11 @@ class InvincibleUntilActionStatus(StatusEffect):
             return
         if action_type not in {"attack", "skill"}:
             return
+        if action_type == "skill" and getattr(
+            self.owner.skill_map().get(str(payload.get("skill_code") or "")),
+            "preserves_stealth_on_use", False,
+        ):
+            return
         if action_type == "attack" and (
             self.bonus_attack_on_attack_break != 0 or self.ignore_shield_on_attack_break
         ):

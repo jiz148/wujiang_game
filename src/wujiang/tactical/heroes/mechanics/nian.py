@@ -6,6 +6,7 @@ from wujiang.tactical.heroes.ai_candidate_plan import POSITIVE_RANKED_CANDIDATES
 from wujiang.tactical.heroes.ai_heuristics import damage_capability, extension_fraction, ready_skills, recovery_capacity, resource_sample, resource_value
 
 from typing import Any
+from wujiang.tactical.engine.core import ActionError
 from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HealContext

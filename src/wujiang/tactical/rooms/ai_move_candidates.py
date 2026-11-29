@@ -90,6 +90,28 @@ class MoveCandidateBuilder:
         role = self.services.hero_style(actor)
         current_score = self.services.score_move_destination(battle, actor, actor.position, role, profile) if actor.position is not None else 0.0
         candidates: list[self.services.AICandidate] = []
+        selection = (action.get("preview") or {}).get("selection") or {}
+        if selection.get("mode") == "pattern_cells":
+            enemies = [unit for unit in battle.enemy_units(actor.player_id)
+                       if unit.alive and not unit.banished and unit.position is not None
+                       and not unit.is_stealthed()]
+            for pattern in selection.get("patterns", []):
+                if len(pattern) != 2:
+                    continue
+                source, destination = (Position(int(cell["x"]), int(cell["y"]))
+                                       for cell in pattern)
+                payload = {"type": "move", "unit_id": actor.unit_id,
+                           "source_cell": [source.to_dict()],
+                           "x": destination.x, "y": destination.y}
+                before = min((source.distance_to(cell) for enemy in enemies
+                              for cell in battle.unit_cells(enemy)), default=0)
+                after = min((destination.distance_to(cell) for enemy in enemies
+                             for cell in battle.unit_cells(enemy)), default=0)
+                score = (before - after) * 12.0 - source.distance_to(destination) * 0.2
+                candidates.append(self.services.AICandidate(
+                    payload=payload, score=score,
+                    summary=f"move-cell:{source.x},{source.y}->{destination.x},{destination.y}"))
+            return sorted(candidates, key=lambda candidate: candidate.score, reverse=True)[:12]
         move_policy = getattr(actor, "ai_policy", None)
         if move_policy is not None:
             candidates.extend(move_policy.extra_normal_move_candidates(

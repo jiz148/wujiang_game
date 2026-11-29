@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Any
 
 from wujiang.tactical.engine.core import (
     ActionError, Battle, Position, Skill, Stats, StatusEffect, Trait, Unit,
 )
+from wujiang.tactical.engine.geometry import neighbor_coordinates
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import positions_to_dict
 
@@ -22,6 +24,7 @@ class MazeWall(AbstractHero):
     stat_minimums = {"attack": 0.0, "speed": 0.0, "attack_range": 0.0, "mana": 0.0}
     raw_skill_text = ""
     raw_trait_text = "被视为地形；不能附身、停留或独立行动。"
+    ai_avoid_as_target = True
 
     def __init__(self, player_id: int) -> None:
         self.is_terrain = True
@@ -109,7 +112,7 @@ class WallGhostMazeSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("wall_ghost_maze", "创造者。迷宫",
-                         "每本人轮首次免费，其余1魔；在周围17×17选12个空格召唤守7地形墙，不能封死单位全部普通移动出口。",
+                         "每本人轮首次免费，其余1魔；在周围17×17选12个空格召唤守7地形墙，召唤时不能封死任何范围。",
                          mana_cost=1, target_mode="cell")
 
     def mana_cost_for_payload(self, battle: Battle, actor: Unit,
@@ -138,12 +141,91 @@ class WallGhostMazeSkill(Skill):
                 and battle.can_place_unit(unit, cell, ignore=unit, mover=unit)
                 and not any(body in walls for body in battle.unit_cells_at(unit, cell))]
 
-    def preserves_exits(self, battle: Battle, walls: set[Position]) -> bool:
-        return all(not baseline or self._exits(battle, unit, walls)
+    @staticmethod
+    def _open_terrain_cells(battle: Battle) -> set[tuple[int, int]]:
+        blocked = set(battle.blocked_cells) | set(battle.special_terrain_cells)
+        for unit in battle.all_units():
+            if unit.alive and not unit.banished and getattr(unit, "is_terrain", False):
+                blocked.update((cell.x, cell.y) for cell in battle.unit_cells(unit))
+        for effect in battle.field_effects:
+            if getattr(effect, "is_terrain", False):
+                blocked.update((cell.x, cell.y) for cell in effect.affected_cells(battle))
+        return {(x, y) for x in range(battle.width) for y in range(battle.height)} - blocked
+
+    @staticmethod
+    def _open_regions(battle: Battle, cells: set[tuple[int, int]],
+                      unit: Unit | None = None) -> list[set[tuple[int, int]]]:
+        remaining = set(cells)
+        regions: list[set[tuple[int, int]]] = []
+        while remaining:
+            start = remaining.pop()
+            region = {start}
+            queue = deque([start])
+            while queue:
+                x, y = queue.popleft()
+                for next_cell in neighbor_coordinates(battle.width, battle.height, x, y):
+                    if (next_cell in remaining
+                            and (unit is None or battle.terrain_step_allowed(
+                                unit, Position(x, y), Position(*next_cell)))):
+                        remaining.remove(next_cell)
+                        region.add(next_cell)
+                        queue.append(next_cell)
+            regions.append(region)
+        return regions
+
+    def _large_unit_regions(self, battle: Battle,
+                            terrain_open: set[tuple[int, int]]) -> list[tuple[Unit, list[set[tuple[int, int]]]]]:
+        result: list[tuple[Unit, list[set[tuple[int, int]]]]] = []
+        for unit in battle.all_units():
+            if (not unit.alive or unit.banished or unit.position is None
+                    or getattr(unit, "is_terrain", False) or len(unit.footprint_offsets) <= 1
+                    or getattr(unit, "has_flying", False)
+                    or any(component.allows_normal_terrain_traversal(battle, unit)
+                           for component in unit.iter_components())):
+                continue
+            anchors = {(x, y) for x in range(battle.width) for y in range(battle.height)
+                       if all((body.x, body.y) in terrain_open
+                              for body in battle.unit_cells_at(unit, Position(x, y)))
+                       and battle.can_place_unit(unit, Position(x, y), ignore=unit,
+                                                 mover=unit, ignore_units=True)}
+            result.append((unit, self._open_regions(battle, anchors, unit)))
+        return result
+
+    def preserves_exits(self, battle: Battle, walls: set[Position],
+                        *, baseline_regions: list[set[tuple[int, int]]] | None = None,
+                        large_regions: list[tuple[Unit, list[set[tuple[int, int]]]]] | None = None) -> bool:
+        if not all(not baseline or self._exits(battle, unit, walls)
                    for unit in battle.all_units()
                    if unit.alive and not unit.banished and unit.position is not None
                    and not getattr(unit, "is_terrain", False)
-                   for baseline in [self._exits(battle, unit, set())])
+                   for baseline in [self._exits(battle, unit, set())]):
+            return False
+        # Preserve every pre-existing walkable region, including empty areas.
+        # Recompute against the already summoned walls on every use.
+        new_walls = {(cell.x, cell.y) for cell in walls}
+        terrain_open = self._open_terrain_cells(battle) if baseline_regions is None or large_regions is None else None
+        regions = baseline_regions if baseline_regions is not None else self._open_regions(battle, terrain_open)
+        for region in regions:
+            open_after = region - new_walls
+            if open_after and len(self._open_regions(battle, open_after)) > 1:
+                return False
+        large = large_regions if large_regions is not None else self._large_unit_regions(battle, terrain_open)
+        for unit, anchor_regions in large:
+            for region in anchor_regions:
+                open_after = {anchor for anchor in region
+                              if all((body.x, body.y) not in new_walls
+                                     for body in battle.unit_cells_at(unit, Position(*anchor)))}
+                origin = (unit.position.x, unit.position.y)
+                if origin in region:
+                    adjacent = neighbor_coordinates(battle.width, battle.height, *origin)
+                    if (any(cell in region and battle.terrain_step_allowed(
+                            unit, unit.position, Position(*cell)) for cell in adjacent)
+                            and not any(cell in open_after and battle.terrain_step_allowed(
+                                unit, unit.position, Position(*cell)) for cell in adjacent)):
+                        return False
+                if open_after and len(self._open_regions(battle, open_after, unit)) > 1:
+                    return False
+        return True
 
     def selected_cells(self, battle: Battle, actor: Unit,
                        payload: dict[str, Any]) -> list[Position]:
@@ -157,7 +239,7 @@ class WallGhostMazeSkill(Skill):
         if any(cell not in available for cell in selected):
             raise ActionError("迷宫墙落格被占用或超出周围17×17。")
         if not self.preserves_exits(battle, set(selected)):
-            raise ActionError("迷宫墙不能封死现存单位的全部普通移动出口。")
+            raise ActionError("迷宫墙不能封死单位出口或任何可通行区域。")
         return selected
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -196,13 +278,18 @@ class WallGhostMazeSkill(Skill):
         if len(available) < 12:
             return []
         groups: list[list[Position]] = []
+        terrain_open = self._open_terrain_cells(battle)
+        baseline_regions = self._open_regions(battle, terrain_open)
+        large_regions = self._large_unit_regions(battle, terrain_open)
         for reverse in (False, True):
             ranked = sorted(available, key=lambda cell: (
                 min((battle.unit_distance_to_cell(enemy, cell) for enemy in enemies), default=8),
                 cell.y, cell.x), reverse=reverse)
             chosen: list[Position] = []
             for cell in ranked:
-                if self.preserves_exits(battle, set(chosen) | {cell}):
+                if self.preserves_exits(battle, set(chosen) | {cell},
+                                        baseline_regions=baseline_regions,
+                                        large_regions=large_regions):
                     chosen.append(cell)
                 if len(chosen) == 12:
                     groups.append(chosen)

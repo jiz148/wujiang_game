@@ -122,6 +122,7 @@ class ElectronicFusionSkill(Skill):
                 if unit.alive and unit.position is not None and not unit.banished
                 and unit.player_id == actor.player_id and "电子" in unit.name
                 and unit.name != "电子修理工厂" and unit.unit_id != actor.unit_id
+                and battle.unit_can_host_equipment(unit, actor)
                 and battle.unit_can_be_selected(unit, actor=actor)[0]
                 and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())]
 

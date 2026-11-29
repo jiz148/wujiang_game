@@ -35,23 +35,22 @@ def _record(actor: Unit) -> str:
 
 
 class RitualDirectionRecord(Trait):
-    """One symbol per successful movement action, not per traversed square."""
+    """Record every traversed step of a successful move in path order."""
 
     def __init__(self) -> None:
-        super().__init__("仪式方向记录", "每次真实移动记录一个八方向符号；仪式消费连续匹配片段。")
+        super().__init__("仪式方向记录", "沿真实移动路径每一步记录一个八方向符号；仪式消费连续匹配片段。")
 
     def on_unit_moved(self, battle: Battle, ctx: MoveContext) -> None:
         actor = self.owner
         if actor is None or ctx.unit is not actor or ctx.cancelled or len(ctx.path) < 2:
             return
-        start, end = ctx.path[0], ctx.path[-1]
-        dx = (end.x > start.x) - (end.x < start.x)
-        dy = (end.y > start.y) - (end.y < start.y)
-        symbol = ARROWS.get((dx, dy))
-        if symbol is None:
+        symbols = [ARROWS.get(((end.x > start.x) - (end.x < start.x),
+                               (end.y > start.y) - (end.y < start.y)))
+                   for start, end in zip(ctx.path, ctx.path[1:])]
+        if not all(symbols):
             return
-        actor.ritual_directions = _record(actor) + symbol
-        battle.log_public_event(f"{actor.name} 的仪式记录加入 {symbol}：{actor.ritual_directions}。",
+        actor.ritual_directions = _record(actor) + "".join(symbols)
+        battle.log_public_event(f"{actor.name} 的仪式记录加入 {''.join(symbols)}：{actor.ritual_directions}。",
                                 source=actor, target=actor)
 
     @staticmethod
@@ -110,7 +109,11 @@ class RitualPatternSkill(Skill):
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
-        return {"declared_area_cells": positions_to_dict(self.selected(battle, actor, payload))}
+        return {
+            "declared_area_cells": positions_to_dict(self.selected(battle, actor, payload)),
+            "declared_ritual_target_ids": [unit.unit_id for unit in
+                                           self.get_target_units_for_payload(battle, actor, payload)],
+        }
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
@@ -209,8 +212,13 @@ class RitualDamageSkill(RitualPatternSkill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = battle.payload_positions(payload, "declared_area_cells") or self.selected(battle, actor, payload)
-        for target in list(battle.effect_units_at_cells(cells)):
-            if not _present(target) or target is actor:
+        cell_set = set(cells)
+        declared_ids = payload.get("declared_ritual_target_ids")
+        targets = ([battle.units.get(str(unit_id)) for unit_id in declared_ids]
+                   if declared_ids is not None else list(battle.effect_units_at_cells(cells)))
+        for target in targets:
+            if (not _present(target) or target is actor
+                    or not cell_set.intersection(battle.unit_cells(target))):
                 continue
             damage = battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=self.power, is_skill=True,
@@ -456,10 +464,165 @@ class RitualWorld(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
 
+class RitualBarrierMove(Skill):
+    """The barrier turns the remaining ordinary movement budget into speed-3 actions."""
+
+    is_displacement_skill = True
+    ai_payload_value_owned = True
+    ai_enemy_impact_requirement = False
+    ai_pure_movement = True
+    ai_owned_reaction_only = True
+
+    def __init__(self) -> None:
+        super().__init__("ritual_barrier_move", "固有结界。随时移动",
+                         "固有结界期间随时移动；移动次数不限，共用本轮普通移动格数。",
+                         timing="instant", target_mode="cell")
+
+    def destinations(self, battle: Battle, actor: Unit) -> list[Position]:
+        remaining = actor.remaining_normal_move_distance(battle)
+        if (not _present(actor) or not actor.has_status("固有结界")
+                or actor.cannot_move or actor.cannot_normal_move or remaining <= 0):
+            return []
+        return battle.reachable_positions(actor, max_distance=remaining,
+                                          use_movement_cost=True)
+
+    def can_use(self, battle: Battle, actor: Unit,
+                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
+        ok, reason = super().can_use(battle, actor, payload)
+        if not ok:
+            return ok, reason
+        destinations = self.destinations(battle, actor)
+        if not destinations:
+            return False, "固有结界已无剩余普通移动格数或合法落格。"
+        if payload and payload.get("x") is not None:
+            try:
+                cell = payload_position(payload)
+            except (ActionError, KeyError, TypeError, ValueError):
+                return False, "请选择合法移动落格。"
+            if cell not in destinations:
+                return False, "固有结界移动落格不合法。"
+        return True, ""
+
+    def can_react_to(self, battle: Battle, actor: Unit,
+                     queued_action: Any) -> tuple[bool, str]:
+        ok, reason = super().can_react_to(battle, actor, queued_action)
+        return (True, "") if ok and self.destinations(battle, actor) else (False, reason)
+
+    def can_react_with_payload(self, battle: Battle, actor: Unit,
+                               queued_action: Any,
+                               payload: dict[str, Any] | None = None) -> tuple[bool, str]:
+        ok, reason = super().can_react_with_payload(battle, actor, queued_action, payload)
+        if not ok:
+            return ok, reason
+        try:
+            cell = payload_position(payload or {})
+        except (ActionError, KeyError, TypeError, ValueError):
+            return False, "请选择合法移动落格。"
+        return ((True, "") if cell in self.destinations(battle, actor)
+                else (False, "固有结界移动落格不合法。"))
+
+    def declared_reaction_landing_valid(self, battle: Battle, actor: Unit,
+                                        payload: dict[str, Any]) -> bool:
+        try:
+            return payload_position(payload) in self.destinations(battle, actor)
+        except (ActionError, KeyError, TypeError, ValueError):
+            return False
+
+    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
+        return {"cells": positions_to_dict(self.destinations(battle, actor)),
+                "target_unit_ids": [], "secondary_cells": [], "requires_target": True}
+
+    def reaction_preview(self, battle: Battle, actor: Unit,
+                         queued_action: Any) -> dict[str, Any]:
+        return self.preview(battle, actor)
+
+    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Position]:
+        return [payload_position(payload)]
+
+    def ai_payload_candidates(self, battle: Battle, actor: Unit,
+                              action: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
+                 "x": cell.x, "y": cell.y} for cell in self.destinations(battle, actor)]
+
+    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
+        return self.ai_payload_candidates(context.battle, context.actor, context.action)
+
+    def ai_reaction_payloads(self, battle: Battle, actor: Unit,
+                             queued_action: Any, option: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"type": "chain_react", "unit_id": actor.unit_id,
+                 "action_code": self.code, "x": cell.x, "y": cell.y}
+                for cell in self.destinations(battle, actor)]
+
+    def ai_reaction_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
+        return self.ai_reaction_payloads(context.battle, context.actor,
+                                         context.queued_action, context.option)
+
+    def ai_lightweight_reaction_score(self, battle: Battle, actor: Unit,
+                                      queued_action: Any,
+                                      payload: dict[str, Any]) -> float:
+        try:
+            cell = payload_position(payload)
+        except (ActionError, KeyError, TypeError, ValueError):
+            return -1000.0
+        if cell not in self.destinations(battle, actor):
+            return -1000.0
+        exposed = set(queued_action.target_cells)
+        if (actor.unit_id in queued_action.target_unit_ids
+                and queued_action.payload.get("area_attack") and cell not in exposed):
+            return 70.0 + self.ai_payload_value(battle, actor, payload)
+        return self.ai_payload_value(battle, actor, payload)
+
+    def ai_payload_value(self, battle: Battle, actor: Unit,
+                         payload: dict[str, Any]) -> float:
+        try:
+            cell = payload_position(payload)
+        except (ActionError, KeyError, TypeError, ValueError):
+            return -1000.0
+        if cell not in self.destinations(battle, actor):
+            return -1000.0
+        visible = [unit for unit in battle.enemy_units(actor.player_id)
+                   if _present(unit) and battle.unit_can_be_selected(unit, actor=actor)[0]]
+        if not visible:
+            return -1000.0
+        old = min(battle.distance_between_units(actor, unit) for unit in visible)
+        new = min(battle.unit_distance_to_cell(unit, cell) for unit in visible)
+        return (old - new) * 12.0 - 8.0
+
+    def ai_priority_score(self, context: Any) -> float:
+        return self.ai_payload_value(context.battle, context.actor, context.payload)
+
+    def ai_reaction_score(self, context: Any) -> float:
+        cell = context.destination()
+        if cell is None or cell not in self.destinations(context.battle, context.actor):
+            return -1000.0
+        threat = context.threat(context.proxy_target())
+        return (threat + self.ai_payload_value(context.battle, context.actor, context.payload)
+                - (threat + 65.0 if context.destination_still_targeted(cell) else 0.0))
+
+    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
+        cell = payload_position(payload)
+        if cell not in self.destinations(battle, actor):
+            raise ActionError("固有结界移动落格已失效。")
+        path = battle.find_path(actor, cell,
+                                max_distance=actor.remaining_normal_move_distance(battle),
+                                use_movement_cost=True)
+        battle.move_unit(actor, cell, path=path[1:])
+
+
 class RitualBarrierStatus(StatModifierStatus):
     def __init__(self) -> None:
         super().__init__("固有结界", speed_delta=2, duration=1,
-                         tick_scope="any_turn_end", description="本己方英雄轮速+2，普通移动可拆分使用。")
+                         tick_scope="any_turn_end", description="本将回合速+2，普通移动格数可随时拆分使用。")
+        self.move_skill = RitualBarrierMove()
+
+    def bind(self, owner: Unit) -> RitualBarrierStatus:
+        super().bind(owner)
+        self.move_skill.bind(owner)
+        return self
+
+    def provided_components(self) -> tuple[Skill, ...]:
+        return (self.move_skill,)
 
     def allows_split_normal_movement(self, battle: Battle, actor: Unit) -> bool:
         return actor is self.owner
@@ -467,10 +630,12 @@ class RitualBarrierStatus(StatModifierStatus):
 
 class RitualBarrier(Skill):
     ai_optional_choice_owned = True
+    requires_initial_turn_choice = True
+    requires_turn_start_choice = True
 
     def __init__(self) -> None:
         super().__init__("ritual_barrier", "固有结界",
-                         "每个己方英雄轮开始可选择支付2魔；该轮速+2且可随时拆分普通移动。",
+                         "每个本人轮开始可选择支付2魔；该轮速+2且可用速度3的随时移动拆分普通移动格数。",
                          mana_cost=2, timing="instant", target_mode="self")
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -482,7 +647,7 @@ class RitualBarrier(Skill):
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         actor = self.owner
-        if (not _present(actor) or active_unit.player_id != actor.player_id
+        if (not _present(actor) or active_unit is not actor
                 or actor.current_mana < 2 or actor.cannot_use_skills
                 or actor.has_status("固有结界") or battle.winner is not None):
             return

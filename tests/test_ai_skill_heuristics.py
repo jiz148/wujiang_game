@@ -14,6 +14,7 @@ from wujiang.tactical import prediction
 from wujiang.tactical.engine import core
 from wujiang.tactical.heroes.registry import create_hero
 from wujiang.tactical.heroes.common import StealthSkill
+from wujiang.tactical.heroes.asura import AsuraSkillDamageImmunityTrait
 from wujiang.tactical.heroes.mechanics.mountain_god import MountainGodCounterStatus, UnlimitedManaTemporaryStatus
 from wujiang.tactical.heroes.mechanics.nian import NianNoHealStatus
 from wujiang.tactical.heroes.mechanics.vain_shadow import VainGiantShadowStatus
@@ -88,6 +89,23 @@ class HeuristicBehaviorTests(unittest.TestCase):
         self.assertEqual(self.state(),before)
         self.assertTrue(math.isfinite(score))
         return score
+
+    def test_immune_target_has_no_fake_skill_damage_or_hit_bonus(self):
+        self.fixture('elite_soldier')
+        self.enemy.traits.append(AsuraSkillDamageImmunityTrait().bind(self.enemy))
+        skill = self.actor.get_skill('machine_gun')
+        cells = next(pattern for pattern in skill.patterns(self.battle, self.actor)
+                     if self.enemy.position in pattern)
+        payload = {'type': 'skill', 'unit_id': self.actor.unit_id,
+                   'skill_code': skill.code, 'cells': [cell.to_dict() for cell in cells]}
+        impact = ai.probe_skill_damage_impact(
+            self.battle, self.actor, skill, payload, self.enemy,
+            self.actor.stat('attack'), cells=cells, ignore_shield=False,
+            half_ignore_shield=False)
+        self.assertEqual(impact.damage, 0)
+        self.assertFalse(impact.changed_target)
+        self.assertEqual(ai.skill_damage_score(
+            self.battle, self.actor, skill, payload, self.profile), 0)
 
     def test_vain_blocks_basic_attacker_but_does_not_buff_enemy_caster(self):
         self.fixture('excel_r326')

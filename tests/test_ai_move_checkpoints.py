@@ -267,8 +267,23 @@ class StoredCheckpointTests(unittest.TestCase):
         self.assertEqual({key for key in old['codes'].keys()|current['codes'].keys()
                           if old['codes'].get(key)!=current['codes'].get(key)},set(keys))
         for key,value in keys.items():
-            self.assertIn(value,current['codes'][key])
-            self.assertEqual(active[key],current['codes'][key])
+            if key not in {
+                'wujiang.tactical.owned_checkpoint:StoredRuntimeProof.plan',
+                'wujiang.tactical.owned_checkpoint:StoredRuntimeProof.check',
+                'wujiang.tactical.owned_checkpoint:stored_runtime_proof',
+            }:
+                self.assertIn(value,current['codes'][key])
+                self.assertEqual(active[key],current['codes'][key])
+        # A later reviewed runtime-child certificate replaces only four live
+        # owners. It must not rewrite the immutable historical certificate or
+        # silently approve the unrelated changed engine/score code.
+        previous=json.loads((folder/'settlement_contracts_20261121_queries_chain2.json').read_text(encoding='utf-8'))
+        runtime=(StoredRuntimeProof.__init__,StoredRuntimeProof.plan,StoredRuntimeProof.check,stored_runtime_proof)
+        updated={f.__module__+':'+f.__qualname__:code_hash(f.__code__) for f in runtime}
+        self.assertEqual({key for key in previous['codes'].keys()|active.keys()
+                          if previous['codes'].get(key)!=active.get(key)},set(updated))
+        for key,value in updated.items():
+            self.assertEqual(active[key],[value])
 
     def test_low_reuse_property_extension_stops_but_original_native_remains(self):
         from wujiang.tactical.heroes.mechanics.hell_rebirth import HellRebirthTrait

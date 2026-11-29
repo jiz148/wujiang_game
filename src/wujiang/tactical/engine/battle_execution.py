@@ -8,15 +8,28 @@ from typing import Any, Callable, Optional
 class BattleExecutionMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    def choice_prompt_unit(self, unit_id: str | None) -> Unit | None:
+        """A replayed choice can belong to a unit already removed by that action."""
+        if not unit_id:
+            return None
+        unit = self.units.get(str(unit_id))
+        if unit is not None:
+            return unit
+        return next((body for body in [*self.destroyed_units, *self.erased_units]
+                     if body.unit_id == unit_id), None)
+
     @contextmanager
-    def controlled_action_context(self, unit: Unit):
+    def controlled_action_context(self, unit: Unit, *, forced_friendly_reactions: bool = False):
         """Permit one source-declared proxy action without changing the active turn."""
         previous = getattr(self, "_controlled_action_actor_id", None)
+        previous_reactions = getattr(self, "_forced_friendly_reactions", False)
         self._controlled_action_actor_id = unit.unit_id
+        self._forced_friendly_reactions = forced_friendly_reactions
         try:
             yield
         finally:
             self._controlled_action_actor_id = previous
+            self._forced_friendly_reactions = previous_reactions
 
     def controlled_action_allowed(self, unit: Unit) -> bool:
         if getattr(self, "_controlled_action_actor_id", None) == unit.unit_id:
@@ -81,9 +94,17 @@ class BattleExecutionMixin:
             getattr(component, "requires_damage_choice", False)
             for unit in self.all_units() if unit.alive and not unit.banished
             for component in unit.iter_components()
+        ) or any(
+            component.requires_heal_choice_replay_for_action(self, payload)
+            for unit in self.all_units() if unit.alive and not unit.banished
+            for component in unit.iter_components()
         ) or (payload.get("type") == "end_turn" and any(
             getattr(effect, "requires_turn_end_choice", False)
             for effect in self.field_effects
+        )) or (payload.get("type") == "end_turn" and any(
+            getattr(component, "requires_turn_start_choice", False)
+            for unit in self.all_units() if unit.alive and not unit.banished
+            for component in unit.iter_components()
         )) or (payload.get("type") == "end_turn" and any(
             getattr(component, "requires_damage_choice", False)
             for unit in self.current_turn_bundle_units(include_banished=True)
@@ -143,6 +164,8 @@ class BattleExecutionMixin:
             self.pending_damage_choice = {
                 "prompt_id": f"damage-{next(_id_counter)}",
                 "unit_id": required.unit_id,
+                "player_id": required.player_id,
+                "owner_seat_id": required.owner_seat_id,
                 "kind": required.kind,
                 "action_name": required.action_name,
                 "damage": required.damage,
@@ -167,6 +190,8 @@ class BattleExecutionMixin:
             self.pending_damage_choice = {
                 "prompt_id": f"damage-{next(_id_counter)}",
                 "unit_id": required.unit_id,
+                "player_id": required.player_id,
+                "owner_seat_id": required.owner_seat_id,
                 "kind": required.kind,
                 "action_name": required.action_name,
                 "damage": required.damage,
@@ -407,7 +432,9 @@ class BattleExecutionMixin:
             return None
         raise DamageChoiceRequired(unit_id=actor.unit_id, action_name=action_name, damage=round(float(damage), 4),
                                    event_index=event_index, kind=kind, options=list(options),
-                                   protected_unit_id=protected_unit_id, choice_context=choice_context)
+                                   protected_unit_id=protected_unit_id, choice_context=choice_context,
+                                   player_id=actor.player_id,
+                                   owner_seat_id=getattr(actor, "owner_seat_id", None))
 
 
     def destroyed_active_turn_is_idle(self) -> bool:
@@ -541,6 +568,12 @@ class BattleExecutionMixin:
                 }
                 if chosen.action_type == "skill":
                     skill = reactor.get_skill(chosen.action_code)
+                    selected_effect_source_id = str(reaction_payload.get("effect_source_unit_id") or "")
+                    if selected_effect_source_id and not any(
+                        source.unit_id == selected_effect_source_id
+                        for source in self.mounted_skill_effect_sources(reactor, skill)
+                    ):
+                        raise ActionError("这次连锁技能不能把效果来源指定为该单位。")
                     ok, reason = skill.can_react_with_payload(
                         self,
                         reactor,

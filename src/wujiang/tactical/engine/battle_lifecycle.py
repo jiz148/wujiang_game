@@ -241,8 +241,10 @@ class BattleLifecycleMixin:
         self.sync_linked_units()
 
 
-    def restore_destroyed_hell_ally(self, unit: Unit, destination: Position) -> bool:
-        """Bring back one destroyed original body at the hunter's old cell."""
+    def restore_destroyed_body(self, unit: Unit, destination: Position, *,
+                               mana: float = 0, action_name: str = "复活",
+                               hell_rescue: bool = False) -> bool:
+        """Restore a destroyed body while preserving its own object and hooks."""
         if (not self.unit_entry_allowed(unit)[0] or unit.alive or unit not in self.destroyed_units
                 or (unit.is_summon and unit.summoner_id and not (
                     self.units.get(unit.summoner_id) and self.units[unit.summoner_id].alive))
@@ -254,7 +256,7 @@ class BattleLifecycleMixin:
         unit.alive = True
         unit.banished = False
         unit.current_hp = unit.max_health
-        unit.current_mana = 0
+        unit.current_mana = min(float(mana), unit.max_mana())
         for component in list(unit.iter_components()):
             callback = getattr(component, "on_restored_body", None)
             if callable(callback):
@@ -274,14 +276,21 @@ class BattleLifecycleMixin:
         self.hell_rebirth_unit_ids.discard(unit.unit_id)
         self.pending_respawn_unit_ids = [unit_id for unit_id in self.pending_respawn_unit_ids if unit_id != unit.unit_id]
         self.units[unit.unit_id] = unit
-        for component in list(unit.iter_components()):
-            callback = getattr(component, "on_hell_rescue", None)
-            if callable(callback):
-                callback(self)
-        self.log_public_event(f"{unit.name} 以0魔在 ({destination.x}, {destination.y}) 被地狱猎人救回。", target=unit)
+        if hell_rescue:
+            for component in list(unit.iter_components()):
+                callback = getattr(component, "on_hell_rescue", None)
+                if callable(callback):
+                    callback(self)
+        self.log_public_event(f"{unit.name} 以{unit.current_mana:g}魔在 ({destination.x}, {destination.y}) {action_name}。",
+                              target=unit)
         self.notify_destroyed_hero_count_changed()
         self.sync_linked_units()
         return True
+
+    def restore_destroyed_hell_ally(self, unit: Unit, destination: Position) -> bool:
+        """Keep the hunter-specific rescue contract for its existing callers."""
+        return self.restore_destroyed_body(unit, destination, action_name="被地狱猎人救回",
+                                           hell_rescue=True)
 
 
     def advance_respawn_queue(self) -> None:
@@ -308,6 +317,32 @@ class BattleLifecycleMixin:
             self._deferred_win_checks -= 1
             if self._deferred_win_checks == 0:
                 self.check_win_condition()
+
+    def erase_units_permanently(self, victims: list[Unit], *, source: Unit | None = None) -> None:
+        """Finalize ordinary destruction, then keep bodies countable but untargetable."""
+        present = [unit for unit in victims if unit.alive and unit.unit_id in self.units]
+        if not present:
+            return
+        with self.defer_win_condition():
+            for unit in present:
+                if all(old.unit_id != unit.unit_id for old in self.erased_units):
+                    self.erased_units.append(unit)
+                unit.alive = False
+                if source is not None:
+                    unit._last_destroying_source_unit_id = source.unit_id
+            self.cleanup_dead_units()
+            erased = {unit.unit_id for unit in present}
+            for unit in present:
+                if unit.unit_id in self.units:
+                    unit.alive = False
+                    self.remove_unit(unit)
+                unit.banished = True
+            self.destroyed_units = [unit for unit in self.destroyed_units
+                                    if unit.unit_id not in erased]
+            self.hell_rebirth_unit_ids.difference_update(erased)
+            self.pending_respawn_unit_ids = [unit_id for unit_id in self.pending_respawn_unit_ids
+                                             if unit_id not in erased]
+            self.notify_destroyed_hero_count_changed()
 
     def cleanup_dead_units(self) -> None:
         for effect in list(self.field_effects):
@@ -367,7 +402,8 @@ class BattleLifecycleMixin:
             HeroUnit,
             is_army_soldier,
         )
-        units = {unit.unit_id: unit for unit in [*self.destroyed_units, *self.all_units()]}
+        units = {unit.unit_id: unit for unit in [*self.destroyed_units, *self.erased_units,
+                                                *self.all_units()]}
         return sum(not unit.alive and isinstance(unit, HeroUnit)
                    and not unit.is_summon and not unit.is_clone and not is_army_soldier(unit)
                    for unit in units.values())

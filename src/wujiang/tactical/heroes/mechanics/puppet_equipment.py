@@ -115,6 +115,7 @@ class PuppetEquipSkill(Skill):
         return [host for host in battle.all_units()
                 if host.unit_id != actor.unit_id and host.player_id == actor.player_id
                 and host.alive and not host.banished and host.position is not None
+                and battle.unit_can_host_equipment(host, actor)
                 and battle.unit_can_be_selected(host, actor=actor)[0]
                 and battle.unit_target_in_range_and_line(actor, host, actor.targeting_range())]
 

@@ -283,8 +283,12 @@ class DamageChoiceRequired(Exception):
                  event_index: int, stats: list[str] | None = None,
                  kind: str = "stat", options: list[str] | None = None,
                  protected_unit_id: str | None = None,
-                 choice_context: dict[str, Any] | None = None) -> None:
+                 choice_context: dict[str, Any] | None = None,
+                 player_id: int | None = None,
+                 owner_seat_id: int | None = None) -> None:
         self.unit_id = unit_id
+        self.player_id = player_id
+        self.owner_seat_id = owner_seat_id
         self.action_name = action_name
         self.damage = damage
         self.event_index = event_index
@@ -350,7 +354,11 @@ class SummaryDamageRule(DamageRule):
         if attack_power > defense:
             return 1.0
         gap = max(defense - attack_power + 1, 1)
-        return 1 / (2 ** gap)
+        # A very large defense gap can overflow the intermediate 2 ** gap.
+        # Once the fraction is smaller than a float can represent, it is zero.
+        if gap >= 1075:
+            return 0.0
+        return 2.0 ** -gap
 
 
 class SpreadsheetDamageRule(DamageRule):
@@ -372,6 +380,7 @@ class BattleComponent(ABC):
 
     kind = "component"
     all_skills_pierce_shields = False
+    all_skills_ignore_magic_immunity = False
     ignores_incoming_piercing = False
     separate_basic_attack_windows = False
     ai_optional_choice_owned = False
@@ -479,6 +488,46 @@ class BattleComponent(ABC):
     def modify_attack_actions_per_turn(self, value: int) -> int:
         return value
 
+    def damage_cells_for_context(self, battle: "Battle", ctx: "DamageContext") -> Optional[list["Position"]]:
+        """Split one incoming effect across independent body cells when needed."""
+        return None
+
+    def context_health(self, ctx: "DamageContext") -> Optional[float]:
+        """Health of the particular body part receiving a damage segment."""
+        return None
+
+    def modify_final_damage_amount(self, battle: "Battle", ctx: "DamageContext", amount: float) -> float:
+        """Adjust computed life damage after defense, before the target loses HP."""
+        return amount
+
+    def apply_context_damage(self, battle: "Battle", ctx: "DamageContext") -> Optional[float]:
+        """Apply damage to an owned part and return actual loss for this segment."""
+        return None
+
+    def apply_direct_heal(self, battle: "Battle", target: "Unit", amount: float,
+                          target_cell: Optional["Position"] = None) -> Optional[float]:
+        """Apply recovery to component-owned health instead of aggregate HP."""
+        return None
+
+    def apply_direct_damage(self, battle: "Battle", target: "Unit", amount: float) -> Optional[float]:
+        """Apply direct life loss to component-owned health instead of aggregate HP."""
+        return None
+
+    def multiply_current_hp(self, battle: "Battle", target: "Unit", ratio: float) -> bool:
+        """Scale component-owned HP pools for an explicit HP multiplier."""
+        return False
+
+    def set_cell_current_hp(self, battle: "Battle", target: "Unit",
+                            cell: "Position", amount: float) -> Optional[float]:
+        """Set one component-owned cell HP and return its resulting value."""
+        return None
+
+    def requires_heal_choice_replay_for_action(self, battle: "Battle", payload: dict[str, Any]) -> bool:
+        return False
+
+    def public_cell_health(self, battle: "Battle") -> Optional[list[dict[str, float]]]:
+        return None
+
     def can_use_basic_attack(self, battle: "Battle", actor: "Unit", payload: dict[str, Any]) -> tuple[bool, str]:
         return True, ""
 
@@ -519,11 +568,35 @@ class BattleComponent(ABC):
         """Let a mount object declare who may board it by overlap movement."""
         return False
 
+    def can_source_mounted_skill(self, battle: "Battle", mount: "Unit", rider: "Unit", skill: "Skill") -> bool:
+        """Whether a mounted caster may attribute this skill's effects to the mount."""
+        return False
+
+    def can_host_equipment(self, battle: "Battle", host: "Unit", equipment: "Unit") -> bool:
+        """Whether this component permits a living equipment unit on its owner."""
+        return True
+
     def modify_normal_move_distance(self, value: int) -> int:
         return value
 
     def modify_normal_move_actions_per_turn(self, value: int) -> int:
         return value
+
+    def normal_move_patterns(self, battle: "Battle", actor: "Unit",
+                             *, reveal_hidden: bool = False) -> Optional[list[tuple["Position", "Position"]]]:
+        """Own an alternate normal-move geometry; None keeps whole-body movement."""
+        return None
+
+    def normal_move_pattern_allowed(self, battle: "Battle", actor: "Unit",
+                                    source: "Position", destination: "Position") -> bool:
+        """Validate one alternate move without enumerating every player option."""
+        patterns = self.normal_move_patterns(battle, actor, reveal_hidden=True)
+        return patterns is not None and (source, destination) in patterns
+
+    def execute_normal_move_pattern(self, battle: "Battle", actor: "Unit",
+                                    source: "Position", destination: "Position") -> bool:
+        """Resolve a validated alternate normal move when this component owns it."""
+        return False
 
     def modify_skill_mana_cost(
         self,
@@ -669,6 +742,11 @@ class BattleComponent(ABC):
         """Observe one accepted reaction to this component's owner's action."""
         return None
 
+    def on_chain_reaction_resolved(self, battle: "Battle", declared_action: "QueuedAction",
+                                   reaction: "QueuedAction") -> None:
+        """Observe a completed reaction before the original action resumes."""
+        return None
+
     def on_before_normal_move(self, battle: "Battle", ctx: "MoveContext") -> None:
         """Pay validated normal movement costs before moving or entering effects."""
         return None
@@ -748,6 +826,10 @@ class BattleComponent(ABC):
     def on_after_heal(self, battle: "Battle", ctx: "HealContext") -> None:
         return None
 
+    def on_owner_hp_changed(self, battle: "Battle", previous: float, current: float) -> None:
+        """Observe committed HP changes, including direct value-setting skills."""
+        return None
+
     def on_direct_heal_applied(self, battle: "Battle", amount: float) -> None:
         """Observe positive HP actually restored outside Battle.heal."""
         return None
@@ -812,6 +894,20 @@ class BattleComponent(ABC):
     ) -> tuple[bool, str]:
         """Target-owned qualification for a new basic-attack declaration."""
         return True, ""
+
+    def can_be_selected_by(self, battle: "Battle", actor: "Unit") -> tuple[bool, str]:
+        """Target-owned, source-aware qualification for a new hostile action."""
+        return True, ""
+
+    def allows_targeting_while_attached(self, battle: "Battle", unit: "Unit") -> bool:
+        """An attached body may remain exposed instead of inheriting concealment."""
+        return False
+
+    def allows_remote_basic_attack_target(
+        self, battle: "Battle", actor: "Unit", target: "Unit",
+    ) -> bool:
+        """Grant remote range and line only against a qualifying target."""
+        return False
 
     def can_attack_target_with_payload(
         self,
@@ -923,6 +1019,7 @@ class Trait(BattleComponent):
 class StatusEffect(BattleComponent):
     kind = "status"
     stat_modifiers_suppressed = False
+    negative_effect: Optional[bool] = None
 
     def allows_unit_position(self, battle: "Battle", unit: "Unit", position: "Position") -> bool:
         """Whether this status permits a proposed landing or traversal cell."""
@@ -931,6 +1028,40 @@ class StatusEffect(BattleComponent):
     def finalize_stat(self, stat_name: str, value: float) -> float:
         """Apply a status-owned final adjustment after field and component modifiers."""
         return value
+
+    def is_negative_for(self, battle: "Battle", unit: "Unit") -> bool:
+        """Classify a removable status; persistent fields and weather are separate objects.
+
+        A status with an unusual mixed effect can set ``negative_effect``
+        explicitly. The default covers hostile sources, self costs, penalties
+        and action locks without relying on translated display names.
+        """
+        if self.negative_effect is not None:
+            return self.negative_effect
+        source_player_id = getattr(self, "source_player_id", None)
+        if source_player_id in {1, 2} and source_player_id != unit.player_id:
+            return True
+        bases = unit.base_stats
+        for stat, value in (("attack", bases.attack), ("defense", bases.defense),
+                            ("speed", bases.speed), ("attack_range", bases.attack_range),
+                            ("mana", bases.mana)):
+            baseline = float(value)
+            if (self.modify_stat(stat, baseline) < baseline
+                    or self.finalize_stat(stat, baseline) < baseline):
+                return True
+        restrictive_flags = {"cannot_move", "cannot_normal_move", "cannot_attack",
+                             "cannot_use_skills", "cannot_heal"}
+        if (getattr(self, "flag_name", None) in restrictive_flags
+                and getattr(self, "value", False)):
+            return True
+        if (getattr(self, "prevents_movement", False)
+                or getattr(self, "prevents_normal_movement", False)):
+            return True
+        if any(flag in restrictive_flags for flag in getattr(self, "locked_flags", ())):
+            return True
+        if self.modify_attack_actions_per_turn(1) < 1:
+            return True
+        return False
 
     def __init__(
         self,
@@ -972,6 +1103,11 @@ class StatusEffect(BattleComponent):
 class BattleFieldEffect(BattleComponent):
     kind = "field"
 
+    def permits_banished_source_action(self, battle: "Battle", actor: "Unit",
+                                       queued_action: "QueuedAction") -> bool:
+        """Own a previously declared field pulse while its source is out of plane."""
+        return False
+
     def weather_is_active(self, battle: "Battle") -> bool:
         """Whether a source-owned weather still contributes to the battlefield."""
         return True
@@ -1009,6 +1145,12 @@ class BattleFieldEffect(BattleComponent):
     ) -> bool:
         """A field-owned terrain edge may block ordinary traversal at each step."""
         return False
+
+    def allows_movement_step(
+        self, battle: "Battle", unit: "Unit", start: "Position", end: "Position",
+    ) -> bool:
+        """Whether a unit may cross this field's boundary, including by skill or flight."""
+        return True
 
     def modify_unit_stat(self, battle: "Battle", unit: "Unit", stat_name: str, value: float) -> float:
         return value
@@ -1237,8 +1379,11 @@ class Skill(BattleComponent, ABC):
     selection_cells_are_effect_cells = True
     resolves_from_current_position = False
     is_displacement_skill = False
+    preserves_stealth_on_use = False
     source_side_reaction = False
+    reacts_to_confirmed_damage = False
     reacts_to_enemy_move = False
+    reacts_to_unaffected_enemy_skill = False
     reacts_to_enemy_passive_reaction = False
 
     def ai_lightweight_reaction_candidates(
@@ -1397,7 +1542,8 @@ class Skill(BattleComponent, ABC):
                 return False, reason
         if self.cooldown_remaining > 0 and not self.allows_additional_use_during_cooldown(battle, actor):
             return False, f"还需冷却 {self.cooldown_remaining} 个己方回合。"
-        if (self.max_uses_per_turn is not None and self.uses_this_turn >= self.max_uses_per_turn
+        if (self.max_uses_per_turn is not None
+                and self.turn_uses_for_payload(battle, actor, payload) >= self.max_uses_per_turn
                 and self.extra_turn_use_provider(battle, actor) is None
                 and not any(component.ignores_skill_turn_limit(battle, actor, self)
                             for component in actor.iter_components() if component is not self)):
@@ -1430,7 +1576,16 @@ class Skill(BattleComponent, ABC):
         if self._uses_turn_number == current_turn_number:
             return
         self._uses_turn_number = current_turn_number
+        self.reset_turn_uses()
+
+    def reset_turn_uses(self) -> None:
+        """Reset ordinary and any skill-owned extra turn-use pools together."""
         self.uses_this_turn = 0
+
+    def turn_uses_for_payload(self, battle: "Battle", actor: "Unit",
+                              payload: Optional[dict[str, Any]]) -> int:
+        """Return usage of the pool selected by this declaration."""
+        return self.uses_this_turn
 
     def extra_turn_use_provider(self, battle: "Battle", actor: "Unit") -> Optional[BattleComponent]:
         return next((component for component in (*actor.iter_components(), *battle.field_effects)
@@ -1688,6 +1843,11 @@ class Skill(BattleComponent, ABC):
     def target_can_react_to_effect(self, battle: "Battle", actor: "Unit", target: "Unit", payload: dict[str, Any]) -> bool:
         return True
 
+    def committed_effect_covers_target(self, battle: "Battle", actor: "Unit",
+                                       queued_action: "QueuedAction", target: "Unit") -> Optional[bool]:
+        """Recheck a committed custom effect's live coverage during a reaction."""
+        return None
+
     def get_target_units_for_payload(
         self,
         battle: "Battle",
@@ -1740,9 +1900,12 @@ class Skill(BattleComponent, ABC):
     def ignores_magic_immunity_for_payload(
         self, battle: "Battle", actor: "Unit", payload: dict[str, Any]
     ) -> bool:
-        return self.mana_cost_for_payload(battle, actor, payload) <= 0 and any(
-            getattr(component, "free_skills_ignore_magic_immunity", False)
-            for component in actor.iter_components() if component is not self
+        return any(component.all_skills_ignore_magic_immunity
+                   for component in actor.iter_components() if component is not self) or (
+            self.mana_cost_for_payload(battle, actor, payload) <= 0 and any(
+                getattr(component, "free_skills_ignore_magic_immunity", False)
+                for component in actor.iter_components() if component is not self
+            )
         )
 
     def cannot_evade_for_payload(
@@ -1854,6 +2017,7 @@ class DamageContext:
     from_field_effect: bool = False
     cannot_evade: bool = False
     area_cell_hits: int = 1
+    target_cell: Optional[Position] = None
     raw_damage: Optional[float] = None
     raw_damage_was_explicit: bool = False
     shield_consumed: bool = False
@@ -1898,6 +2062,7 @@ class HealContext:
     effect_source: Optional[BattleComponent] = None
     actual_heal: float = 0.0
     direct_target: bool = False
+    target_cell: Optional[Position] = None
 
 
 @dataclass(slots=True)
@@ -2037,6 +2202,9 @@ class RespawnPrompt:
 
 
 class Unit(ABC):
+    # A source-owned summon may temporarily operate an original hero's turn slot.
+    supplies_hero_turn_slot = False
+
     def is_bp_benched(self) -> bool:
         return bool(self.banished and (getattr(self, "_bp_arena_benched", False)
                                        or getattr(self, "_bp_general_benched", False)))
@@ -2066,6 +2234,10 @@ class Unit(ABC):
             if "no_recovery" in modes:
                 return
         object.__setattr__(self, name, value)
+
+        if name == "current_hp" and previous is not None and value != previous and battle is not None:
+            for component in list(self.iter_components()):
+                component.on_owner_hp_changed(battle, float(previous), float(value))
 
     def __init__(
         self,
@@ -2284,6 +2456,8 @@ class Unit(ABC):
             action = battle.resolving_action
             if source is None and action is not None:
                 source = battle.units.get(action.actor_id)
+        if battle is not None and source is not None:
+            source = battle.selected_skill_effect_source(source)
         action = battle.resolving_action if battle is not None else None
         if (source is not None and source.player_id != self.player_id
                 and self.basic_attack_non_damage_effects_blocked()
@@ -2719,7 +2893,8 @@ class Unit(ABC):
             level in component.treatable_levels(battle) for component in self.iter_components()
         ))
 
-    def heal_fraction(self, amount: float, *, ignore_effect_immunity: bool = False) -> None:
+    def heal_fraction(self, amount: float, *, ignore_effect_immunity: bool = False,
+                      target_cell: Optional[Position] = None) -> None:
         requested_recovery = amount > 0
         battle_ref = getattr(self, "_battle_ref", None)
         battle = battle_ref() if battle_ref is not None else None
@@ -2752,7 +2927,12 @@ class Unit(ABC):
                 ceiling = min(ceiling, proposed)
         previous_hp = self.current_hp
         healed = min(ceiling, self.current_hp + amount) if amount > 0 else self.current_hp + amount
-        self.current_hp = round(max(self.current_hp, healed) if amount > 0 else healed, 4)
+        eligible_amount = round(max(0.0, healed - self.current_hp), 4) if amount > 0 else amount
+        handled = next((result for component in self.iter_components()
+                        if battle is not None and (result := component.apply_direct_heal(
+                            battle, self, eligible_amount, target_cell)) is not None), None)
+        if handled is None:
+            self.current_hp = round(max(self.current_hp, healed) if amount > 0 else healed, 4)
         if (battle is not None and not getattr(self, "_inside_battle_heal", False)
                 and self.current_hp > previous_hp):
             for component in list(self.iter_components()):
@@ -2766,6 +2946,13 @@ class Unit(ABC):
 
     def take_damage_fraction(self, amount: float) -> None:
         amount = self.damage_fraction_after_limits(amount)
+        battle_ref = getattr(self, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        handled = next((result for component in self.iter_components()
+                        if battle is not None and (result := component.apply_direct_damage(
+                            battle, self, amount)) is not None), None)
+        if handled is not None:
+            return
         self.current_hp = round(max(0.0, self.current_hp - amount), 4)
         if self.current_hp <= 0:
             self.alive = False
@@ -2863,6 +3050,8 @@ class Unit(ABC):
                 "offsets": [{"x": dx, "y": dy} for dx, dy in self.footprint_offsets],
             },
             "occupied_cells": [cell.to_dict() for cell in battle.unit_cells(self)],
+            "body_cell_health": next((cells for component in self.iter_components()
+                                      if (cells := component.public_cell_health(battle)) is not None), None),
             "hp": self.current_hp,
             "max_hp": self.max_health,
             "mana": self.current_mana,
@@ -3021,11 +3210,13 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         self.__dict__.setdefault("_separate_attack_sequences", {})
         self.__dict__.setdefault("pending_damage_choice", None)
         self.__dict__.setdefault("hell_rebirth_unit_ids", set())
+        self.__dict__.setdefault("erased_units", [])
         self.__dict__.setdefault("hell_dragon_return_cells", {})
         self.__dict__.setdefault("_pending_turn_advance_after_hell_rebirth", False)
         self.__dict__.setdefault("_pending_turn_end_after_effects_player_id", None)
         # Rebind after checkpoint loading or deepcopy; weak references are not saved.
-        for unit in [*self.units.values(), *getattr(self, "destroyed_units", [])]:
+        for unit in [*self.units.values(), *getattr(self, "destroyed_units", []),
+                     *getattr(self, "erased_units", [])]:
             unit._battle_ref = weakref.ref(self)
 
     def __init__(
@@ -3040,6 +3231,7 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         self.damage_rule = damage_rule or SummaryDamageRule()
         self.units: dict[str, Unit] = {}
         self.destroyed_units: list[Unit] = []
+        self.erased_units: list[Unit] = []
         self.field_effects: list[BattleFieldEffect] = []
         self.active_player = 1
         self.turn_number = 1
@@ -3217,14 +3409,15 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         return [
             unit
             for unit in self.player_units(player_id)
-            if unit.alive and not unit.banished and not unit.is_summon
+            if unit.alive and not unit.banished
+            and (not unit.is_summon or unit.supplies_hero_turn_slot)
         ]
 
     def hero_units(self, player_id: int) -> list[Unit]:
         return [
             unit
             for unit in self.player_units(player_id)
-            if unit.alive and not unit.is_summon
+            if unit.alive and (not unit.is_summon or unit.supplies_hero_turn_slot)
         ]
 
     def on_field_hero_units(self) -> list[Unit]:
@@ -3232,7 +3425,7 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
             unit
             for unit in self.all_units()
             if unit.alive
-            and not unit.is_summon
+            and (not unit.is_summon or unit.supplies_hero_turn_slot)
             and not is_army_soldier(unit)
             and not unit.banished
             and unit.position is not None
@@ -3365,8 +3558,10 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
                 origins = override
         declared_resolution = self.is_declared_resolution(actor, payload or {}, {"attack"})
         target_cells = self.unit_cells(target)
+        remote_target = any(component.allows_remote_basic_attack_target(self, actor, target)
+                            for component in actor.iter_components())
         if not declared_resolution and (
-            not origins or min(origin.distance_to(cell) for origin in origins for cell in target_cells) > actor.targeting_range()
+            not origins or (not remote_target and min(origin.distance_to(cell) for origin in origins for cell in target_cells) > actor.targeting_range())
         ):
             return False, "目标超出普攻范围。"
         resolved_payload = self.resolved_basic_attack_payload(actor, payload)
@@ -3380,7 +3575,7 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
                            or component.ignores_basic_attack_target_line(self, actor)
                            for component in actor.iter_components())
                        or any(effect.ignores_direct_unit_target_line(self, actor) for effect in self.field_effects))
-        if not declared_resolution and not area_attack and not ignore_line and not any(
+        if not declared_resolution and not area_attack and not ignore_line and not remote_target and not any(
             origin.distance_to(cell) <= actor.targeting_range() and self.cells_are_straight_aligned(origin, cell)
             for origin in origins for cell in target_cells
         ):
@@ -3394,9 +3589,9 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
             clicked = Position(int(payload["x"]), int(payload["y"]))
             if clicked not in target_cells:
                 return False, "所点格子没有命中该目标。"
-            if not declared_resolution and min(origin.distance_to(clicked) for origin in origins) > actor.targeting_range():
+            if not declared_resolution and not remote_target and min(origin.distance_to(clicked) for origin in origins) > actor.targeting_range():
                 return False, "所点目标格超出普攻范围。"
-            if not declared_resolution and not area_attack and not ignore_line and not any(
+            if not declared_resolution and not area_attack and not ignore_line and not remote_target and not any(
                 self.cells_are_straight_aligned(origin, clicked) for origin in origins
             ):
                 return False, "所点目标格不在普攻直线上。"

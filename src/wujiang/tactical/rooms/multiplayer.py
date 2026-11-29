@@ -14,7 +14,6 @@ from pathlib import Path
 from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
-from itertools import combinations
 from typing import Any, Optional
 
 from wujiang.tactical.engine.army import (
@@ -79,7 +78,6 @@ AUTO_CONFIGURE_POINTS_MIN = 10
 AUTO_CONFIGURE_POINTS_MAX = 50
 AUTO_CONFIGURE_ROSTER_CAP = 12
 TEAM_IDS = (1, 2)
-BP_POOL_SIZE = 66
 TEAM_LABELS = {1: "红队", 2: "蓝队"}
 CONTROLLER_TYPES = {"open", "human", "ai"}
 DEFAULT_AI_DIFFICULTY = "standard"
@@ -113,7 +111,7 @@ ROOM_MODES: dict[str, dict[str, str]] = {
     },
     "bp": {
         "name": "BP模式",
-        "description": "默认标准模式（等级随机规则）逐轮抽等级；沙盒模式（全局选择规则）从66名武将池中禁选。每局启用特殊模式，支持3v3和5v5。",
+        "description": "默认标准模式（等级随机规则）每局从公开武将中按等级钟形分布抽取约三分之一，再逐轮抽等级；沙盒模式（全局选择规则）开放全部公开武将禁选。每局启用特殊模式，支持3v3和5v5。",
     },
     "autochess": {
         "name": "自走棋",
@@ -229,7 +227,7 @@ def hero_lookup() -> dict[str, dict[str, Any]]:
     return {hero["code"]: hero for hero in heroes_catalog()}
 
 
-def draw_bp_hero_pool(heroes: dict[str, dict[str, Any]], *, size: int = BP_POOL_SIZE,
+def draw_bp_hero_pool(heroes: dict[str, dict[str, Any]], *, size: int,
                       rng: Optional[random.Random] = None) -> tuple[str, ...]:
     """Draw playable heroes using a capacity-constrained bell-shaped level mix."""
     by_level: dict[int, list[str]] = {}
@@ -635,14 +633,17 @@ def battle_unit_owner_seat_id(battle: Battle, unit: Unit | None) -> Optional[int
     hero_id = battle.controlling_hero_id(unit)
     if not hero_id:
         return None
-    hero = battle.get_unit(hero_id)
+    hero = battle.choice_prompt_unit(hero_id)
+    if hero is None:
+        return None
     hero_owner = getattr(hero, "owner_seat_id", None)
     return int(hero_owner) if hero_owner is not None else None
 
 
 def _active_units_for_viewer(battle: Battle) -> list[Unit]:
     if battle.pending_damage_choice is not None:
-        return [battle.get_unit(battle.pending_damage_choice["unit_id"])]
+        unit = battle.choice_prompt_unit(battle.pending_damage_choice["unit_id"])
+        return [unit] if unit is not None else []
     prompt = battle.current_respawn_prompt()
     if prompt is not None:
         return [battle.get_unit(prompt.unit_id)]
@@ -670,7 +671,9 @@ def battle_state_for_viewer(
     state = battle.to_public_dict()
     damage_prompt = state.get("pending_damage_choice")
     if (damage_prompt is not None and damage_prompt.get("kind") == "gentleman_guard"
-            and viewer_player_id != battle.get_unit(damage_prompt["unit_id"]).player_id):
+            and viewer_player_id != (damage_prompt.get("player_id") or
+                (unit.player_id if (unit := battle.choice_prompt_unit(damage_prompt["unit_id"])) is not None
+                 else battle.active_player))):
         # The owner can choose for a clone without exposing the genuine body to
         # the opponent through the prompt's controller or protected-unit IDs.
         state["pending_damage_choice"] = {
@@ -1147,7 +1150,6 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
         state = dict(self.__dict__)
         state["replay"] = None
         state.pop("_lock", None)
-        state.pop("_bp_pair_cache", None)
         state.pop("_bp_legal_cache", None)
         state.pop("_chess_state_cache", None)
         state.pop("_chess_state_cache_at", None)
@@ -1197,6 +1199,10 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
             self.bp_auto_banned_levels = ()
         if not hasattr(self, "bp_hero_pool"):
             self.bp_hero_pool = ()
+        if self.bp_format == BP_FORMAT_FULL:
+            # Older checkpoints may still contain the retired 66-hero pool and automatic level bans.
+            self.bp_hero_pool = ()
+            self.bp_auto_banned_levels = ()
         if not hasattr(self, "bp_special_modes"):
             self.bp_special_modes = ()
         if not hasattr(self, "bp_rule_mode"):

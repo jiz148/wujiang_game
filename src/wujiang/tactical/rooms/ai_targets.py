@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 
 def living_hostile_combatants(battle: Battle, player_id: int) -> list[Unit]:
-    return [
+    enemies = [
         unit
         for unit in battle.enemy_units(player_id)
         if unit.alive
@@ -17,3 +17,5 @@ def living_hostile_combatants(battle: Battle, player_id: int) -> list[Unit]:
         and not unit.banished
         and not bool(getattr(unit, "is_siege_structure", False))
     ]
+    combatants = [unit for unit in enemies if not getattr(unit, "ai_avoid_as_target", False)]
+    return combatants or enemies

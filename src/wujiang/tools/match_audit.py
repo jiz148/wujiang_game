@@ -652,12 +652,30 @@ def action_diagnostic(
         if isinstance(selection, dict):
             diag["required_cells"] = int(selection.get("required_cells") or 0)
         if kind == "move":
-            raw_payloads = [
-                {"type": "move", "unit_id": actor.unit_id, "x": cell.x, "y": cell.y}
-                for cell in ai_policy.preview_positions(preview.get("cells"))
-            ]
+            alternate_move = selection.get("mode") == "pattern_cells"
+            if alternate_move:
+                raw_payloads = [
+                    {"type": "move", "unit_id": actor.unit_id,
+                     "source_cell": [start], "x": end["x"], "y": end["y"]}
+                    for pattern in selection.get("patterns", []) if len(pattern) == 2
+                    for start, end in [pattern]
+                ]
+            else:
+                raw_payloads = [
+                    {"type": "move", "unit_id": actor.unit_id, "x": cell.x, "y": cell.y}
+                    for cell in ai_policy.preview_positions(preview.get("cells"))
+                ]
             candidates = ai_policy.build_move_candidates(battle, actor, action, profile)
-            legal_payloads = [payload for payload in raw_payloads if ai_policy.payload_is_legal(battle, payload)]
+            if alternate_move:
+                owner = next((component for component in actor.iter_components()
+                              if getattr(component, "alternate_normal_move", False)), None)
+                valid_pairs = set(owner.normal_move_patterns(battle, actor, reveal_hidden=True) or []) if owner else set()
+                legal_payloads = [payload for payload in raw_payloads
+                                  if (Position(int(payload["source_cell"][0]["x"]),
+                                               int(payload["source_cell"][0]["y"])),
+                                      Position(int(payload["x"]), int(payload["y"]))) in valid_pairs]
+            else:
+                legal_payloads = [payload for payload in raw_payloads if ai_policy.payload_is_legal(battle, payload)]
             if battle.mounted_unit_for(actor) is not None:
                 diag["expected_filter_reason"] = "mounted_rider_body_move"
             diag.update(

@@ -114,19 +114,29 @@ class AIWeatherAndThreatScoring:
                 selection = preview.get("selection") or {}
                 if selection.get("mode") != "pattern_cells":
                     continue
-                patterns: dict[tuple[tuple[str, int], ...], tuple[list[Position], list[Unit]]] = {}
+                # Some components select anchors, not every damaged cell. The
+                # owning preview already maps them to actual destinations;
+                # do not re-enumerate/validate all patterns for each candidate.
+                destinations = {
+                    tuple((cell['x'], cell['y']) for cell in entry['pattern']):
+                        self.services.preview_positions(entry['destination_cells'])
+                    for entry in preview.get('pattern_destinations') or []
+                }
+                patterns = {}
                 for raw in selection.get("patterns") or []:
-                    cells = self.services.preview_positions(raw)
+                    payload = {"type": "attack", "unit_id": unit.unit_id, "cells": raw}
+                    cells = destinations.get(tuple((cell['x'], cell['y']) for cell in raw))
+                    if cells is None:
+                        cells = self.services.preview_positions(raw)
                     targets = [target for target in battle.effect_units_at_cells(cells)
                                if target.player_id != unit.player_id and target.alive]
                     if targets:
                         signature = tuple(sorted((target.unit_id, battle.unit_hit_count_for_cells(target, cells))
                                                  for target in targets))
-                        patterns.setdefault(signature, (cells, targets))
+                        patterns.setdefault(signature, (cells, targets, payload))
                 ranked = sorted(patterns.values(), key=lambda entry: sum(target.current_hp for target in entry[1]),
                                 reverse=True)[:8]
-                for cells, targets in ranked:
-                    payload = {"type": "attack", "unit_id": unit.unit_id, "cells": self.services.positions_to_payload(cells)}
+                for cells, targets, payload in ranked:
                     attack_power = battle.basic_attack_preview_power(unit, payload)
                     damage, total_hp = 0.0, 0.0
                     for target in targets:
@@ -181,8 +191,11 @@ class AIWeatherAndThreatScoring:
                                 damage = max(damage, estimate_attack_damage(battle, unit, target, payload,
                                                                           attack_power=battle.basic_attack_preview_power(unit, payload)))
                                 break
-                        except ActionError as exc:
-                            if str(exc) != "缺少目标格子。":
+                        except ActionError:
+                            # The component owns its shape and error text.
+                            # Some selections are anchors for multiple areas.
+                            preview = battle.basic_attack_preview_for_payload(unit, {})
+                            if (preview.get('selection') or {}).get('mode') != 'pattern_cells':
                                 raise
                             needs_pattern = True
                             break

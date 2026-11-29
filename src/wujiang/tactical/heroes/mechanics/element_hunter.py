@@ -345,6 +345,7 @@ class WaterWaveSkill(Skill):
 
 class ElementHunterClone(AbstractHero):
     hero_code = "element_hunter_clone"
+    sync_health_with_source = True
     hero_name = "元素猎人"
     role = "法师"
     attribute = "木"

@@ -1,10 +1,11 @@
-"""R103 魔人：与骑乘施法归属无关的魔力转化规则。"""
+"""R103 魔人：掷骰连击、魔力转化与法师骑乘来源。"""
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
-from wujiang.tactical.engine.core import ActionError, Battle, Position, Skill, Trait, Unit
+from wujiang.tactical.engine.core import ActionError, Battle, BattleComponent, DamageContext, Position, Skill, Trait, Unit
 from wujiang.tactical.heroes.common import match_payload_pattern, pattern_selection_preview, positions_to_dict
 from wujiang.tactical.heroes.mechanics.directional_attack_area import (
     ordinary_attack_areas, queue_repeated_basic_attacks,
@@ -21,6 +22,54 @@ class DemonMountEligibilityTrait(Trait):
     def can_be_mounted_by(self, battle: Battle, mount: Unit, rider: Unit) -> bool:
         return (mount is self.owner and rider.player_id == mount.player_id
                 and rider.role == "法师" and len(rider.footprint_offsets) == 1)
+
+    def can_source_mounted_skill(self, battle: Battle, mount: Unit,
+                                 rider: Unit, skill: Skill) -> bool:
+        return (mount is self.owner and rider.mounted_on_unit_id == mount.unit_id
+                and rider.player_id == mount.player_id and rider.role == "法师"
+                and len(rider.footprint_offsets) == 1)
+
+
+class DemonDamageLearningTrait(Trait):
+    """Keep an independent battle-local copy of each skill that hurts the demon."""
+
+    def __init__(self) -> None:
+        super().__init__("魔人习得受伤技能", "本场战斗中受到技能实际伤害后，获得并可使用该技能。")
+
+    def on_after_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        owner = self.owner
+        if (owner is None or ctx.target is not owner or not ctx.is_skill
+                or ctx.actual_damage <= 0 or direct_scoring()
+                or getattr(battle, "_ai_probe_active", False)):
+            return
+        action = battle.resolving_action
+        if action is not None:
+            source = battle.units.get(action.actor_id)
+            code = str(action.payload.get("origin_skill_code")
+                       or action.payload.get("skill_code")
+                       or action.payload.get("action_code") or "")
+        else:
+            source = ctx.source
+            code = ""
+        if source is None:
+            return
+        definition = source.skill_map().get(code) if code else None
+        if definition is None:
+            definition = next((skill for skill in source.skills
+                               if skill.name == ctx.action_name), None)
+        if definition is None or definition.code in owner.skill_map():
+            return
+        memo = {id(battle): battle}
+        memo.update({id(unit): unit for unit in battle.all_units()})
+        learned = deepcopy(definition, memo)
+        BattleComponent.__init__(learned, definition.name, definition.description)
+        learned.uses_this_turn = 0
+        learned.uses_this_battle = 0
+        learned.cooldown_remaining = 0
+        learned._uses_turn_number = None
+        owner.skills.append(learned.bind(owner))
+        battle.log_public_event(f"{owner.name} 受到技能伤害，习得【{learned.name}】。",
+                                source=owner, target=owner)
 
 
 class FrenzyComboSkill(Skill):

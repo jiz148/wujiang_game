@@ -1,11 +1,10 @@
-"""R087 李〇: escalating fixed strikes, cumulative growth, and chosen mortality."""
+"""R087 李〇: escalating fixed strikes, rounded YUAN4, and chosen mortality."""
 
 from __future__ import annotations
 
-from math import floor
 from typing import Any
 
-from wujiang.tactical.engine.core import Battle, DamageContext, Skill, StatusEffect, Trait, Unit
+from wujiang.tactical.engine.core import Battle, DamageContext, Skill, Trait, Unit
 from wujiang.tactical.heroes.common import (
     FlyingTrait, StatModifierStatus, payload_target_unit, positions_to_dict,
 )
@@ -168,33 +167,12 @@ class BondStrike(LiZeroFixedStrike):
                          ignore_magic_immunity=True)
 
 
-class Yuan4GrowthStatus(StatusEffect):
-    def __init__(self) -> None:
-        super().__init__("YUAN4成长", "每层给攻、守、速、范、魔各+0.5，计算结果向下取整。")
-        self.stacks = 0
-
-    def modify_stat(self, stat_name: str, value: float) -> float:
-        if stat_name in {"attack", "defense", "speed", "attack_range", "mana"}:
-            return value + self.stacks * 0.5
-        return value
-
-    def finalize_stat(self, stat_name: str, value: float) -> float:
-        if stat_name in {"attack", "defense", "speed", "attack_range", "mana"}:
-            return float(floor(value))
-        return value
-
-    def to_public_dict(self, battle: Battle) -> dict[str, Any]:
-        data = super().to_public_dict(battle)
-        data["stacks"] = self.stacks
-        return data
-
-
 class Yuan4Skill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__("yuan4", "YUAN4~~~", "每本人轮一次；双方场上显示名为李〇的单位五项能力各累积+0.5，最终向下取整。",
+        super().__init__("yuan4", "YUAN4~~~", "每本人轮一次；双方场上显示名为李〇的单位五项能力各+0.5后立即向下取整，不累计。",
                          target_mode="self", max_uses_per_turn=1)
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -211,17 +189,7 @@ class Yuan4Skill(Skill):
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        if not self.can_use(battle, actor, payload)[0]:
-            return -1000.0
-        score = 0.0
-        for target in battle.all_units():
-            if not _in_play(target) or target.name != "李〇":
-                continue
-            status = target.get_status("YUAN4成长")
-            next_pair = status is not None and status.stacks % 2 == 1
-            value = 92.0 if next_pair else 32.0
-            score += value if target.player_id == actor.player_id else -value
-        return score
+        return -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -230,12 +198,7 @@ class Yuan4Skill(Skill):
         for target in list(battle.all_units()):
             if not _in_play(target) or target.name != "李〇":
                 continue
-            status = target.get_status("YUAN4成长")
-            if status is None:
-                status = Yuan4GrowthStatus()
-                target.add_status(status, source=actor)
-            status.stacks += 1
-            battle.log_public_event(f"{target.name} 受到YUAN4成长，现有{status.stacks}层。",
+            battle.log_public_event(f"{target.name} 的全属性+0.5后向下取整，能力值不变。",
                                     source=actor, target=target)
 
 
@@ -290,11 +253,17 @@ class HiphopGestureSkill(Skill):
             return amount
         return min(amount, max(0.0, owner.current_hp - 0.0001))
 
+    def lethal_damage_remaining_hp(self, battle: Battle, ctx: DamageContext) -> float | None:
+        if ctx.target is self.owner and self.uses_this_battle == 0:
+            return 0.0001
+        return None
+
     def on_owner_destruction_pending(self, battle: Battle) -> None:
         owner = self.owner
         if owner is None or self.uses_this_battle > 0 or owner.alive:
             return
-        owner.current_hp = max(owner.current_hp, 0.0001)
+        # This is a destruction veto, not healing; no-recovery must not block it.
+        object.__setattr__(owner, "current_hp", max(owner.current_hp, 0.0001))
         owner.alive = True
         battle.log_public_event(f"{owner.name} 尚未使用嘻哈手势，不能被破坏。",
                                 source=owner, target=owner)

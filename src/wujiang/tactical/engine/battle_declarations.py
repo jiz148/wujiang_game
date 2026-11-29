@@ -66,6 +66,33 @@ class BattleDeclarationMixin:
                 allowed, reason = component.can_use_normal_move(self, actor)
                 if not allowed:
                     raise ActionError(reason)
+            for effect in self.field_effects:
+                allowed, reason = effect.can_use_normal_move(self, actor)
+                if not allowed:
+                    raise ActionError(reason)
+            move_owner = next((component for component in actor.iter_components()
+                               if getattr(component, "alternate_normal_move", False)), None)
+            if move_owner is not None:
+                selected = self.payload_positions(payload, "cells")
+                source = (selected[0] if len(selected) == 2 else
+                          self.payload_positions(payload, "source_cell")[0]
+                          if self.payload_positions(payload, "source_cell") else None)
+                destination = (selected[1] if len(selected) == 2 else
+                               Position(int(payload["x"]), int(payload["y"]))
+                               if payload.get("x") is not None and payload.get("y") is not None else None)
+                if (source is None or destination is None
+                        or not move_owner.normal_move_pattern_allowed(self, actor, source, destination)):
+                    raise ActionError("请选择尚未移动的身体格及其合法落点。")
+                queued_payload["source_cell"] = [source.to_dict()]
+                queued_payload["x"], queued_payload["y"] = destination.x, destination.y
+                queued_payload.pop("path", None)
+                return QueuedAction(
+                    action_type="move", actor_id=actor.unit_id, display_name="分格移动",
+                    speed=1, payload=queued_payload,
+                    description="单独移动一格身体；其他身体格留在原位。",
+                    target_unit_ids=[], target_cells=[], source_player_id=actor.player_id,
+                    hostile=False, suppress_logs=actor.is_stealthed(),
+                )
             explicit_steps = self.payload_positions(payload, "path")
             if explicit_steps:
                 path = self.explicit_path(
@@ -261,6 +288,12 @@ class BattleDeclarationMixin:
             )
         if action_type == "skill":
             skill = actor.get_skill(payload["skill_code"])
+            selected_effect_source_id = str(payload.get("effect_source_unit_id") or "")
+            if selected_effect_source_id and not any(
+                source.unit_id == selected_effect_source_id
+                for source in self.mounted_skill_effect_sources(actor, skill)
+            ):
+                raise ActionError("这次技能不能把效果来源指定为该单位。")
             ok, reason = skill.can_react_with_payload(self, actor, reaction_to, payload) if reaction_to is not None else skill.can_use(self, actor, payload)
             if not ok:
                 raise ActionError(reason)

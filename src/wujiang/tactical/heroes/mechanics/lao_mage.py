@@ -330,6 +330,8 @@ class MageCloakEquipSkill(Skill):
         target = payload_target_unit(battle, payload)
         if target.role != "法师":
             raise ActionError("法师斗篷只能装备到法师单位。")
+        if not battle.unit_can_host_equipment(target, actor):
+            raise ActionError("该单位不能装备道具。")
         battle.require_unit_target_in_range_and_line(actor, target, actor.targeting_range(), action_name=self.name)
         if target.get_status("法师斗篷") is not None:
             raise ActionError("该单位已经装备法师斗篷。")

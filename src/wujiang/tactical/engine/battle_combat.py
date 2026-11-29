@@ -7,6 +7,16 @@ from typing import Any, Optional
 class BattleCombatMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    def basic_attack_resolution_allowed(self, actor: Unit, payload: dict[str, Any]) -> bool:
+        """Resolve one attack-level gate before any recipients are damaged."""
+        for component in list(actor.iter_components()):
+            if not component.before_basic_attack_resolution(self, actor, payload):
+                return False
+        for effect in list(self.field_effects):
+            if not effect.before_basic_attack_resolution(self, actor, payload):
+                return False
+        return True
+
     def lethal_damage_substitute(self, ctx: DamageContext,
                                  *, clone_destruction: bool = False) -> Unit | None:
         if "lethal_recipient_replaced" in ctx.modifier_receipts:
@@ -32,6 +42,12 @@ class BattleCombatMixin:
             random,
         )
         from wujiang.tactical.settlement_reuse import guard_damage
+        if ctx.is_skill and ctx.source is not None:
+            queued = self.resolving_action
+            if (queued is not None and queued.actor_id == ctx.source.unit_id
+                    and ctx.declared_source_attack is None):
+                ctx.declared_source_attack = queued.payload.get("declared_source_attack")
+            ctx.source = self.selected_skill_effect_source(ctx.source)
         guard_damage(self, ctx)
         if direct_scoring() and not hasattr(ctx, "forecast_hit_probability"):
             # Saved reaction checkpoints may predate these scoring-only slots.
@@ -43,6 +59,23 @@ class BattleCombatMixin:
                     component.can_attack_mounted_rider_directly(self, ctx.source)
                     for component in ctx.source.iter_components())):
             ctx.target = self.effect_recipient(ctx.target)
+        if ctx.target_cell is None:
+            cells = next((chosen for component in self.components_for(ctx.target)
+                          if (chosen := component.damage_cells_for_context(self, ctx)) is not None), None)
+            if cells:
+                from dataclasses import replace
+                results = []
+                for cell in cells:
+                    if not ctx.target.alive:
+                        break
+                    segment = replace(ctx, target_cell=cell, area_cell_hits=1,
+                                      tags=set(ctx.tags), modifier_receipts=set(ctx.modifier_receipts))
+                    results.append(self.resolve_damage(segment))
+                ctx.actual_damage = round(sum(part.actual_damage for part in results), 4)
+                ctx.raw_damage = round(sum(float(part.raw_damage or 0) for part in results), 4)
+                ctx.cancelled = all(part.cancelled for part in results)
+                ctx.shield_consumed = any(part.shield_consumed for part in results)
+                return ctx
         if ctx.declared_source_attack is None and ctx.source is not None:
             queued = self.resolving_action
             if queued is not None and queued.actor_id == ctx.source.unit_id:
@@ -248,6 +281,9 @@ class BattleCombatMixin:
                 damage_amount = self.damage_rule.calculate_damage(ctx.attack_power, defense)
             if ctx.raw_damage is not None:
                 damage_amount = ctx.raw_damage
+
+            for component in self.components_for(ctx.target):
+                damage_amount = component.modify_final_damage_amount(self, ctx, damage_amount)
             ctx.raw_damage = ctx.target.damage_fraction_after_limits(damage_amount)
             if "substituted_clone_destruction" in ctx.modifier_receipts:
                 ctx.raw_damage = max(ctx.raw_damage, float(ctx.target.current_hp))
@@ -280,7 +316,8 @@ class BattleCombatMixin:
                     if blocked:
                         ctx.raw_damage = 0.0
                         ctx.modifier_receipts.add("complete_block")
-            old_hp = ctx.target.current_hp
+            old_hp = next((value for component in self.components_for(ctx.target)
+                           if (value := component.context_health(ctx)) is not None), ctx.target.current_hp)
             if ctx.raw_damage >= old_hp and old_hp > 0:
                 if direct_scoring():
                     retained = []
@@ -315,8 +352,13 @@ class BattleCombatMixin:
                 if ctx.raw_damage > 0:
                     for component in self.components_for(ctx.target):
                         component.on_final_hp_loss(self, ctx)
-            ctx.target.take_damage_fraction(ctx.raw_damage)
-            actual_damage = round(max(0.0, old_hp - ctx.target.current_hp), 4)
+            applied = next((value for component in self.components_for(ctx.target)
+                            if (value := component.apply_context_damage(self, ctx)) is not None), None)
+            if applied is None:
+                ctx.target.take_damage_fraction(ctx.raw_damage)
+                actual_damage = round(max(0.0, old_hp - ctx.target.current_hp), 4)
+            else:
+                actual_damage = round(max(0.0, applied), 4)
             ctx.actual_damage = actual_damage
             if actual_damage > 0 and getattr(self, "_damage_probe_target_unit_id", None) == ctx.target.unit_id:
                 self._damage_probe_hit = True
@@ -369,6 +411,8 @@ class BattleCombatMixin:
 
 
     def heal(self, ctx: HealContext) -> HealContext:
+        if ctx.source is not None:
+            ctx.source = self.selected_skill_effect_source(ctx.source)
         if not ctx.direct_target:
             ctx.target = self.effect_recipient(ctx.target)
         with self.suppress_logs_for_stealth(ctx.target):
@@ -387,7 +431,9 @@ class BattleCombatMixin:
                 return ctx
             action = self.resolving_action
             if (action is not None and action.action_type in {"skill", "reaction_skill", "skill_effect"}
-                    and ctx.source is not None and action.actor_id == ctx.source.unit_id and ctx.effect_source is None
+                    and ctx.source is not None
+                    and self.selected_skill_effect_source(self.units.get(action.actor_id)) is ctx.source
+                    and ctx.effect_source is None
                     and not action.payload.get("from_field_effect")
                     and self.destroy_clone_for_skill_effect(ctx.target, source=ctx.source, action_name=ctx.action_name)):
                 ctx.cancelled = True
@@ -396,7 +442,8 @@ class BattleCombatMixin:
             exempt = any(component.permits_immune_heal(ctx) for component in ctx.target.iter_components())
             ctx.target._inside_battle_heal = True
             try:
-                ctx.target.heal_fraction(ctx.amount, ignore_effect_immunity=exempt)
+                ctx.target.heal_fraction(ctx.amount, ignore_effect_immunity=exempt,
+                                         target_cell=ctx.target_cell)
             finally:
                 ctx.target.__dict__.pop("_inside_battle_heal", None)
             gained = round(ctx.target.current_hp - old_hp, 4)
@@ -452,7 +499,7 @@ class BattleCombatMixin:
         actor.attacks_used += attack_cost
         actor.actions_taken_this_turn.append("attack")
         if not resolved_payload.get("queued_resolution"):
-            if not all(component.before_basic_attack_resolution(self, actor, resolved_payload) for component in list(actor.iter_components())):
+            if not self.basic_attack_resolution_allowed(actor, resolved_payload):
                 resolved_payload["basic_attack_cancelled"] = True
                 actor.consume_attack_attempt_buffs(self)
                 actor.notify_basic_attack_finished(self, resolved_payload, [], missed=True)
@@ -522,8 +569,11 @@ class BattleCombatMixin:
             impact = Position(int(raw_impact["x"]), int(raw_impact["y"]))
         from wujiang.tactical.engine.siege import is_siege_structure, structure_hit_by_impact
 
+        declared_target_ids = attack_payload.get("declared_area_target_ids")
         targets = []
         for unit in self.effect_units_at_cells(area_cells):
+            if declared_target_ids is not None and unit.unit_id not in declared_target_ids:
+                continue
             if (
                 not affects_allies
                 and unit.player_id == actor.player_id
@@ -538,6 +588,11 @@ class BattleCombatMixin:
             actor.consume_attack_attempt_buffs(self)
             attack_name = str(attack_payload.get("attack_name") or "普攻")
             self.log(f"{actor.name} 的【{attack_name}】没有命中有效目标。")
+            actor.notify_basic_attack_finished(self, attack_payload, [], missed=True)
+            return
+        if not attack_payload.get("queued_resolution") and not self.basic_attack_resolution_allowed(actor, attack_payload):
+            attack_payload["basic_attack_cancelled"] = True
+            actor.consume_attack_attempt_buffs(self)
             actor.notify_basic_attack_finished(self, attack_payload, [], missed=True)
             return
         attack_name = str(attack_payload.get("attack_name") or "普攻")

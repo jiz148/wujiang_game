@@ -135,6 +135,7 @@ export function clearActionSelection() {
   state.mimicChoice = null;
   state.hoveredActionCode = "";
   state.stagedPayload = null;
+  state.effectSourceChoiceId = "";
 }
 
 // 这里原本在启动时把二十来个按钮和段落的文案重写一遍，而每一条 index.html

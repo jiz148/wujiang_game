@@ -8,6 +8,7 @@ from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HeroUnit
 from wujiang.tactical.engine.core import Position
 from wujiang.tactical.engine.core import Skill
+from wujiang.tactical.engine.core import Unit
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.common import match_payload_pattern
 from wujiang.tactical.heroes.common import pattern_selection_preview
@@ -72,7 +73,7 @@ class DragonBreathSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = battle.payload_positions(payload, "declared_area_cells") if "declared_area_cells" in payload else self.chosen_cells(battle, actor, payload)
-        for unit in battle.effect_units_at_cells(cells, ignore=actor):
+        for unit in self.declared_area_targets(battle, actor, payload, cells):
             battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -85,8 +86,26 @@ class DragonBreathSkill(Skill):
                 )
             )
 
+    def declared_area_targets(self, battle: Battle, actor: HeroUnit,
+                              payload: dict[str, Any], cells: list[Position]) -> list[Unit]:
+        """Keep the reaction window tied to declaration, then recheck position."""
+        if "declared_breath_target_ids" not in payload:
+            return battle.effect_units_at_cells(cells, ignore=actor)
+        selected = set(cells)
+        targets: list[Unit] = []
+        for target_id in payload["declared_breath_target_ids"]:
+            unit = battle.units.get(str(target_id))
+            if (unit is not None and unit is not actor and unit.alive
+                    and not unit.banished and unit.position is not None
+                    and selected.intersection(battle.unit_cells(unit))):
+                targets.append(unit)
+        return targets
+
     def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:
-        return {"declared_area_cells": positions_to_dict(self.chosen_cells(battle, actor, payload))}
+        cells = self.chosen_cells(battle, actor, payload)
+        return {"declared_area_cells": positions_to_dict(cells),
+                "declared_breath_target_ids": [unit.unit_id for unit in
+                                               battle.effect_units_at_cells(cells, ignore=actor)]}
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
         preview = pattern_selection_preview(self.patterns(battle, actor))

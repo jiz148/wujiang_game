@@ -299,6 +299,8 @@ class BattlePresentationMixin:
         from wujiang.tactical.engine.core import Position
 
         payload = queued_action.payload
+        if payload.get("confirmed_damage_event"):
+            return
         action_code = ""
         kind: Literal["attack", "skill", "defense", "move"]
         target_unit_ids = list(queued_action.target_unit_ids)
@@ -444,6 +446,10 @@ class BattlePresentationMixin:
                    for component in unit.iter_components())
         ]
         forced_movement = False
+        special_move_patterns = next((patterns for component in unit.iter_components()
+                                      if (patterns := component.normal_move_patterns(self, unit)) is not None), None)
+        if special_move_patterns is not None:
+            move_targets = [cell.to_dict() for pair in special_move_patterns for cell in pair]
         for component in unit.iter_components():
             forced_paths = component.forced_normal_move_paths(self, unit)
             if forced_paths is not None:
@@ -456,6 +462,7 @@ class BattlePresentationMixin:
             and not unit.cannot_normal_move
             and bool(move_targets)
             and all(component.can_use_normal_move(self, unit)[0] for component in unit.iter_components())
+            and all(effect.can_use_normal_move(self, unit)[0] for effect in self.field_effects)
         )
         attack_targets: list[str] = []
         attack_cells: list[dict[str, int]] = []
@@ -474,8 +481,13 @@ class BattlePresentationMixin:
                     "target_unit_ids": [],
                     "requires_target": True,
                     "selection": {
-                        "mode": "forced_destination" if forced_movement else "move_path",
+                        "mode": ("pattern_cells" if special_move_patterns is not None else
+                                 "forced_destination" if forced_movement else "move_path"),
                         "max_steps": unit.remaining_normal_move_distance(self),
+                        **({"ordered": True,
+                            "patterns": [[start.to_dict(), end.to_dict()]
+                                         for start, end in special_move_patterns]}
+                           if special_move_patterns is not None else {}),
                     },
                 },
             }
@@ -539,6 +551,12 @@ class BattlePresentationMixin:
                 and skill.requires_direct_unit_target_line,
                 line_target_range=skill.direct_unit_target_range(self, unit, {}),
             )
+            effect_sources = self.mounted_skill_effect_sources(unit, skill)
+            if effect_sources:
+                data["effect_source_options"] = [
+                    {"unit_id": source.unit_id, "name": source.name}
+                    for source in effect_sources
+                ]
             for component in list(unit.iter_components()):
                 component.modify_skill_action_entry(self, unit, skill, data)
             actions.append(data)
@@ -556,7 +574,20 @@ class BattlePresentationMixin:
         if self.pending_chain is None:
             return {"actions": []}
         options = self.pending_chain.options_by_unit.get(unit.unit_id, [])
-        return {"actions": [option.to_public_dict() for option in options]}
+        actions = []
+        for option in options:
+            data = option.to_public_dict()
+            if option.action_type == "skill":
+                skill = unit.skill_map().get(option.action_code)
+                if skill is not None:
+                    sources = self.mounted_skill_effect_sources(unit, skill)
+                    if sources:
+                        data["effect_source_options"] = [
+                            {"unit_id": source.unit_id, "name": source.name}
+                            for source in sources
+                        ]
+            actions.append(data)
+        return {"actions": actions}
 
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -595,7 +626,9 @@ class BattlePresentationMixin:
             "next_turn_unit_name": next_turn_unit.name if next_turn_unit is not None else None,
             "next_turn_player_id": next_turn_unit.player_id if next_turn_unit is not None else None,
             "input_player": (
-                self.get_unit(damage_prompt["unit_id"]).player_id
+                (damage_prompt.get("player_id") or
+                 (unit.player_id if (unit := self.choice_prompt_unit(damage_prompt["unit_id"])) is not None
+                  else self.active_player))
                 if damage_prompt is not None
                 else respawn_prompt.player_id
                 if respawn_prompt is not None

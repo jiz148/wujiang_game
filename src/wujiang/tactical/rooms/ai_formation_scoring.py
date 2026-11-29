@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Any, Callable, Protocol
 from typing import Any, Callable, Iterable, Optional
 from wujiang.tactical.rooms.ai_acceleration import cached_effect_baseline, cached_move_batch, cached_move_score, cached_position_value, cached_tactical_query, decision_memo_scope, decision_local_positioning_plan, prepare_position_values, tactical_queries_active
@@ -74,6 +75,52 @@ def offensive_positioning_plan(battle: Battle, actor: Unit) -> tuple[int, tuple[
                  tuple((unit.unit_id, unit.position, unit.alive, unit.banished)
                        for unit in battle.all_units())),
         compute,
+    )
+
+
+def obstacle_route_distances(battle: Battle, actor: Unit, enemies: list[Unit]) -> dict[Position, int]:
+    """One decision-local path map for walking around marked, noncombat terrain."""
+    if (not enemies or not any(
+            getattr(unit, "ai_avoid_as_target", False) and unit.alive and unit.position is not None
+            for unit in battle.enemy_units(actor.player_id))
+            or actor.has_flying or any(component.allows_normal_terrain_traversal(battle, actor)
+                                       for component in actor.iter_components())):
+        return {}
+
+    def build() -> dict[Position, int]:
+        terrain = set(battle.blocked_cells) | set(battle.special_terrain_cells)
+        for unit in battle.all_units():
+            if unit.alive and not unit.banished and getattr(unit, "is_terrain", False):
+                terrain.update((cell.x, cell.y) for cell in battle.unit_cells(unit))
+        passable = {Position(x, y) for x in range(battle.width) for y in range(battle.height)
+                    if all((body.x, body.y) not in terrain
+                           for body in battle.unit_cells_at(actor, Position(x, y)))
+                    and battle.can_traverse_position(actor, Position(x, y), ignore_units=True)}
+        enemy_cells = [cell for enemy in enemies for cell in battle.unit_cells(enemy)]
+        goals = [cell for cell in passable
+                 if any(any(body.distance_to(target) <= 1
+                            for body in battle.unit_cells_at(actor, cell))
+                        for target in enemy_cells)]
+        distances = {cell: 0 for cell in goals}
+        queue = deque(goals)
+        while queue:
+            cell = queue.popleft()
+            for previous in battle.neighbors(cell):
+                if (previous not in passable or previous in distances
+                        or not battle.terrain_step_allowed(actor, previous, cell)):
+                    continue
+                distances[previous] = distances[cell] + 1
+                queue.append(previous)
+        return distances
+
+    if getattr(battle, "_ai_probe_active", False) or battle.resolving_action is not None:
+        return build()
+    return decision_local_positioning_plan(
+        lambda: ("obstacle_route", id(battle), actor.unit_id, battle.turn_number,
+                 tuple((unit.unit_id, unit.position, unit.alive, unit.banished)
+                       for unit in battle.all_units()),
+                 tuple((id(effect), effect.name) for effect in battle.field_effects)),
+        build,
     )
 
 class AIFormationScoringServices(Protocol):
@@ -354,6 +401,14 @@ class AIFormationScoring:
         offensive_gain = (destination_attack_reach + after_shapes
                           + int(any(nearest_enemy <= reach for reach in plain_reaches)))
         score += offensive_gain * 18.0
+        if actor.position is not None:
+            route_distances = obstacle_route_distances(battle, actor, movement_targets)
+            current_route = route_distances.get(actor.position)
+            next_route = route_distances.get(destination)
+            if current_route is not None and next_route is not None:
+                score += (current_route - next_route) * 14.0
+            elif current_route is not None and next_route is None:
+                score -= 40.0
         score += self.services.great_fire_funeral_alignment_score_at(battle, actor, destination)
         follow_behind = False
         if self.services.hero_ai_style_for(battle, actor) == "follow":

@@ -213,7 +213,7 @@ class DamageProbeService:
             if str(skill.code) in {"complete_burn", "blizzard"}:
                 skill.apply_followup_effect(battle, probe_target, damage_ctx)
             from wujiang.tactical.direct_expectation import damage_result
-            return DamageImpact(damage_result(damage_ctx, damage_ctx.damage),
+            return DamageImpact(damage_result(damage_ctx, damage_ctx.actual_damage),
                                 DamageProbeService.damage_changed_target(probe_target, before, damage_ctx),
                                 DamageProbeService.non_hp_damage_value(probe_target, damage_ctx))
 
@@ -258,7 +258,7 @@ class DamageProbeService:
             )
             battle.resolve_damage(damage_ctx)
             from wujiang.tactical.direct_expectation import damage_result
-            return DamageImpact(damage_result(damage_ctx, damage_ctx.damage),
+            return DamageImpact(damage_result(damage_ctx, damage_ctx.actual_damage),
                                 DamageProbeService.damage_changed_target(probe_target, before, damage_ctx),
                                 DamageProbeService.non_hp_damage_value(probe_target, damage_ctx))
 

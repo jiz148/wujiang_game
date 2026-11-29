@@ -1470,6 +1470,11 @@ export async function controlSimulation(action, speed = null) {
 }
 
 export async function performAction(payload) {
+  if (state.effectSourceChoiceId
+      && ((payload.type === "skill" && payload.skill_code === state.selectedActionCode)
+        || (payload.type === "chain_react" && payload.action_code === state.selectedActionCode))) {
+    payload = { ...payload, effect_source_unit_id: state.effectSourceChoiceId };
+  }
   payload = wrapCopiedActionPayload(payload, selectedAction());
   const previousTutorial = tutorialState();
   try {
@@ -1632,8 +1637,9 @@ export function restartFromGameOver() {
   else retryTutorialStep();
 }
 
-export function onActionClick(action) {
+export function onActionClick(action, effectSourceId = "") {
   if (!canInteract()) return;
+  const previousEffectSourceId = state.effectSourceChoiceId || "";
   if (action.kind === "hell_dragon_return") {
     performAction({ type: "hell_dragon_return", unit_id: action.unit_id, x: action.x, y: action.y });
     return;
@@ -1645,13 +1651,14 @@ export function onActionClick(action) {
   }
   state.sidebarExpanded = "command";
   state.mimicChoice = null;
+  state.effectSourceChoiceId = effectSourceId;
   if (isChainMode()) {
     if (action.code === "chain_skip") {
       performAction({ type: "chain_skip" });
       return;
     }
     if (actionNeedsTarget(action)) {
-      if (state.selectedActionCode === action.code) {
+      if (state.selectedActionCode === action.code && previousEffectSourceId === effectSourceId) {
         clearActionSelection();
       } else {
         state.selectedActionCode = action.code;
@@ -1667,6 +1674,7 @@ export function onActionClick(action) {
       type: "chain_react",
       unit_id: state.selectedUnitId,
       action_code: action.code,
+      ...(effectSourceId ? { effect_source_unit_id: effectSourceId } : {}),
     });
     return;
   }
@@ -1677,13 +1685,14 @@ export function onActionClick(action) {
         type: "skill",
         unit_id: state.selectedUnitId,
         skill_code: action.code,
+        ...(effectSourceId ? { effect_source_unit_id: effectSourceId } : {}),
       });
       return;
     }
     return;
   }
 
-  if (state.selectedActionCode === action.code) {
+  if (state.selectedActionCode === action.code && previousEffectSourceId === effectSourceId) {
     clearActionSelection();
   } else {
     state.selectedActionCode = action.code;

@@ -14,6 +14,7 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import KnockbackSkill
+from wujiang.tactical.heroes.mechanics.clone_split import link_clone_health, maybe_swap_new_clones
 
 
 def _visible(battle: Battle, observer: Unit, target: Unit) -> bool:
@@ -222,6 +223,7 @@ class ManaMindReadSkill(Skill):
 
 class ThoughtSketchCopy(AbstractHero):
     hero_code = "thought_sketch_clone"
+    sync_health_with_source = True
 
     def __init__(self, player_id: int, source: Unit, unit_id: str) -> None:
         self._sketch_source = source
@@ -434,6 +436,9 @@ class ManaThoughtSketchSkill(Skill):
         if not battle.can_place_unit(clone, destination):
             return
         battle.summon_unit(clone, destination, summoner=actor)
+        link_clone_health(battle, target, clone)
+        if target.player_id == actor.player_id:
+            maybe_swap_new_clones(battle, target, [clone])
         options = self._clone_actions(battle, clone)
         if not options:
             self._remove_clone(battle, clone)

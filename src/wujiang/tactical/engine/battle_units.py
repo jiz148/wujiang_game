@@ -7,7 +7,31 @@ from typing import Any, Optional
 class BattleUnitsMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    def unit_can_host_equipment(self, host: Unit, equipment: Unit) -> bool:
+        return all(component.can_host_equipment(self, host, equipment)
+                   for component in host.iter_components())
+
+    def mounted_skill_effect_sources(self, caster: Unit, skill: Skill) -> list[Unit]:
+        mount = self.mounted_unit_for(caster)
+        if mount is None:
+            return []
+        return [mount] if any(component.can_source_mounted_skill(self, mount, caster, skill)
+                              for component in mount.iter_components()) else []
+
+    def selected_skill_effect_source(self, caster: Unit | None) -> Unit | None:
+        """Resolve declared attribution only; costs and caster stats remain unchanged."""
+        if caster is None or self.resolving_action is None:
+            return caster
+        chosen_id = str(self.resolving_action.payload.get("effect_source_unit_id") or "")
+        if not chosen_id or self.resolving_action.actor_id != caster.unit_id:
+            return caster
+        return (self.units.get(chosen_id)
+                or next((unit for unit in self.destroyed_units if unit.unit_id == chosen_id), None)
+                or caster)
+
     def unit_entry_allowed(self, unit: Unit) -> tuple[bool, str]:
+        if any(removed.unit_id == unit.unit_id for removed in self.erased_units):
+            return False, "该单位已从战场彻底消失，不能再次入场。"
         for effect in self.field_effects:
             allowed, reason = effect.allows_unit_entry(self, unit)
             if not allowed:

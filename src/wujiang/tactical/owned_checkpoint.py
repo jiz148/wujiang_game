@@ -6,13 +6,17 @@ complete checkpoint still captures and validates every reachable child field.
 from abc import ABCMeta
 from types import FunctionType, GetSetDescriptorType
 
-from wujiang.tactical.component_providers import EmptyComponentBranch
+from wujiang.tactical.component_providers import EmptyComponentBranch, StoredRuntimeChildren
 from wujiang.tactical.direct_queries import _raw, _MISSING
 from wujiang.tactical.prediction import _session, note
 
 
 class UnsupportedChildren(Exception):
     pass
+
+
+class DeferredRuntimeChildren(Exception):
+    """Keep the original path until a new stored-child case repeats enough."""
 
 
 def _storage_kind(kind, core):
@@ -40,9 +44,10 @@ def _storage_kind(kind, core):
 
 
 class StoredRuntimeProof:
-    def __init__(self, kernel, core):
+    def __init__(self, kernel, core, *, defer_runtime=False):
         self.kernel, self.core = kernel, core
         self.plans = {}
+        self.runtime_ready = not defer_runtime
 
     def plan(self, kind, unit):
         key = kind, unit
@@ -66,6 +71,17 @@ class StoredRuntimeProof:
                 raise UnsupportedChildren()
             codes.append((function,function.__code__))
             if function is original:
+                continue
+            if not unit and name == 'runtime_children':
+                runtime = vars(function).get('_readonly_runtime_children')
+                if (type(runtime) is not StoredRuntimeChildren or not runtime.matches(function)
+                        or hasattr(_raw(kind, runtime.field), '__get__')):
+                    raise UnsupportedChildren()
+                if not self.runtime_ready:
+                    self.runtime_ready = True
+                    raise DeferredRuntimeChildren()
+                result['runtime'] = runtime
+                result['proofs'].append((runtime, function))
                 continue
             if unit or name != 'provided_components':
                 raise UnsupportedChildren()
@@ -121,7 +137,9 @@ class StoredRuntimeProof:
                 if not isinstance(part,core.BattleComponent):
                     raise UnsupportedChildren()
                 current,plan=self.plan(type(part),False)
-                if plan['storage_property']:
+                # Preserve the existing capture/hit budget for both kinds of
+                # speculative stored-child extension (historical field name).
+                if plan['storage_property'] or plan.get('runtime') is not None:
                     self.uses_properties=True
                 codes.update(current);proofs.extend(plan['proofs'])
                 data=vars(part)
@@ -136,12 +154,28 @@ class StoredRuntimeProof:
                     if not isinstance(child,core.BattleComponent):
                         raise UnsupportedChildren()
                     queue.append(child)
+                runtime = plan.get('runtime')
+                if runtime is not None:
+                    children = data.get(runtime.field, _MISSING)
+                    if runtime.shape == 'values' and type(children) is dict:
+                        queue.extend(children.values())
+                    elif runtime.shape == 'sequence' and type(children) in (tuple, list):
+                        queue.extend(children)
+                    elif runtime.shape == 'single' and isinstance(children, core.BattleComponent):
+                        queue.append(children)
+                    else:
+                        raise UnsupportedChildren()
         return tuple(codes.items()),tuple(dict.fromkeys(proofs))
 
 
 def stored_runtime_proof(battle,kernel,core):
     session=_session.get()
     if session.get('stored_runtime_children_unsupported'):
+        return None
+    delay = session.get('stored_runtime_children_delay', 0)
+    if delay:
+        session['stored_runtime_children_delay'] = delay - 1
+        note('stored_runtime_children_admission_misses')
         return None
     budget=session.get('storage_property_budget',{})
     if budget.get('disabled'):
@@ -151,7 +185,7 @@ def stored_runtime_proof(battle,kernel,core):
         return None
     proof=session.get('stored_runtime_children_proof')
     if proof is None:
-        proof=session['stored_runtime_children_proof']=StoredRuntimeProof(kernel,core)
+        proof=session['stored_runtime_children_proof']=StoredRuntimeProof(kernel,core,defer_runtime=True)
     try:
         evidence=proof.check(battle)
         if evidence is not None and proof.uses_properties:
@@ -174,6 +208,12 @@ def stored_runtime_proof(battle,kernel,core):
                 note('storage_property_admission_misses')
                 return None
         return evidence
+    except DeferredRuntimeChildren:
+        # A complete graph capture is dearer than a handful of old rollbacks.
+        # This is an admission hint only, never a state or score cache key.
+        session['stored_runtime_children_delay'] = 15
+        note('stored_runtime_children_admission_misses')
+        return None
     except (UnsupportedChildren,AttributeError,TypeError):
         session['stored_runtime_children_unsupported']=True
         return None

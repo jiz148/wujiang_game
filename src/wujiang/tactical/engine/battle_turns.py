@@ -206,6 +206,42 @@ class BattleTurnMixin:
         index = self.turn_order_unit_ids.index(previous_unit_id)
         self.turn_order_unit_ids[index] = replacement_unit_id
 
+    def replace_hero_turn_slots(self, previous_unit_ids: Iterable[str],
+                                replacement_unit_ids: Iterable[str]) -> None:
+        """Replace one or more hero bodies while preserving the active slot index.
+
+        A split can create several independent heroes; a fusion can consume
+        several.  The first predecessor's slot is the insertion point.
+        """
+        previous = list(dict.fromkeys(previous_unit_ids))
+        replacement = list(dict.fromkeys(replacement_unit_ids))
+        if not previous or previous[0] not in self.turn_order_unit_ids:
+            return
+        old_order = self.turn_order_unit_ids
+        pivot = old_order.index(previous[0])
+        active_id = self.current_turn_slot_unit_id()
+        removed = set(previous)
+        insert_at = sum(unit_id not in removed for unit_id in old_order[:pivot])
+        updated = [unit_id for unit_id in old_order if unit_id not in removed]
+        updated.insert(insert_at, replacement[0])
+        last_insert = insert_at
+        first_new = self.units.get(replacement[0])
+        team = first_new.player_id if first_new is not None else None
+        for unit_id in replacement[1:]:
+            opposing_slot = next((index for index in range(last_insert + 1, len(updated))
+                                  if (unit := self.units.get(updated[index])) is not None
+                                  and team is not None and unit.player_id != team), None)
+            last_insert = (opposing_slot + 1 if opposing_slot is not None
+                           else last_insert + 1)
+            updated.insert(last_insert, unit_id)
+        self.turn_order_unit_ids = updated
+        if active_id in updated:
+            self.turn_slot_index = updated.index(active_id)
+        elif updated:
+            self.turn_slot_index = min(insert_at, len(updated) - 1)
+        else:
+            self.turn_slot_index = 0
+
 
     def current_turn_slot_unit_id(self) -> Optional[str]:
         if getattr(self, "_exclusive_turn_unit_id", None):
@@ -233,7 +269,7 @@ class BattleTurnMixin:
         controller_id = getattr(unit, "controller_hero_id", None)
         if controller_id:
             return controller_id
-        if not unit.is_summon:
+        if not unit.is_summon or unit.supplies_hero_turn_slot:
             return unit.unit_id
         if unit.mount_owner_id:
             return self.controlling_hero_id(self.units.get(unit.mount_owner_id))
@@ -247,7 +283,7 @@ class BattleTurnMixin:
         preserved = getattr(unit, "preserved_turn_slot_id", None)
         if preserved:
             return preserved
-        if not unit.is_summon:
+        if not unit.is_summon or unit.supplies_hero_turn_slot:
             return unit.unit_id
         parent = self.units.get(unit.mount_owner_id or unit.summoner_id or "")
         return self.unit_turn_slot_id(parent) if parent is not None else None
@@ -449,7 +485,7 @@ class BattleTurnMixin:
             hero = self.units.get(hero_id) if hero_id else None
             if (hero is None or not hero.alive or ("arena" in getattr(self, "special_mode_codes", ()) and hero.banished)
                     or getattr(hero, "_bp_general_benched", False)
-                    or hero.is_summon or is_army_soldier(hero)
+                    or (hero.is_summon and not hero.supplies_hero_turn_slot) or is_army_soldier(hero)
                     or getattr(hero, "equipped_to_id", None)):
                 self.advance_turn_slot_index()
                 attempts += 1
@@ -461,6 +497,9 @@ class BattleTurnMixin:
             bundle_units = self.turn_bundle_units(hero, include_banished=True)
             for unit in bundle_units:
                 unit.refresh_for_turn(self)
+            # A turn-start component may replace its own body while preserving
+            # the slot. Subsequent observers and the turn log see the new body.
+            hero = self.units.get(self.active_turn_unit_id or "") or hero
             for unit in bundle_units:
                 if not unit.banished or getattr(unit, "attached_to_unit_id", None):
                     continue
@@ -500,7 +539,9 @@ class BattleTurnMixin:
             if parse_army_slot(slot_id) is not None:
                 continue
             hero = self.units.get(slot_id)
-            if (hero is None or not hero.alive or hero.is_summon or is_army_soldier(hero)
+            if (hero is None or not hero.alive
+                    or (hero.is_summon and not hero.supplies_hero_turn_slot)
+                    or is_army_soldier(hero)
                     or getattr(hero, "equipped_to_id", None)):
                 continue
             return hero

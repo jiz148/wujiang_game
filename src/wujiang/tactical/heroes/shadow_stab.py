@@ -7,7 +7,7 @@ from typing import Any
 from wujiang.tactical.engine.core import ActionError, Battle, Position, Skill, Trait, Unit
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.common import InvincibleUntilActionStatus, StealthSkill
-from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill, StandardCloneSummon
+from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill, StandardCloneSummon, maybe_swap_new_clones
 
 
 def _living(battle: Battle, unit: Unit) -> bool:
@@ -82,11 +82,15 @@ class ShadowTribeSkill(SplitSkill):
         if any(not battle.can_place_unit(probe, cell) for cell in destinations):
             battle.log_public_event(f"{actor.name} 的【暗影部落】因落格被占用而落空。", source=actor)
             return
+        clones = []
         for cell in destinations:
             clone = StandardCloneSummon(actor.player_id, actor)
             clone.shadow_tribe_source_id = actor.unit_id
             battle.summon_unit(clone, cell, summoner=actor)
-        battle.log_public_event(f"{actor.name} 以【暗影部落】制造三个同名分身。", source=actor)
+            clones.append(clone)
+        swapped = maybe_swap_new_clones(battle, actor, clones)
+        battle.log_public_event(f"{actor.name} 以【暗影部落】制造三个同名分身"
+                                + ("，并与一名己方同名分身换位。" if swapped else "。"), source=actor)
 
 
 class ShadowTrickSkill(SplitSkill):
@@ -151,7 +155,9 @@ class ShadowTrickSkill(SplitSkill):
             return
         battle.summon_unit(clone, cell, summoner=actor)
         clone.turn_ready = True
-        battle.log_public_event(f"{actor.name} 以【暗影特技】制造可在本轮行动的同名分身。", source=actor,
+        swapped = maybe_swap_new_clones(battle, actor, [clone])
+        battle.log_public_event(f"{actor.name} 以【暗影特技】制造可在本轮行动的同名分身"
+                                + ("，并与其换位。" if swapped else "。"), source=actor,
                                 target=clone)
 
 

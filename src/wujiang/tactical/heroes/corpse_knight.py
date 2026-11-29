@@ -10,6 +10,7 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import DrainManaSkill, payload_position, positions_to_dict
+from wujiang.tactical.heroes.mechanics.clone_split import link_clone_health
 from wujiang.tactical.heroes.mechanics.status_replacement import replace_status_by_name
 
 
@@ -342,6 +343,7 @@ class CorpseKnightCopy(AbstractHero):
     """A complete acting copy whose current mana is always the original's."""
 
     hero_code = "corpse_knight_copy"
+    sync_health_with_source = True
     hero_name = "恶灵骑士"
     base_stats = Stats(attack=3, defense=3, speed=2, attack_range=2, mana=4)
 
@@ -466,6 +468,7 @@ class RottenFeastSkill(Skill):
         clone = CorpseKnightCopy(actor.player_id, actor, root)
         if battle.can_place_unit(clone, cell):
             battle.summon_unit(clone, cell, summoner=root)
+            link_clone_health(battle, actor, clone)
             battle.log_public_event(f"{actor.name} 献祭腐尸兵，复制出恶灵骑士。", source=actor, target=clone)
 
 

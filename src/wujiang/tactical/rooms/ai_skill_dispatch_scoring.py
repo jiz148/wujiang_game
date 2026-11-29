@@ -132,8 +132,11 @@ class AISkillScoreCoordinator:
                     + follow_catch_up_skill_penalty(battle, actor))
         if code in DAMAGING_SKILL_CODES or code in CONTROL_SKILL_CODES:
             score = skill_damage_score(battle, actor, skill, payload, profile)
-            score += skill_control_bonus(battle, actor, code, payload, targets, profile,
-                                         instant_only=instant_only, skill=skill, action=action)
+            control_bonus = skill_control_bonus(battle, actor, code, payload, targets, profile,
+                                                instant_only=instant_only, skill=skill, action=action)
+            if score == 0 and control_bonus <= 0:
+                return -1000.0
+            score += control_bonus
             if skill.max_uses_per_battle is not None and skill.max_uses_per_battle <= 1 and score < profile.once_per_battle_threshold:
                 score -= 32.0
             return score
