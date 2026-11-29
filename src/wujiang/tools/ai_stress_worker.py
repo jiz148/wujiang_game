@@ -225,6 +225,27 @@ def _run_job_once(spec, directory, progress):
     import run
     run.configure_server_ai('direct')
     os.environ['WUJIANG_AI_WORKERS'] = '0'  # four coordinator children, no nested pool
+    if spec['kind'] == 'rule_case':
+        import unittest
+        root = Path(__file__).resolve().parents[3]
+        sys.path.insert(0, str(root / 'tests'))
+        random.seed(spec['seed'])
+        progress('rule_case', test=spec['test'])
+        suite = unittest.defaultTestLoader.loadTestsFromName(spec['test'])
+        if suite.countTestCases() != 1:
+            raise ValueError('Each rule case must name exactly one test method')
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        if result.errors or result.unexpectedSuccesses:
+            status = 'error'
+        elif result.failures:
+            status = 'mismatch'
+        elif result.skipped or result.expectedFailures or result.testsRun != 1:
+            status = 'blocked'
+        else:
+            status = 'ok'
+        return dict(status=status, test=spec['test'], expected=spec['expected'],
+                    diagnostics=[str(detail)[-4000:] for _, detail in
+                                 result.errors + result.failures + result.skipped + result.expectedFailures])
     from wujiang.tools.ai_stress_fixtures import catalog, build_fixture, skill_inventory, location
     from wujiang.tactical.heroes.registry import create_hero
     from wujiang.tactical.engine import core

@@ -1,0 +1,29 @@
+{
+  "excel_r114": {
+    "second-move": {
+      "source": "最新武将!K114，星辰步（3轮一次；本回合可以移动2次）",
+      "expected": "先正常移动一次，再使用星辰步，仍可执行第二次普通移动。结束自己的回合，移动次数上限恢复为一。",
+      "test": "test_r114_partial.R114ConfirmedRules.test_star_step_gives_two_real_moves_then_expires"
+    },
+    "injury-charge": {
+      "source": "最新武将!L114，周围7*7有单位（包括此单位）受到伤害时，魔力点+1",
+      "expected": "远处受伤和护盾完全吸收均不加点，范围内敌人、自己和队友依次实际掉血时各加一点。",
+      "test": "test_r114_partial.R114ConfirmedRules.test_only_real_damage_inside_current_seven_square_charges_points"
+    },
+    "clone-expiry": {
+      "source": "最新武将!K114，宇宙飞龙。星辰；已答 R114-2 的六格例子",
+      "expected": "直线移动六格后，本体与三个分身分别占据路径上间隔两格的四个锚点。自己的回合结束时分身仍在，对方回合结束后三个分身消失。",
+      "test": "test_r114_completion.R114Completion.test_six_step_move_leaves_three_clones_then_enemy_turn_clears"
+    },
+    "meteor-control": {
+      "source": "最新武将!K114，流星【2（6格）；已答 R114-1",
+      "expected": "在自由选招测试的相同初始局面，手动选择一条合法六格直线应消耗2魔并同时击倒两名残血敌人。",
+      "test": "test_hero_audit_star.StarFreeChoice.test_same_position_allows_double_finish"
+    },
+    "meteor-free-choice": {
+      "source": "最新武将!K114，流星【2（6格）；已答 R114-1，从当前范内选起点",
+      "expected": "星辰已移动，普攻够不到两个共线、无盾、可击杀的敌人。标准 AI 可以自由选招，预期它在本回合用一次流星同时击倒两人。对手在该定向场景中放弃可选反应。",
+      "test": "test_hero_audit_star.StarFreeChoice.test_finish_two_distant_enemies"
+    }
+  }
+}
