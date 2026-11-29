@@ -99,10 +99,19 @@ class BattleMovementMixin:
 
     def terrain_step_allowed(self, unit: Unit, start: Position, end: Position,
                              *, skill_displacement: bool = False) -> bool:
+        if any(not effect.allows_movement_step(self, unit, start, end)
+               for effect in self.field_effects):
+            return False
         if getattr(unit, "has_flying", False) or skill_displacement:
+            return True
+        if any(component.allows_normal_terrain_traversal(self, unit)
+               for component in unit.iter_components()):
             return True
         cells = set(self.unit_cells_at(unit, start) + self.unit_cells_at(unit, end))
         if any((cell.x, cell.y) in self.special_terrain_cells for cell in cells):
+            return False
+        if any(effect.blocks_normal_terrain_step(self, unit, start, end)
+               for effect in self.field_effects):
             return False
         return not any(
             other.unit_id != unit.unit_id and getattr(other, "standable_terrain", False)
@@ -126,7 +135,7 @@ class BattleMovementMixin:
         from wujiang.tactical.engine.core import (
             ActionError,
         )
-        ignore_units = ignore_units or unit.ignore_units_while_moving
+        ignore_units = ignore_units or self.unit_passes_through_units(unit)
         if unit.position is None:
             raise ActionError("单位不在战场上。")
         if not steps:
@@ -187,7 +196,7 @@ class BattleMovementMixin:
             deque,
             heapq,
         )
-        ignore_units = ignore_units or unit.ignore_units_while_moving
+        ignore_units = ignore_units or self.unit_passes_through_units(unit)
         if unit.position is None:
             return []
         if allow_anywhere:
@@ -302,7 +311,7 @@ class BattleMovementMixin:
             deque,
             heapq,
         )
-        ignore_units = ignore_units or unit.ignore_units_while_moving
+        ignore_units = ignore_units or self.unit_passes_through_units(unit)
         if unit.position is None:
             raise ActionError("单位不在战场上。")
         if destination == unit.position:
@@ -430,7 +439,7 @@ class BattleMovementMixin:
             ActionError,
             MoveContext,
         )
-        ignore_units = ignore_units or unit.ignore_units_while_moving
+        ignore_units = ignore_units or self.unit_passes_through_units(unit)
 
         if unit.is_bp_benched():
             raise ActionError("候场单位不能移动或受到位移效果。")
@@ -448,7 +457,8 @@ class BattleMovementMixin:
                 and action.actor_id != unit.unit_id
                 and action.payload.get("origin_action_type", action.action_type) in {"attack", "basic_attack"}):
             raise ActionError(f"{unit.name} 不受普攻的非伤害位移效果影响。")
-        if via_skill and getattr(unit, "standable_terrain", False):
+        if (via_skill and getattr(unit, "standable_terrain", False)
+                and not getattr(unit, "allows_terrain_skill_displacement", False)):
             raise ActionError("地形单位不受技能位移效果影响。")
         carried_riders = [(rider, rider.position) for rider in self.riders_for(unit)]
         mounted_on = self.mounted_unit_for(unit)
@@ -456,6 +466,9 @@ class BattleMovementMixin:
             raise ActionError("目标位置不能与当前位置相同。")
         if not self.in_bounds(destination):
             raise ActionError("目标位置超出战场边界。")
+        for status in unit.statuses:
+            if not status.allows_unit_position(self, unit, destination):
+                raise ActionError(f"{status.name}：不能移动到该位置。")
         if not self.can_place_unit(unit, destination, ignore=unit, mover=unit, ignore_units=False):
             raise ActionError("目标位置已被占用。")
         if unit.cannot_move and (not forced or any(
@@ -526,6 +539,11 @@ class BattleMovementMixin:
                     unit.__dict__.pop("_paying_skill_cost", None)
         for component in list(unit.iter_components()):
             component.on_before_move(self, ctx)
+        if ctx.cancelled and any(component.prevents_move_cancellation(self, ctx)
+                                 for component in unit.iter_components()):
+            ctx.cancelled = False
+            ctx.reason = ""
+            self.log_public_event(f"{unit.name} 的移动不会被无效化。", source=unit)
         if ctx.cancelled:
             if not via_skill and not forced and not triggered_by_reaction:
                 unit.normal_move_actions_used += 1
@@ -552,11 +570,17 @@ class BattleMovementMixin:
                 carried_rider.moved_this_turn = True
         if mounted_on is not None and unit.position not in self.unit_cells(mounted_on):
             self.clear_mounted_state(unit)
-        if unit.mounted_on_unit_id is None and not unit.is_mount and len(self.unit_cells(unit)) == 1:
-            for ship in self.units_at(unit.position, ignore=unit):
-                if (ship.player_id == unit.player_id
+        if unit.mounted_on_unit_id is None and not unit.is_mount:
+            rider_cells = set(self.unit_cells(unit))
+            for ship in self.units_at_cells(list(rider_cells)):
+                if (ship is not unit and ship.player_id == unit.player_id
+                        and rider_cells.issubset(self.unit_cells(ship))
                         and (ship.allows_multiple_riders
-                             or (ship.is_mount and ship.mount_owner_id == unit.unit_id))):
+                             or (ship.is_mount and ship.mount_owner_id == unit.unit_id)
+                             or any(component.can_mount_unit(self, unit, ship)
+                                    for component in unit.iter_components())
+                             or any(component.can_be_mounted_by(self, ship, unit)
+                                    for component in ship.iter_components()))):
                     self.set_mounted_state(unit, ship)
                     break
         unit.moved_this_turn = unit.moved_this_turn or len(path) > 1
@@ -601,7 +625,11 @@ class BattleMovementMixin:
         from wujiang.tactical.engine.core import (
             TargetContext,
         )
-        target = self.effect_recipient(target)
+        if not (not is_skill and tags and "attack_mounted_rider_directly" in tags
+                and target.mounted_on_unit_id and any(
+                    component.can_attack_mounted_rider_directly(self, actor)
+                    for component in actor.iter_components())):
+            target = self.effect_recipient(target)
         ctx = TargetContext(
             actor=actor,
             target=target,
@@ -727,10 +755,18 @@ class BattleMovementMixin:
     ) -> tuple[bool, str]:
         if not unit.alive or unit.position is None or unit.banished:
             return False, "目标暂时不在战场上。"
-        if getattr(unit, "attached_to_unit_id", None):
+        if getattr(unit, "attached_to_unit_id", None) and not any(
+            component.allows_targeting_while_attached(self, unit)
+            for component in unit.iter_components()
+        ):
             return False, f"{unit.name} 正在附着，无法被选中。"
         if unit.cannot_be_targeted and not ignore_stealth:
             return False, f"{unit.name} 当前无法被选中。"
+        if actor is not None:
+            for component in unit.iter_components():
+                ok, reason = component.can_be_selected_by(self, actor)
+                if not ok:
+                    return False, reason
         if (
             unit.is_stealthed()
             and not ignore_stealth
@@ -798,6 +834,11 @@ class BattleMovementMixin:
 
 
     def normal_movement_step_cost(self, unit: Unit, start: Position, end: Position) -> int:
+        from wujiang.tactical.prediction import direct_scoring
+        if direct_scoring():
+            from wujiang.tactical.direct_queries import default_movement_cost
+            if default_movement_cost(self, unit):
+                return 1
         cost = 1
         for effect in list(self.field_effects):
             cost = effect.normal_movement_step_cost(self, unit, start, end, cost)

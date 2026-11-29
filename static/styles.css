@@ -6775,6 +6775,44 @@ body.battle-mode .piece-name {
   outline-offset: 2px;
 }
 
+.mount-health-badge {
+  position: relative;
+  z-index: 9;
+  place-self: start start;
+  min-width: 44px;
+  max-width: 72px;
+  padding: 2px 4px 4px;
+  border: 1px solid rgba(213, 241, 215, .75);
+  border-radius: 5px;
+  background: rgba(12, 26, 27, .94);
+  color: #e9f8ed;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.1;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .4);
+}
+
+.mount-health-badge::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: var(--mount-health-ratio, 100%);
+  height: 3px;
+  border-radius: 0 0 4px 4px;
+  background: #65d991;
+}
+
+.mount-health-badge__mana {
+  display: block;
+  color: #9bcaff;
+  font-size: 8px;
+  font-weight: 500;
+}
+
 .piece-icon {
   display: grid;
   place-items: center;
@@ -9942,7 +9980,11 @@ body.battle-mode .chess-dock--left > button[data-chess-action="toggle-dock"] {
   background: #727b86;
   color: #fff;
 }
-.chess-shop-list { display: flex; flex-direction: column; gap: 10px; }
+.chess-shop-rules { margin-bottom: 4px; color: var(--text-3); font-size: 12px; }
+.chess-shop-rules summary { width: fit-content; cursor: pointer; color: #9dc9d5; }
+.chess-shop-rules .meta-note { margin: 6px 0; }
+.chess-dock .autochess-shop > .meta-note { margin: 4px 0 8px; font-size: 11px; line-height: 1.3; }
+.chess-shop-list { display: flex; flex-direction: column; gap: 5px; }
 .chess-block {
   position: relative;
   display: flex;
@@ -9953,7 +9995,7 @@ body.battle-mode .chess-dock--left > button[data-chess-action="toggle-dock"] {
   height: auto;
   min-height: 0;
   margin: 0;
-  padding: 12px 12px;
+  padding: 7px 9px;
   border: 0;
   border-radius: 8px;
   background: #171c22;
@@ -9966,6 +10008,58 @@ body.battle-mode .chess-dock--left > button[data-chess-action="toggle-dock"] {
 .chess-block strong,
 .chess-block small { display: block; }
 .chess-block small { margin-top: 6px; color: var(--text-3); line-height: 1.45; }
+.chess-dock .chess-block__buy {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.chess-block__buy:disabled { cursor: default; opacity: .65; }
+.chess-dock .chess-block__buy strong { min-width: 0; font-size: 13px; line-height: 1.25; }
+.chess-dock .chess-block__buy small {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.25;
+}
+.chess-shop-categories { margin-top: 3px; color: var(--text-3); font-size: 11px; line-height: 1.25; }
+.chess-dock .chess-shop-synergy-name {
+  display: inline;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #8bd8c5;
+  font: inherit;
+  font-weight: 400;
+  line-height: inherit;
+  cursor: help;
+}
+.chess-shop-synergy-name:hover,
+.chess-shop-synergy-name:focus-visible,
+.hero-hover__synergy-name:hover,
+.hero-hover__synergy-name:focus-visible {
+  color: #fff0b2;
+  outline: 1px solid rgba(255, 224, 138, .75);
+  outline-offset: 2px;
+}
+.hero-hover__synergy-name { color: #4cc7ad; cursor: help; border-radius: 3px; }
 .chess-block.is-empty { color: var(--text-3); cursor: default; }
 .chess-upgrade-tag {
   position: absolute;
@@ -10401,6 +10495,59 @@ button.autochess-confirm:disabled {
 .autochess-board-world,
 .autochess-battle-board { overflow: visible; }
 .autochess-board-piece .piece-ring { position: relative; z-index: 1; }
+.autochess-board-piece.has-battle-resources .piece-ring::before { padding: 4px; }
+.autochess-piece-health {
+  position: absolute;
+  right: -2px;
+  bottom: -3px;
+  z-index: 3;
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: rgba(13, 24, 29, .92);
+  color: #e9f8ed;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.autochess-board-piece.has-battle-resources > .mana-pips {
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  z-index: 4;
+  width: max-content;
+  max-width: 72px;
+  min-height: 8px;
+  margin: 0;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.autochess-board-piece.has-battle-resources > .mana-pips .mana-pip {
+  width: 6px;
+  height: 4px;
+}
+.autochess-board-piece.has-battle-resources .autochess-piece-star {
+  top: -8px;
+}
+.autochess-mounted-resources {
+  position: absolute;
+  top: -12px;
+  left: 0;
+  z-index: 7;
+  display: flex;
+  gap: 3px;
+  max-width: 100%;
+  padding: 2px 3px;
+  border: 1px solid rgba(183, 231, 200, .8);
+  border-radius: 4px;
+  background: rgba(13, 24, 29, .94);
+  color: #e9f8ed;
+  font-size: 8px;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
 body.battle-mode .autochess-board-piece .piece-name,
 .autochess-board-piece .piece-name {
   font-size: 9px;
@@ -10450,6 +10597,7 @@ body.battle-mode .autochess-board-piece .piece-name,
 .autochess-body-cells { position: absolute; inset: 0; display: grid; gap: 2px; pointer-events: none; }
 .autochess-body-cell { border: 2px solid #b7e7c8; background: rgba(24, 92, 52, .82); border-radius: .25rem; pointer-events: none; }
 .autochess-board-piece.is-mount-pad { pointer-events: none; }
+.autochess-board-piece.is-mount-pad.is-hoverable { pointer-events: auto; }
 .autochess-board-piece.is-rider { z-index: 6; }
 .chess-record { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .chess-log__select,
@@ -11330,7 +11478,6 @@ body.screen-autochess .chess-shell {
   border-radius: .65rem;
 }
 .bp-rate-controls { margin-bottom: .6rem; }
-.bp-cell__rates { display: block; font-size: .68rem; font-variant-numeric: tabular-nums; }
 .bp-hero-rates { margin-top: .6rem; font-variant-numeric: tabular-nums; }
 .bp-hero-rates small, .bp-rate-controls small { color: var(--text-2); }
 .bp-cell.bp-heat-0 { background: #435c76; color: white; }

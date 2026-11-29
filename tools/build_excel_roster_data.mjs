@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const summaryPath = path.join(rootDir, "tools", "hero_implementation_inputs.summary.json");
-const outputPath = path.join(rootDir, "src", "wujiang", "heroes", "excel_roster_data.py");
+const outputPath = path.join(rootDir, "src", "wujiang", "tactical", "heroes", "excel_roster_data.py");
 
 function pyString(value) {
   return JSON.stringify(value ?? "");

@@ -16,7 +16,7 @@ from wujiang.platform.http.runtime import json_response
 from wujiang.platform.http.runtime import request_base_url
 from wujiang.platform.match_history import MatchHistoryError
 from wujiang.strategic import StrategyError
-from wujiang.tactical.rooms.launch import make_launch_context
+from wujiang.tactical.rooms.launch import is_campaign_launch, make_launch_context
 from wujiang.tactical.engine.core import ActionError
 from wujiang.tactical.heroes.registry import create_battle
 from wujiang.tactical.heroes.registry import list_heroes
@@ -177,7 +177,7 @@ def get_rooms_state(ctx: RequestContext) -> None:
             if restored_seat is not None and restored_seat.token:
                 player_token = restored_seat.token
                 recovered = True
-        else:
+        elif is_campaign_launch(room):
             checkpoint = campaign_runtime.STRATEGY_STORE.battle_checkpoint(room.room_id)
             if checkpoint is not None and auth_user.user_id in checkpoint.participant_user_ids:
                 campaign_runtime.STRATEGY_STORE.get_campaign_for_user(checkpoint.campaign_id, auth_user.user_id)

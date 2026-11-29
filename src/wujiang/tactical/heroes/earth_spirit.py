@@ -428,23 +428,29 @@ class MagneticGripSkill(RockTargetSkill):
 
 class MagnetizedStatus(StatusEffect):
     def __init__(self, source: Unit) -> None:
-        super().__init__("磁化", "施术方轮末失最大血1/4；临残岩延长2轮，最多8轮。",
-                         duration=1, tick_scope="any_turn_end")
+        super().__init__("磁化", "被磁化单位自己的轮末失最大血1/4；施术方轮末临残岩延长2轮，最多8轮。",
+                         duration=1, tick_scope="owner_turn_end")
         self.source_unit_id = source.unit_id
         self.source_player_id = source.player_id
 
-    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
+    def on_owner_turn_end(self, battle: Battle) -> None:
         source = battle.units.get(self.source_unit_id)
         target = self.owner
-        if source is None or target is None or not target.alive or ended_player_id != self.source_player_id:
+        if target is None or not target.alive:
             return
         battle.resolve_damage(DamageContext(source=source, target=target, attack_power=0,
             raw_damage=target.max_health / 4, is_skill=True, from_field_effect=True,
             action_name="磁化轮末", tags={"skill", "spirit_magnetize", "periodic"}))
-        if target.alive and target.position is not None and source is not None and battle.unit_belongs_to_current_turn(source):
-            if any(rock.cell.distance_to(target.position) <= 1 for rock in remnants_for(battle, source, ROCK)):
-                self.duration = min(8, self.duration + 2)
-            self.decrement(battle)
+        self.decrement(battle)
+
+    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
+        source = battle.units.get(self.source_unit_id)
+        target = self.owner
+        if (source is None or target is None or not target.alive or target.position is None
+                or not battle.unit_belongs_to_current_turn(source)):
+            return
+        if any(rock.cell.distance_to(target.position) <= 1 for rock in remnants_for(battle, source, ROCK)):
+            self.duration = min(8, self.duration + 2)
 
 
 class MagnetizeSkill(Skill):

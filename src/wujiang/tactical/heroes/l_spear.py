@@ -25,8 +25,8 @@ class LAttackMobility(Trait):
         if actor is self.owner:
             self.extra_moves += 1
 
-    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
-        if self.owner is not None and ended_player_id == self.owner.player_id:
+    def on_owner_turn_end(self, battle: Battle) -> None:
+        if self.owner is not None:
             self.extra_moves = 0
 
 

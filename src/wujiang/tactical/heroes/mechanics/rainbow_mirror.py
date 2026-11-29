@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from wujiang.tactical.heroes.ai_candidate_plan import RANKED_CANDIDATES
+from wujiang.tactical.heroes.ai_candidate_plan import SkillCandidatePlan
 from wujiang.tactical.heroes.ai_candidate_plan import TargetDestinationCandidates
 
 from typing import Any
@@ -30,11 +30,16 @@ class RainbowMirrorNoMoveStatus(FlagStatus):
 
 class RainbowMirrorSkill(TargetDestinationCandidates, Skill):
     is_displacement_skill = True
-    ai_candidate_plan = RANKED_CANDIDATES
+    ai_candidate_plan = SkillCandidatePlan(prefilter_limit=24, prefilter_positive=True, score_shortlist=True)
     requires_direct_unit_target_line = False
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        return context.r17_effect_score(self)
+        from wujiang.tactical.heroes.ai_heuristics import displacement_score
+        return displacement_score(context,self)
+
+    def ai_prefilter_score(self,battle,actor,payload,shared):
+        from wujiang.tactical.heroes.ai_heuristics import displacement_prefilter
+        return displacement_prefilter(battle,actor,payload)
 
     def __init__(self) -> None:
         super().__init__("rainbow_mirror", "彩虹镜", "普通技能：费 0.5 魔；将一个本回合未实际移动的己方单位移至自身周围，当前全局回合不能普通移动。", mana_cost=0.5, target_mode="ally")
@@ -128,7 +133,29 @@ class FriendlyMirrorStatus(StatusEffect):
 
 class FriendlyMirrorSkill(Skill):
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        return context.shared.friendly_mirror_score(context)
+        from wujiang.tactical.heroes.ai_heuristics import local_threats, pressure_damage
+        battle, actor = context.battle, context.actor
+        if actor.has_status("友好镜"):
+            return -1000.0
+        with context.probe_rollback():
+            threats = local_threats(battle, actor, context.is_damaging_skill, minimum_attack=3)
+            prevented = pressure_damage(battle, actor, threats, minimum_attack=3)
+            if prevented <= 0:
+                return -1000.0
+            try:
+                queued = battle.build_queued_action(context.payload)
+                battle.resolving_action = queued
+                self.execute(battle, actor, queued.payload)
+            except (ActionError, KeyError, ValueError, TypeError):
+                return -1000.0
+            if not actor.has_status("友好镜"):
+                return -1000.0
+            score = min(actor.max_health * 2, prevented) * 100.0
+            if prevented >= actor.current_hp:
+                score += 90.0
+            if score < context.profile.once_per_battle_threshold:
+                score -= 32.0
+            return score if score > 0 else -1000.0
 
     def __init__(self) -> None:
         super().__init__("friendly_mirror", "友好镜", "大招：一场战斗一次；5 轮内不受当前攻击 3 以上单位的普攻和技能伤害。", max_uses_per_battle=1, target_mode="self")

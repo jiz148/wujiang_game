@@ -84,7 +84,7 @@ class BasicAttackImmunityTrait(Trait):
             return
         if ctx.target.unit_id != owner.unit_id or ctx.source.player_id == owner.player_id:
             return
-        if ctx.is_skill or "attack" not in ctx.tags:
+        if ctx.is_skill or "attack" not in ctx.tags or ctx.ignore_physical_immunity:
             return
         ctx.cancelled = True
         ctx.reason = f"{owner.name} 物免，免疫普攻伤害和附带效果。"

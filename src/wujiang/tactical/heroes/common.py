@@ -677,6 +677,11 @@ class InvincibleUntilActionStatus(StatusEffect):
             return
         if action_type not in {"attack", "skill"}:
             return
+        if action_type == "skill" and getattr(
+            self.owner.skill_map().get(str(payload.get("skill_code") or "")),
+            "preserves_stealth_on_use", False,
+        ):
+            return
         if action_type == "attack" and (
             self.bonus_attack_on_attack_break != 0 or self.ignore_shield_on_attack_break
         ):
@@ -723,7 +728,8 @@ class FlyingTrait(Trait):
         if native:
             owner.has_flying = (not suppressed and not owner.innate_traits_suppressed()) or temporary
             owner.ignore_units_while_moving = owner.has_flying or any(
-                getattr(trait, "grants_pass_through", False) for trait in owner.traits)
+                getattr(trait, "grants_pass_through", False) for trait in owner.traits
+                if not owner.innate_traits_suppressed())
 
 
 class OverhealTrait(Trait):
@@ -740,10 +746,8 @@ class BlockCounterTrait(Trait):
     def __init__(self) -> None:
         super().__init__("可格挡反击", "拥有格挡与反击两个连锁速度 2 的行动。")
 
-    def bind(self, owner: HeroUnit) -> "BlockCounterTrait":
-        super().bind(owner)
-        owner.has_block_counter = True
-        return self
+    def grants_block_counter(self, battle: Battle, unit: Unit) -> bool:
+        return unit is self.owner
 
 
 class StationaryRecoveryTrait(Trait):
@@ -1139,7 +1143,7 @@ class MultiTargetChainShieldSkill(Skill):
             unit
             for unit in battle.effect_units(battle.player_units(actor.player_id))
             if unit.position is not None
-            and not battle.effect_recipient(unit).direct_effects_blocked()
+            and battle.effect_recipient(unit).can_gain_new_shields()
             and not battle.effect_recipient(unit).skill_non_damage_effects_blocked()
             and actor.position is not None
             and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())
@@ -1189,6 +1193,8 @@ class MultiTargetChainShieldSkill(Skill):
 
     def affordable_target_limit(self, battle: Battle, actor: HeroUnit,
                                 queued_action: Optional[QueuedAction] = None) -> int:
+        if self.extra_turn_use_provider(battle, actor) is not None:
+            return 99
         multiplier = (
             max(0.0, float(queued_action.payload.get("reaction_mana_multiplier", 1.0) or 1.0))
             if queued_action is not None else 1.0
@@ -1215,6 +1221,8 @@ class MultiTargetChainShieldSkill(Skill):
         actor: HeroUnit,
         payload: Optional[dict[str, Any]] = None,
     ) -> float:
+        if self.extra_turn_use_provider(battle, actor) is not None:
+            return 0.0
         if payload is None or (not payload.get("target_unit_id") and not payload.get("target_unit_ids")):
             target_count = 1
         else:
@@ -1290,7 +1298,7 @@ class MultiTargetChainShieldSkill(Skill):
 
     def apply_shields(self, battle: Battle, actor: HeroUnit, targets: list[HeroUnit]) -> None:
         for target in battle.effect_units(targets):
-            if target.direct_effects_blocked() or target.skill_non_damage_effects_blocked():
+            if not target.can_gain_new_shields() or target.skill_non_damage_effects_blocked():
                 continue
             if battle.destroy_clone_for_skill_effect(target, source=actor, action_name=self.name):
                 continue
@@ -1671,9 +1679,14 @@ class KnockbackSkill(Skill):
 
     def react(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any], queued_action: QueuedAction) -> None:
         center = battle.reaction_proxy_target(actor, queued_action) or actor
-        center.shields += 1
-        battle.record_skill_effect(center)
-        battle.log(f"{center.name} 通过震开获得了 1 层护盾。")
+        self.apply_from_center(battle, center)
+
+    def apply_from_center(self, battle: Battle, center: HeroUnit) -> None:
+        """Apply 震开 from an explicit center when granted by another skill."""
+        if center.can_gain_new_shields():
+            center.shields += 1
+            battle.record_skill_effect(center)
+            battle.log(f"{center.name} 通过震开获得了 1 层护盾。")
         if center.position is None:
             return
         actor_cells = battle.unit_cells(center)
@@ -2144,7 +2157,7 @@ class PassiveProtectionSkill(MultiTargetChainShieldSkill):
         if queued_action.source_player_id == actor.player_id:
             return False, "只能对敌方动作连锁。"
         proxy = battle.reaction_proxy_target(actor, queued_action)
-        if proxy is not None and proxy.direct_effects_blocked():
+        if proxy is not None and not proxy.can_gain_new_shields():
             return False, "目标不受护盾效果影响。"
         if proxy is None:
             return False, "当前动作没有影响到自己。"
@@ -2152,7 +2165,7 @@ class PassiveProtectionSkill(MultiTargetChainShieldSkill):
 
     def apply_shields(self, battle: Battle, actor: HeroUnit, targets: list[HeroUnit]) -> None:
         for target in targets:
-            if target.direct_effects_blocked():
+            if not target.can_gain_new_shields():
                 continue
             target.shields += self.shield_amount
             target.protection_shields += self.shield_amount
@@ -2198,6 +2211,9 @@ class PassiveEvasionSkill(Skill):
         destination = context.destination()
         if destination is None:
             return -5.0
+        if any(component.evasion_stays_in_place(context.battle, context.actor)
+               for component in context.actor.iter_components()):
+            return -1000.0
         if context.destination_still_targeted(destination):
             return -50.0
         skill_context = context.skill_context(self.code)
@@ -2208,12 +2224,18 @@ class PassiveEvasionSkill(Skill):
         if (actor.position is None or actor.cannot_move or getattr(actor, "attached_to_unit_id", None)
                 or getattr(actor, "standable_terrain", False)):
             return []
-        if battle.unit_in_weather("沙尘", actor):
+        from wujiang.tactical.heroes.mechanics.weather_benefit import ignores_adverse_weather
+        if battle.unit_in_weather("沙尘", actor) and not ignores_adverse_weather(battle, actor, "沙尘"):
             return []
+        if any(component.evasion_stays_in_place(battle, actor)
+               for component in actor.iter_components()):
+            return [actor.position]
         cells = battle.reachable_positions(
             actor, max_distance=1, exact_distance=1, straight_only=True, ignore_units=True,
         )
-        return sorted(cells, key=lambda cell: (cell.y, cell.x))
+        return sorted((cell for cell in cells
+                       if battle.terrain_step_allowed(actor, actor.position, cell)),
+                      key=lambda cell: (cell.y, cell.x))
 
     def declared_reaction_landing_valid(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
         return payload_position(payload) in self.evade_cells(battle, actor)
@@ -2253,16 +2275,17 @@ class PassiveEvasionSkill(Skill):
         if destination not in self.evade_cells(battle, actor):
             raise ActionError("该位置不能用于回避。")
         original_recipient_id = battle.effect_recipient(actor).unit_id
-        battle.move_unit(
-            actor,
-            destination,
-            via_skill=True,
-            straight_only=True,
-            ignore_units=True,
-            triggered_by_reaction=True,
-            max_distance=1,
-            tags={"evasion"},
-        )
+        if destination != actor.position:
+            battle.move_unit(
+                actor,
+                destination,
+                via_skill=True,
+                straight_only=True,
+                ignore_units=True,
+                triggered_by_reaction=True,
+                max_distance=1,
+                tags={"evasion"},
+            )
         if queued_action.action_type == "attack":
             evaded = queued_action.payload.setdefault("evaded_unit_ids", [])
             if actor.unit_id not in evaded:
@@ -2270,7 +2293,7 @@ class PassiveEvasionSkill(Skill):
             completed = queued_action.payload.setdefault("completed_evasion_unit_ids", [])
             if original_recipient_id not in completed:
                 completed.append(original_recipient_id)
-        battle.log(f"{actor.name} 使用回避离开了原定目标格。")
+        battle.log(f"{actor.name} 使用回避{'离开原定目标格' if destination != actor.position else '，但没有位移'}。")
 
     def reaction_preview(self, battle: Battle, actor: HeroUnit, queued_action: QueuedAction) -> dict[str, Any]:
         cells = self.evade_cells(battle, actor)
@@ -2470,7 +2493,8 @@ class StealthSkill(SelfBuffSkill):
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if battle.unit_in_weather("沙尘", actor):
+        from wujiang.tactical.heroes.mechanics.weather_benefit import ignores_adverse_weather
+        if battle.unit_in_weather("沙尘", actor) and not ignores_adverse_weather(battle, actor, "沙尘"):
             return False, "沙尘天气中不能使用隐身。"
         return True, ""
 

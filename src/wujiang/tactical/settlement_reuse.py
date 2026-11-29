@@ -23,7 +23,7 @@ from wujiang.tactical.prediction import _session, direct_scoring, note
 _SKILLS, _COMPONENTS, _FIELDS = {}, set(), set()
 _PROJECTION = ContextVar('independent_area_recipient', default=None)
 _MISSING = object()
-CONTRACT_DIGEST = 'c646cbb0419c3bb945375929085ffcaf79520be952607a2f9439d1c5d3c9c07e'
+CONTRACT_DIGEST = '2422da2bd2bb852621e32a4bfe605b2cbd2d9f29939c1f88fac6465ca5b3bfa2'
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,8 +111,9 @@ def contract_functions():
     from wujiang.tactical.direct_checkpoint import DirectSnapshot,direct_checkpoint
     from wujiang.tactical.query_purity import ReadonlyQueries,position_queries_readonly
     from wujiang.tactical.rooms.ai_mobility_effect_scoring import _PositionBaselineRequest
+    from wujiang.tactical.owned_checkpoint import StoredRuntimeProof,stored_runtime_proof
     from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
-    roots = [guard_damage,resolve_area_damage, maybe_queue_jade_reactive_bonus,direct_checkpoint,ai_probe_rollback,position_queries_readonly,
+    roots = [guard_damage,resolve_area_damage, maybe_queue_jade_reactive_bonus,direct_checkpoint,ai_probe_rollback,position_queries_readonly,stored_runtime_proof,
         AILateTacticalScoring.r23_action_state, AILateTacticalScoring.r23_action_delta,
         AILateTacticalScoring.r23_paid_skill_value, AIMobilityEffectScoring.reviewed_r18_effect_score,
         AIMobilityEffectScoring._r18_damage_unit_value, AIWeatherAndThreatScoring.hostile_unit_value,
@@ -132,7 +133,7 @@ def contract_functions():
         'prepay_skill_resources','resolve_damage'))
     for cls in (core.Unit, core.Skill, core.BattleComponent, core.StatusEffect,
                 core.BattleFieldEffect, core.SummaryDamageRule, core.DamageContext, core.QueuedAction, core.Position,
-                stat_queries.StatView, stat_queries.StatBatch, AreaDamageSpec, _AreaRecipientIndex,DamageImpact,DamageProbeService,DirectSnapshot,ReadonlyQueries,_PositionBaselineRequest,
+                stat_queries.StatView, stat_queries.StatBatch, AreaDamageSpec, _AreaRecipientIndex,DamageImpact,DamageProbeService,DirectSnapshot,ReadonlyQueries,_PositionBaselineRequest,StoredRuntimeProof,
                 *_SKILLS, *_COMPONENTS, *_FIELDS,*probe_components):
         roots.extend(_functions(cls))
     roots.extend(f for f in vars(direct_expectation).values() if type(f) is FunctionType)
@@ -169,7 +170,7 @@ def contract_functions():
 @lru_cache(maxsize=1)
 def _contracts():
     try:
-        raw = Path(__file__).with_name('settlement_contracts.json').read_bytes()
+        raw = Path(__file__).with_name('settlement_contracts_20261128_runtime.json').read_bytes()
         value = json.loads(raw)
         if hashlib.sha256(raw).hexdigest() == CONTRACT_DIGEST and value['version'] == 1:
             return value['codes']

@@ -24,7 +24,7 @@ def _rng(battle: Battle) -> random.Random:
 
 @independent_area_component
 @readonly_query_methods('modify_attack_actions_per_turn', 'modify_normal_move_actions_per_turn',
-    'modify_normal_move_distance', 'modify_targeting_range')
+    'modify_normal_move_distance', 'modify_targeting_range',position_independent=('modify_targeting_range',))
 class EquipmentStatus(StatusEffect):
     def __init__(self, code: str, attributes: str, effect: str) -> None:
         super().__init__(f"装备·{code}", f"{attributes}；{effect}")

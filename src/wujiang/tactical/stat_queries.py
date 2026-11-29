@@ -21,15 +21,18 @@ _LEDGER_FIELDS = ('current_hp', 'current_mana', 'shields', 'temporary_shields',
 
 class StatDependencies:
     """A reviewed modifier reads only these scalar fields and owner fields."""
-    def __init__(self, function, fields, owner_fields):
+    def __init__(self, function, fields, owner_fields, position_independent=False):
         self.function, self.code = function, function.__code__
         self.fields, self.owner_fields = tuple(fields), tuple(owner_fields)
+        self.position_independent=position_independent
 
     def matches(self, function):
         return function is self.function and function.__code__ is self.code
 
 
-def stat_dependencies(*fields, owner_fields=(), query_only=False):
+def stat_dependencies(*fields, owner_fields=(), query_only=False, position_independent=False):
+    if type(position_independent) is not bool:
+        raise TypeError('Position independence must be an explicit boolean')
     def declare(function):
         if (type(function) is not FunctionType or function.__closure__ or function.__defaults__
                 or function.__kwdefaults__ or function.__code__.co_argcount != 3
@@ -38,7 +41,7 @@ def stat_dependencies(*fields, owner_fields=(), query_only=False):
         if any(type(n) is not str or not n.isidentifier() for n in (*fields, *owner_fields)):
             raise TypeError('Plain dependency fields are required')
         setattr(function, '_readonly_stat_dependencies' if query_only else '_stat_dependencies',
-                StatDependencies(function, fields, owner_fields))
+                StatDependencies(function, fields, owner_fields, position_independent))
         return function
     return declare
 
@@ -100,6 +103,13 @@ class StatView:
         for part in parts:
             self.add_fields(part, ('provided_components', 'projected_trait_for', 'modify_stat',
                                    'modify_received_stat_change', 'suppresses_innate_traits', 'owner'))
+            if isinstance(part, core.StatusEffect):
+                self.add_fields(part, ('finalize_stat', 'stat_modifiers_suppressed'))
+                if part.stat_modifiers_suppressed:
+                    raise UnsupportedStat()
+                if ('finalize_stat' in vars(part)
+                        or _raw(type(part), 'finalize_stat') is not core.StatusEffect.finalize_stat):
+                    raise UnsupportedStat()
             if any(name in vars(part) for name in ('provided_components', 'projected_trait_for', 'modify_stat', 'modify_received_stat_change')):
                 raise UnsupportedStat()
             for name in ('provided_components', 'projected_trait_for', 'modify_received_stat_change'):

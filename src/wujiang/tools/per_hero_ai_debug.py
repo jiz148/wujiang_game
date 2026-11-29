@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from wujiang.tactical.heroes.registry import list_heroes
+from wujiang.tactical.heroes.registry import create_hero, list_heroes
 from wujiang.tools.batch_match_audit import HIGH_SIGNAL_CATEGORIES, read_jsonl
 from wujiang.tools.match_audit import DEFAULT_MAX_STEPS, parse_roster, sanitize_label, write_json, write_jsonl
 from wujiang.tactical.rooms import ai as ai_policy
@@ -103,10 +103,19 @@ def run_per_hero_ai_debug(
     label: Optional[str] = None,
     resume: bool = False,
     progress: bool = False,
+    include_unlisted_targets: bool = False,
 ) -> PerHeroDebugResult:
     catalog = public_hero_catalog()
-    heroes_by_code = {str(hero["code"]): hero for hero in catalog}
     target_codes = [str(code).strip() for code in targets if str(code).strip()]
+    if include_unlisted_targets:
+        known = {str(hero["code"]) for hero in catalog}
+        for code in target_codes:
+            if code in known:
+                continue
+            unit = create_hero(code, 1)
+            catalog.append({"code": code, "name": unit.name})
+            known.add(code)
+    heroes_by_code = {str(hero["code"]): hero for hero in catalog}
     if not target_codes:
         target_codes = [str(hero["code"]) for hero in catalog]
     plan = build_per_hero_match_plan(target_codes, heroes_by_code.keys(), seed=seed, matches_per_hero=matches_per_hero)

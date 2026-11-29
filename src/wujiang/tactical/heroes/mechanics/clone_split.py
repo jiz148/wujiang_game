@@ -9,6 +9,7 @@ from wujiang.tactical.engine.core import HeroUnit
 from wujiang.tactical.engine.core import Position
 from wujiang.tactical.engine.core import Skill
 from wujiang.tactical.engine.core import Stats
+from wujiang.tactical.engine.core import StatusEffect
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.engine.core import Unit
 from wujiang.tactical.heroes.base import AbstractHero
@@ -19,24 +20,83 @@ from wujiang.tactical.prediction import expected_local
 from wujiang.tactical.prediction import random
 
 
-def maybe_swap_new_clones(battle: Battle, actor: HeroUnit, clones: list["StandardCloneSummon"]) -> bool:
-    """Each summon has a chance to leave its source in place or exchange it."""
-    if not clones or actor.position is None:
+class CloneHealthLinkStatus(StatusEffect):
+    """Keep a copy's real HP aligned with its source after summoning."""
+
+    negative_effect = False
+    hidden = True
+    internal_clone_link = True
+
+    def __init__(self) -> None:
+        super().__init__("分身血量同步", "以本单位为模板的分身或复制体真实血量随本体变化。")
+        self.clone_ids: set[str] = set()
+
+    def on_owner_hp_changed(self, battle: Battle, previous: float, current: float) -> None:
+        source = self.owner
+        if source is None:
+            return
+        retained = set()
+        for clone_id in self.clone_ids:
+            clone = battle.units.get(clone_id)
+            if clone is None or not clone.alive or clone.banished:
+                continue
+            clone.max_health = source.max_health
+            clone.current_hp = current
+            if current <= 0:
+                clone.alive = False
+            retained.add(clone_id)
+        self.clone_ids = retained
+
+
+def link_clone_health(battle: Battle, source: Unit, clone: Unit) -> None:
+    """Bind a copy to its source without changing its action or damage rules."""
+    if not getattr(clone, "sync_health_with_source", False):
+        return
+    link = next((status for status in source.statuses
+                 if isinstance(status, CloneHealthLinkStatus)), None)
+    if link is None:
+        link = CloneHealthLinkStatus()
+        source.statuses.append(link.bind(source))
+    link.clone_ids.add(clone.unit_id)
+    clone.max_health = source.max_health
+    clone.current_hp = source.current_hp
+
+
+def maybe_swap_new_clones(battle: Battle, actor: HeroUnit, clones: list[Unit],
+                          *, actual_position: Position | None = None,
+                          allow_existing_without_new: bool = False) -> bool:
+    """After a clone summon, optionally exchange with any allied same-name clone."""
+    for clone in clones:
+        link_clone_health(battle, actor, clone)
+    if (not clones and not allow_existing_without_new) or actor.position is None:
         return False
-    original = actor.position
+    original = actual_position or actor.position
+    candidates = sorted((unit for unit in battle.all_units()
+                         if unit is not actor and unit.player_id == actor.player_id
+                         and unit.name == actor.name and unit.alive and not unit.banished
+                         and unit.position is not None
+                         and (unit.is_clone or getattr(unit, "counts_as_clone_for_swap", False))
+                         and battle.can_place_unit(actor, unit.position, ignore=unit, mover=actor)
+                         and battle.can_place_unit(unit, original, ignore=actor, mover=unit)),
+                        key=lambda unit: unit.unit_id)
+    if not candidates:
+        return False
     if direct_scoring():
         actor._ai_expected_positions = ((original, 0.5), *(
-            (clone.position, 0.5 / len(clones)) for clone in clones))
+            (clone.position, 0.5 / len(candidates)) for clone in candidates))
         return False
     if not battle.roll_chance(0.5, action_name="分身制造换位判定"):
         return False
-    chosen = battle.choose_random(clones, action_name="分身制造换位对象")
+    chosen = battle.choose_random(candidates, action_name="分身制造换位对象")
     actor.position, chosen.position = chosen.position, original
+    if actual_position is not None and hasattr(actor, "_resolution_actual_position"):
+        actor._resolution_actual_position = actor.position
     return True
 
 
 class StandardCloneSummon(AbstractHero):
     hero_code = "standard_clone"
+    sync_health_with_source = True
     hero_name = "分身"
     role = "分身"
     attribute = ""
@@ -134,7 +194,7 @@ class SplitSkill(Skill):
         super().__init__(
             "split",
             "分身",
-            "普通技能：费 1.5 魔，每回合最多 1 次，在范内制造 3 个分身；本体本回合不能继续行动，分身登场当回合不能行动，随机决定是否与一个新分身交换位置。",
+            "普通技能：费 1.5 魔，每回合最多 1 次，在范内制造 3 个分身；本体本回合不能继续行动，分身登场当回合不能行动，随机决定是否与全场一个己方同名分身交换位置。",
             mana_cost=1.5,
             max_uses_per_turn=1,
             target_mode="cell",
@@ -203,7 +263,7 @@ class SplitSkill(Skill):
         exchanged = maybe_swap_new_clones(battle, actor, clones)
         actor.turn_ready = False
         battle.log(f"{actor.name} 使用分身制造了 {self.clone_count} 个分身，"
-                   + ("并与其中一个新分身交换了位置。" if exchanged else "本体留在原位。"))
+                   + ("并与一个己方同名分身交换了位置。" if exchanged else "本体留在原位。"))
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
         return {

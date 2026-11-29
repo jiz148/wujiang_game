@@ -170,6 +170,7 @@ class SynergyLittleDemon(AbstractHero):
         return [LittleDemonArmorBreak()]
 
 
+@readonly_query_methods('ignores_direct_unit_target_line')
 class SynergyTurretLine(Trait):
     def __init__(self) -> None:
         super().__init__("机甲炮塔瞄准", "可普攻选中范内任意格，不要求对准。")
@@ -231,7 +232,7 @@ class SynergyStatus(StatusEffect):
     def provided_components(self) -> tuple[Skill, ...]:
         return (self.pierce,) if self.pierce is not None and self.owner is not None and not (self.owner.is_summon or self.owner.is_clone) else ()
 
-    @stat_dependencies('category', 'key', 'tier', 'owner')
+    @stat_dependencies('category', 'key', 'tier', 'owner', position_independent=True)
     def modify_stat(self, stat_name: str, value: float) -> float:
         owner = self.owner
         if self.category == "role" and self.key == "刺客" and stat_name == "speed":

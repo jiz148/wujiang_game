@@ -9,7 +9,7 @@ import { renderGate } from '../platform/gate.js';
 import { refreshResumableTutorial, renderHomeFlow } from '../platform/home.js';
 import { renderMenu } from '../platform/menu.js';
 import { renderSettings } from '../platform/settings.js';
-import { clearStrategyState, refreshStrategyCampaigns } from '../strategic/api.js';
+import { clearStrategyState } from '../strategic/api.js';
 import { renderRecentMatches } from '../strategic/ui-base.js';
 import { isRoomConfigControlActive, isStrategyControlActive, renderProfileModal, renderStrategyPanel } from '../strategic/workbench.js';
 import { renderActionForecast, renderActionPanel, renderArmyOrderBar, renderBattleEffects, renderBattleTurnBanner, renderBoard, renderBoardOverlays, renderChainPanel, renderGameOverOverlay, renderHoverCard, renderLogs, renderRoomActionButtons, renderScreens, renderSelectedCard, renderSidebarPanels, renderTargetCancelButton, renderTargetCompleteButton, renderUnitStrip } from '../tactical/battle-ui.js';
@@ -178,9 +178,7 @@ export async function refreshState({ preserveScreen = true } = {}) {
       state.replayOmniscient = false;
       state.playerToken = "";
       await refreshResumableTutorial();
-      if (userLoggedIn()) {
-        await refreshStrategyCampaigns({ renderAfter: false });
-      } else {
+      if (!userLoggedIn()) {
         clearStrategyState();
       }
       syncScreen({ preferBattle: false });

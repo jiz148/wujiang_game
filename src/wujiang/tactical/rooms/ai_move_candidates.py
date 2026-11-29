@@ -9,6 +9,7 @@ from wujiang.tactical.heroes.ai_policy import AIReactionCandidateContext
 from wujiang.tactical.heroes.ai_candidate_plan import DEFAULT_CANDIDATES
 from wujiang.tactical.rooms.ai_targets import living_hostile_combatants
 from wujiang.tactical.rooms.ai_formation_scoring import offensive_positioning_plan
+from wujiang.tactical.rooms.ai_acceleration import ordered_move_candidates
 
 if TYPE_CHECKING:
     from wujiang.tactical.rooms.ai import AICandidate, DifficultyProfile
@@ -77,6 +78,7 @@ class MoveCandidateBuilder:
         return shortlist[:self.services.FAST_AI_MOVE_LIMIT]
 
 
+    @ordered_move_candidates
     def build_move_candidates(self,
         battle: Battle,
         actor: Unit,
@@ -88,6 +90,28 @@ class MoveCandidateBuilder:
         role = self.services.hero_style(actor)
         current_score = self.services.score_move_destination(battle, actor, actor.position, role, profile) if actor.position is not None else 0.0
         candidates: list[self.services.AICandidate] = []
+        selection = (action.get("preview") or {}).get("selection") or {}
+        if selection.get("mode") == "pattern_cells":
+            enemies = [unit for unit in battle.enemy_units(actor.player_id)
+                       if unit.alive and not unit.banished and unit.position is not None
+                       and not unit.is_stealthed()]
+            for pattern in selection.get("patterns", []):
+                if len(pattern) != 2:
+                    continue
+                source, destination = (Position(int(cell["x"]), int(cell["y"]))
+                                       for cell in pattern)
+                payload = {"type": "move", "unit_id": actor.unit_id,
+                           "source_cell": [source.to_dict()],
+                           "x": destination.x, "y": destination.y}
+                before = min((source.distance_to(cell) for enemy in enemies
+                              for cell in battle.unit_cells(enemy)), default=0)
+                after = min((destination.distance_to(cell) for enemy in enemies
+                             for cell in battle.unit_cells(enemy)), default=0)
+                score = (before - after) * 12.0 - source.distance_to(destination) * 0.2
+                candidates.append(self.services.AICandidate(
+                    payload=payload, score=score,
+                    summary=f"move-cell:{source.x},{source.y}->{destination.x},{destination.y}"))
+            return sorted(candidates, key=lambda candidate: candidate.score, reverse=True)[:12]
         move_policy = getattr(actor, "ai_policy", None)
         if move_policy is not None:
             candidates.extend(move_policy.extra_normal_move_candidates(
@@ -109,6 +133,13 @@ class MoveCandidateBuilder:
                 unit_scorer = getattr(actor, "ai_normal_move_candidate_score", None)
                 if callable(unit_scorer) and score is not None:
                     score = unit_scorer(battle, cell, profile, score, self.services)
+                if score is not None:
+                    for component in actor.iter_components():
+                        scorer = getattr(component, "ai_normal_move_candidate_score", None)
+                        if callable(scorer):
+                            score = scorer(battle, cell, profile, score, self.services)
+                            if score is None:
+                                break
             except ActionError:
                 continue
             if score is None:

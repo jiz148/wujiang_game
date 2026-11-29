@@ -14,7 +14,12 @@ from wujiang.tactical.engine.core import Skill
 from wujiang.tactical.engine.core import StatusEffect
 from wujiang.tactical.engine.core import TargetContext
 from wujiang.tactical.engine.core import Trait
+from wujiang.tactical.engine.core import Unit
 from wujiang.tactical.prediction import random
+from wujiang.tactical.heroes.mechanics.water_weather import (
+    water_weather_pass_through, water_weather_power, water_weather_stat,
+)
+from wujiang.tactical.heroes.mechanics.weather_benefit import accepts_favorable_weather
 
 
 def weather_race_eligible(unit: HeroUnit, race: str) -> bool:
@@ -34,7 +39,8 @@ class RacialWeatherEffect(BattleFieldEffect):
     def eligible(self, battle: Battle, unit: HeroUnit, name: str) -> bool:
         return (battle.canonical_weather_name(getattr(self, "weather_name", "")) == name
                 and unit.alive and unit.position is not None and not unit.banished
-                and weather_race_eligible(unit, "恶魔" if name == "万魔殿" else "天使")
+                and (weather_race_eligible(unit, "恶魔" if name == "万魔殿" else "天使")
+                     or accepts_favorable_weather(battle, unit, name))
                 and battle.weather_effect_applies(self, unit))
 
     def modify_unit_stat(self, battle: Battle, unit: HeroUnit, stat_name: str, value: float) -> float:
@@ -107,21 +113,23 @@ class WetlandGrasslandEffect(RacialWeatherEffect):
     def __init__(self) -> None:
         super().__init__("湿地草原", "双方当前等级1的武将本体普攻和反击破魔；技能与召唤物不因此破魔。")
 
-    @staticmethod
-    def eligible_hero(actor: HeroUnit) -> bool:
+    def eligible_hero(self, battle: Battle, actor: HeroUnit) -> bool:
         return (isinstance(actor, HeroUnit) and not actor.is_summon and not actor.is_clone
-                and not is_army_soldier(actor) and actor.level == 1)
+                and not is_army_soldier(actor)
+                and (actor.level == 1
+                     or (battle.weather_effect_applies(self, actor)
+                         and accepts_favorable_weather(battle, actor, self.weather_name))))
 
     def basic_attack_payload_metadata(self, battle: Battle, actor: HeroUnit,
                                       payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        return {"ignore_shield": True} if self.eligible_hero(actor) else {}
+        return {"ignore_shield": True} if self.eligible_hero(battle, actor) else {}
 
     def on_targeted(self, battle: Battle, ctx: TargetContext) -> None:
-        if not ctx.is_skill and not ctx.from_field_effect and "attack" in ctx.tags and self.eligible_hero(ctx.actor):
+        if not ctx.is_skill and not ctx.from_field_effect and "attack" in ctx.tags and self.eligible_hero(battle, ctx.actor):
             ctx.ignore_shield = True
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        if ctx.source is not None and not ctx.is_skill and not ctx.from_field_effect and "attack" in ctx.tags and self.eligible_hero(ctx.source):
+        if ctx.source is not None and not ctx.is_skill and not ctx.from_field_effect and "attack" in ctx.tags and self.eligible_hero(battle, ctx.source):
             ctx.ignore_shield = True
 
     def merge_into_existing(self, battle: Battle, existing_effects: list[BattleFieldEffect]) -> bool:
@@ -135,6 +143,18 @@ class WetlandGrasslandEffect(RacialWeatherEffect):
 class SimpleGlobalWeatherEffect(RacialWeatherEffect):
     global_weather = True
 
+    def modify_unit_stat(self, battle: Battle, unit: HeroUnit,
+                         stat_name: str, value: float) -> float:
+        return water_weather_stat(self, battle, unit, stat_name,
+                                  super().modify_unit_stat(battle, unit, stat_name, value))
+
+    def grants_pass_through_to(self, battle: Battle, unit: Unit) -> bool:
+        return water_weather_pass_through(self, battle, unit)
+
+    def on_after_damage_modifiers(self, battle: Battle, ctx: DamageContext) -> None:
+        super().on_after_damage_modifiers(battle, ctx)
+        water_weather_power(self, battle, ctx)
+
     def __init__(self, weather_name: str, *, duration: int | None = None, marker: str | None = None) -> None:
         self.weather_name = weather_name
         self._marker = marker or weather_name[:1]
@@ -145,6 +165,8 @@ class SimpleGlobalWeatherEffect(RacialWeatherEffect):
     def merge_into_existing(self, battle: Battle, existing_effects: list[BattleFieldEffect]) -> bool:
         for effect in existing_effects:
             if battle.canonical_weather_name(getattr(effect, "weather_name", "")) != battle.canonical_weather_name(self.weather_name):
+                continue
+            if not getattr(effect, "mergeable_weather", True):
                 continue
             if self.duration is not None:
                 effect.duration = max(int(effect.duration or 0), self.duration)

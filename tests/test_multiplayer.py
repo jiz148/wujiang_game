@@ -613,6 +613,35 @@ class MultiplayerRoomTests(unittest.TestCase):
         self.assertIsNotNone(room.pending_simulation_action)
         self.assertTrue(str(room.pending_simulation_action["reason"]).startswith("ai_"))
 
+    def test_destroyed_choice_owner_still_routes_to_ai_seat(self) -> None:
+        room, _, host_token = self.registry.create_room("Alice")
+        room.set_seat_controller(host_token, 2, "ai")
+        room.select_hero(host_token, "bard")
+        room.select_hero(host_token, "excel_r242", seat_id=2)
+        room.select_hero(host_token, "excel_r238", seat_id=2)
+        room.start_battle(host_token)
+        owner = next(unit for unit in room.battle.hero_units(2)
+                     if unit.hero_code == "excel_r242")
+        ally = next(unit for unit in room.battle.hero_units(2) if unit is not owner)
+        room.pending_simulation_action = None
+        owner.alive = False
+        owner.position = None
+        room.battle.units.pop(owner.unit_id)
+        room.battle.destroyed_units.append(owner)
+        room.battle.pending_damage_choice = {
+            "prompt_id": "damage-destroyed-owner", "unit_id": owner.unit_id,
+            "player_id": 2, "owner_seat_id": 2, "kind": "hell_sacrifice",
+            "action_name": "赤候牺牲", "damage": 0, "event_index": 0,
+            "stats": [], "options": [ally.unit_id], "decisions": [],
+            "choice_context": {}, "action_payload": {"type": "end_turn"},
+        }
+        self.assertIs(room._current_prompt_seat(), room.seats[2])
+        self.assertEqual(room.battle.to_public_dict()["input_player"], 2)
+        planned = room._next_ai_planned_action()
+        self.assertIsNotNone(planned)
+        self.assertEqual(planned[0]["type"], "damage_choice")
+        self.assertEqual(planned[0]["unit_id"], owner.unit_id)
+
     def test_ai_simulation_recovers_when_stale_skill_actor_left_battlefield_without_visible_log(self) -> None:
         room, _, host_token = self.registry.create_room("Alice")
         room.set_seat_count(host_token, 4)

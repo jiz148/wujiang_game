@@ -5,7 +5,8 @@ import random
 from typing import Any, Iterable, Optional
 
 from wujiang.tactical.engine.core import ActionError, Battle, Position, Unit
-from wujiang.tactical.heroes.ai_policy import object_owned_optional_choice
+from wujiang.tactical.heroes.ai_policy import object_owned_optional_choice, optional_choice_actor
+from wujiang.tactical.rooms.ai_reaction_candidates import object_owned_lightweight_reactions
 from wujiang.tactical.rooms.tendency.log import record_decision
 from wujiang.tactical.rooms.tendency.situation import Situation, build_situation
 
@@ -186,12 +187,19 @@ def choose_chain_reaction(
     for option in options:
         if not isinstance(option, dict):
             continue
+        code = str(option.get("action_code") or "")
+        skill = _skill_object(reactor, code)
+        if skill is not None:
+            ranked.extend(object_owned_lightweight_reactions(battle, reactor, queued, option))
+            for score, owned_payload in skill.ai_lightweight_reaction_candidates(battle, reactor, queued):
+                if score > 0 and skill.can_react_with_payload(battle, reactor, queued, owned_payload)[0]:
+                    ranked.append((score, owned_payload))
+        if getattr(skill, "ai_owned_reaction_only", False):
+            continue
         payload = _reaction_payload(battle, reactor, queued, option, threatened)
         if payload is None:
             continue
-        code = str(option.get("action_code") or "")
         score = _reaction_score(queued, code, threatened)
-        skill = _skill_object(reactor, code)
         if getattr(skill, "ai_reaction_shield", False):
             if queued.payload.get("ignore_shield"):
                 continue
@@ -397,7 +405,7 @@ def choose_damage_choice_action(battle: Battle) -> dict[str, Any]:
             "unit_id": unit_id,
             "target_unit_id": enemies[0] if enemies else options[0],
         }
-    if kind in {"optional_placement", "required_placement", "required_direction", "optional_heal_target", "optional_unit_selection", "required_unit_selection", "guardian_legacy"} and (actor := battle.units.get(unit_id)) is not None:
+    if kind in {"optional_placement", "required_placement", "required_direction", "required_option_selection", "optional_heal_target", "optional_unit_selection", "required_unit_selection", "optional_skill_use", "guardian_legacy"} and (actor := optional_choice_actor(battle, unit_id)) is not None:
         choice = object_owned_optional_choice(battle, actor, prompt)
         if choice is not None:
             return {"type": "damage_choice", "unit_id": unit_id, "target_unit_id": choice}
@@ -971,7 +979,7 @@ def _direction_toward_enemy(battle: Battle, actor: Unit, listed: list[Any]) -> A
 def _attack(battle: Battle, actor: Unit, snapshot: dict[str, Any]) -> Optional[dict[str, Any]]:
     for component in actor.iter_components():
         variant = component.ai_basic_attack_variant_payload(battle, actor, snapshot)
-        if variant is not None:
+        if variant is not None and battle.basic_attack_has_effect_beyond_action_cost(variant):
             return variant
     for action in snapshot.get("actions", []):
         if action.get("kind") != "attack" or not action.get("available"):
@@ -985,7 +993,8 @@ def _attack(battle: Battle, actor: Unit, snapshot: dict[str, Any]) -> Optional[d
         payload["target_unit_id"] = target.unit_id
         payload["x"] = target.position.x
         payload["y"] = target.position.y
-        return payload
+        if battle.basic_attack_has_effect_beyond_action_cost(payload):
+            return payload
     return None
 
 
@@ -995,6 +1004,23 @@ def _move(battle: Battle, actor: Unit, snapshot: dict[str, Any], *, away: bool) 
     cells: list[Position] = []
     for action in snapshot.get("actions", []):
         if action.get("kind") == "move" and action.get("available"):
+            selection = (action.get("preview") or {}).get("selection") or {}
+            if selection.get("mode") == "pattern_cells":
+                pairs = [(Position(int(start["x"]), int(start["y"])),
+                          Position(int(end["x"]), int(end["y"])))
+                         for start, end in selection.get("patterns", [])]
+                if not pairs:
+                    return None
+                enemies = [unit for unit in battle.enemy_units(actor.player_id)
+                           if unit.alive and not unit.banished and unit.position is not None
+                           and not unit.is_stealthed()]
+                source, chosen = min(pairs, key=lambda pair: (
+                    (max if away else min)((pair[1].distance_to(cell)
+                                            for enemy in enemies
+                                            for cell in battle.unit_cells(enemy)), default=0),
+                    pair[0].distance_to(pair[1])))
+                return {"type": "move", "unit_id": actor.unit_id,
+                        "source_cell": [source.to_dict()], "x": chosen.x, "y": chosen.y}
             cells = _positions(action.get("preview", {}).get("cells"))
             break
     if not cells:

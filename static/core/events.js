@@ -3,6 +3,7 @@ import { activeBundles, activeOccupantAt, allUnits, canInteract, currentRespawnP
 import { refreshState, render } from '../core/render.js';
 import { state, ui } from '../core/state.js';
 import { directionOnlySelection, setStagedDirectionOnly, stagedDirectionOnly } from '../tactical/targeting.js';
+import { skillPathSelection, stagedSkillPath } from '../tactical/targeting.js';
 import { setScreen, syncScreen } from '../core/ui.js';
 import { closeProfileModal, confirmProfile, effectiveProfileName, normalizeProfileName, openProfileModal, renderProfilePanel } from '../platform/auth.js';
 import { refreshRecentMatches } from '../platform/home.js';
@@ -16,7 +17,7 @@ import { renderBpPanel } from '../tactical/bp-ui.js';
 import { bindAutoChessEvents, renderAutoChessPanel } from '../tactical/autochess-ui.js';
 import { applyRoomPayload, canReclaimSeatByName, claimRoomSeat, closeModePicker, controlSimulation, copyInviteLink, createRoom, deleteRoom, exitTutorial, fillEmptySeatsWithAi, isRandomRoomMode, joinRoom, leaveFinishedBattle, leaveReplayMode, leaveRoom, loadReplayStep, openModePicker, performAction, removeRoomSeat, renderTutorialGuide, restartFromGameOver, resumeStoredSeat, resumeTutorialBattle, retryTutorialStep, roomModeMeta, selectRoomHero, setAiStyles, setRoomSeatController, setRoomSeatCount, setRoomSeatTeam, setSeatArmyComposition, setSeatRandomQuota, shouldShowLobbyPanel, startRoomBattle, startTutorialBattle, surrenderBattle, toggleAiTakeover, toggleRoomReady } from '../tactical/room-api.js';
 import { clearActionSelection, loadStoredIdentity } from '../tactical/session.js';
-import { bodyDirectionSelection, canCompleteTargetSelection, cellDirectionSelection, choicePatternSelection, controllerTypeLabel, crowFormationSelection, currentRoomSeat, hasCancelableTargetSelection, isBoardTargetSelectionActive, movePathSelection, multiUnitSelection, optionSelection, patternSelection, randomRoomRosterSize, reviveUnitCellSelection, roomSummaries, sanitizeRandomRosterSizeInput, seatHeroSummary, setStagedAttackVariant, setStagedBodyDirection, setStagedCellDirection, setStagedMultiDirection, setStagedOptionCode, setStagedPatternChoice, setStagedReviveUnitId, setStagedStatName, setStagedUnitCellsPlacements, setStagedUnitCellsTargetId, setStagedUnitDirection, stagedAttackActionPayload, stagedBodyCells, stagedBodyDirection, stagedCellDirection, stagedCellDirectionCell, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiDirection, stagedMultiTargetIds, stagedOptionCode, stagedOptionTargetId, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedStatCells, stagedStatName, stagedUnitCellsPlacements, stagedUnitDirection, stagedUnitDirectionTargetId, statCellSelection, unitCellsSelection, unitDirectionSelection } from '../tactical/targeting.js';
+import { bodyDirectionSelection, canCompleteTargetSelection, cellDirectionSelection, choicePatternSelection, controllerTypeLabel, crowFormationSelection, currentRoomSeat, hasCancelableTargetSelection, isBoardTargetSelectionActive, movePathSelection, multiUnitSelection, unitPathSelection, optionSelection, patternSelection, randomRoomRosterSize, reviveUnitCellSelection, roomSummaries, sanitizeRandomRosterSizeInput, seatHeroSummary, setStagedAttackVariant, setStagedBodyDirection, setStagedCellDirection, setStagedMultiDirection, setStagedOptionCode, setStagedPatternChoice, setStagedReviveUnitId, setStagedStatName, setStagedUnitCellsPlacements, setStagedUnitCellsTargetId, setStagedUnitDirection, setStagedUnitPathTargetId, stagedUnitPath, stagedUnitPathTargetId, stagedAttackActionPayload, stagedBodyCells, stagedBodyDirection, stagedCellDirection, stagedCellDirectionCell, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiDirection, stagedMultiTargetIds, stagedOptionCode, stagedOptionTargetId, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedStatCells, stagedStatName, stagedUnitCellsPlacements, stagedUnitDirection, stagedUnitDirectionTargetId, statCellSelection, unitCellsSelection, unitDirectionSelection } from '../tactical/targeting.js';
 import { clearBattleVfx, selectedAction, tutorialState } from '../tactical/vfx.js';
 import { createMenu } from './components.js';
 import { $ } from './dom.js';
@@ -379,6 +380,14 @@ export function bindEvents() {
         copied_skill_code: fusionButton.dataset.ancientFusionSkill });
       return;
     }
+    const declareButton = target?.closest("[data-unit-skill-declare-target]");
+    if (declareButton && canInteract() && selectedAction()?.preview?.selection?.mode === "unit_skill_declare") {
+      performAction({ type: "skill", unit_id: state.selectedUnitId,
+        skill_code: selectedAction().code,
+        target_unit_id: declareButton.dataset.unitSkillDeclareTarget,
+        copied_skill_code: declareButton.dataset.unitSkillDeclareCode });
+      return;
+    }
     if (target?.closest("[data-heaven-select]")) {
       if (selectedAction()?.code !== "heaven_punishment" || !canInteract()) return;
       state.stagedPayload = { ...(state.stagedPayload || {}),
@@ -504,6 +513,13 @@ export function bindEvents() {
       setStagedReviveUnitId(reviveButton.dataset.reviveUnitId);
       render();
     }
+    const unitPathButton = target?.closest("[data-unit-path-target]");
+    if (unitPathButton) {
+      const action = selectedAction();
+      if (!action || !unitPathSelection(action)) return;
+      setStagedUnitPathTargetId(unitPathButton.dataset.unitPathTarget);
+      render();
+    }
     const unitCellsButton = target?.closest("[data-unit-cells-target]");
     if (unitCellsButton) {
       const action = selectedAction();
@@ -551,6 +567,17 @@ export function bindEvents() {
         y: destination.y,
         path,
       });
+      return;
+    }
+    if (skillPathSelection(action)) {
+      performAction({ type: "skill", unit_id: state.selectedUnitId,
+        skill_code: action.code, cells: stagedSkillPath(action) });
+      return;
+    }
+    if (unitPathSelection(action)) {
+      performAction({ type: "skill", unit_id: state.selectedUnitId,
+        skill_code: action.code, target_unit_id: stagedUnitPathTargetId(action),
+        path: stagedUnitPath(action) });
       return;
     }
     if (isChainMode()) {
@@ -604,6 +631,13 @@ export function bindEvents() {
         cells: stagedPatternCells(action),
         ...stagedAttackActionPayload(action),
       });
+      return;
+    }
+    if (action.kind === "move" && patternSelection(action)) {
+      const [source, destination] = stagedPatternCells(action);
+      if (!source || !destination) return;
+      performAction({ type: "move", unit_id: state.selectedUnitId,
+        source_cell: [source], x: destination.x, y: destination.y });
       return;
     }
     const payload = {

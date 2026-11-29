@@ -129,25 +129,11 @@ class ShadowAttackUpSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
 
-class ShadowProbabilityBonus(StatusEffect):
-    def __init__(self, declaration_id: str | None) -> None:
-        super().__init__("终极概率增伤", "本声明下一次实际扣血+1。", duration=None)
-        self.expires_after_declaration_id = declaration_id
-        self.declaration_id = declaration_id
-
-    def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
-        queued = battle.resolving_action
-        if (ctx.target is self.owner and ctx.raw_damage > 0 and queued is not None
-                and queued.payload.get("declaration_id") == self.declaration_id):
-            ctx.raw_damage += 1.0
-            self.owner.remove_status(self, battle)
-
-
 class ShadowProbabilitySkill(Skill):
-    source_side_reaction = True
+    reacts_to_confirmed_damage = True
     def __init__(self) -> None:
         super().__init__("shadow_probability", "影。终极概率",
-                         "敌方单位将受伤时随时使用；该次伤害+1；每实际回合首用免费。",
+                         "敌方单位实际受伤后随时使用；该次伤害+1；每实际回合首用免费。",
                          timing="instant", mana_cost=1, target_mode="unit")
 
     def mana_cost_for_payload(self, battle: Battle, actor: Unit,
@@ -156,23 +142,47 @@ class ShadowProbabilitySkill(Skill):
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        return False, "终极概率只能在敌方将受伤的连锁中使用。"
+        return False, "终极概率只能在敌方实际受伤后的连锁中使用。"
+
+    def on_battle_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        target = ctx.target
+        if (ctx.actual_damage <= 0 or not _present(target)
+                or "shadow_probability_bonus" in ctx.tags
+                or "shadow_probability_event_queued" in ctx.modifier_receipts):
+            return
+        reactors = [unit for unit in battle.player_units(3 - target.player_id)
+                    if _present(unit) and any(getattr(skill, "reacts_to_confirmed_damage", False)
+                                              for skill in unit.action_skills())]
+        if not reactors:
+            return
+        ctx.modifier_receipts.add("shadow_probability_event_queued")
+        battle.queue_followup_action(QueuedAction(
+            action_type="skill_effect", actor_id=target.unit_id,
+            display_name="实际受伤", speed=1,
+            payload={"effect_code": "confirmed_damage_event", "confirmed_damage_event": True,
+                     "damaged_unit_id": target.unit_id,
+                     "damage_source_unit_id": ctx.source.unit_id if ctx.source else None,
+                     "original_action_name": ctx.action_name,
+                     "original_damage": ctx.actual_damage},
+            target_unit_ids=[unit.unit_id for unit in reactors],
+            source_player_id=target.player_id, hostile=True,
+        ))
 
     def eligible(self, battle: Battle, actor: Unit,
                  queued_action: QueuedAction) -> list[Unit]:
-        return [battle.units[unit_id] for unit_id in queued_action.target_unit_ids
-                if unit_id in battle.units and _present(battle.units[unit_id])
-                and battle.units[unit_id].player_id != actor.player_id
-                and battle.queued_action_would_damage_unit(queued_action, battle.units[unit_id])]
+        target = battle.units.get(str(queued_action.payload.get("damaged_unit_id") or ""))
+        return ([target] if queued_action.payload.get("confirmed_damage_event")
+                and target is not None and _present(target)
+                and target.player_id != actor.player_id
+                and float(queued_action.payload.get("original_damage") or 0) > 0 else [])
 
     def can_react_to(self, battle: Battle, actor: Unit,
                      queued_action: QueuedAction) -> tuple[bool, str]:
         ok, reason = super().can_react_to(battle, actor, queued_action)
         if not ok:
             return ok, reason
-        if queued_action.action_type not in {"attack", "skill", "skill_effect"} or not self.eligible(
-                battle, actor, queued_action):
-            return False, "仅能在对方单位将受到实际伤害时使用。"
+        if not self.eligible(battle, actor, queued_action):
+            return False, "仅能在对方单位实际受到伤害后使用。"
         return True, ""
 
     def can_react_with_payload(self, battle: Battle, actor: Unit,
@@ -189,10 +199,25 @@ class ShadowProbabilitySkill(Skill):
     def react(self, battle: Battle, actor: Unit, payload: dict[str, Any],
               queued_action: QueuedAction) -> None:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
-        if target is None:
+        if target is None or target not in self.eligible(battle, actor, queued_action):
             return
-        target.add_status(ShadowProbabilityBonus(queued_action.payload.get("declaration_id")), source=actor)
-        battle.log_public_event(f"{actor.name} 使 {target.name} 本次将受伤害+1。", source=actor, target=target)
+        before = target.current_hp
+        target.take_damage_fraction(1.0)
+        extra = round(max(0.0, before - target.current_hp), 4)
+        if extra <= 0:
+            return
+        original_source = battle.units.get(str(queued_action.payload.get("damage_source_unit_id") or ""))
+        bonus = DamageContext(source=original_source or actor, target=target, attack_power=0,
+                              is_skill=False, action_name=str(queued_action.payload.get("original_action_name") or "受伤"),
+                              raw_damage=extra, actual_damage=extra,
+                              tags={"shadow_probability_bonus"})
+        battle.record_damage_summary(bonus, extra)
+        battle.log_public_event(f"{actor.name} 的【影。终极概率】使 {target.name} 本次伤害增加 {extra:g}。",
+                                source=actor, target=target)
+        if not target.alive:
+            target._destroying_source_unit_id = (original_source or actor).unit_id
+            battle.record_defeat_summary(original_source or actor, target, bonus.action_name)
+            battle.cleanup_dead_units()
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         raise ActionError("终极概率只能连锁使用。")

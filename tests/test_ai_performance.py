@@ -65,14 +65,14 @@ class DirectAIPerformanceTests(unittest.TestCase):
         self.assertEqual((pickle.dumps(self.battle), random.getstate(), self.battle.chess_rng.getstate()), before)
         self.assertGreaterEqual(events[0]['statistics'].get('direct_checkpoint_reuses', 0), 1)
 
-    def test_nonempty_dynamic_skill_keeps_original_discovery_and_child_rollback(self):
+    def test_nonempty_stored_skill_keeps_component_order_and_child_rollback(self):
         self.require_native()
         status = SynergyStatus('role', '剑士', 2)
         self.actor.add_status(status)
         child = status.pierce
         before = pickle.dumps(self.battle)
         with ai.ai_enemy_view(self.battle, 1):
-            self.assertIsNone(component_snapshot(self.battle, self.actor))
+            self.assertEqual(component_snapshot(self.battle, self.actor), list(self.actor.iter_components()))
             self.assertIn(child, list(self.actor.iter_components()))
             with ai.ai_probe_rollback(self.battle):
                 child.uses_this_turn = 8
@@ -86,10 +86,14 @@ class DirectAIPerformanceTests(unittest.TestCase):
         status = SynergyStatus('attribute', '雷', 2)
         self.actor.add_status(status)
         with ai.ai_enemy_view(self.battle, 1):
+            original_components = component_snapshot(self.battle, self.actor)
             with ai.ai_probe_rollback(self.battle):
                 status.extra_moves = 1
             status.pierce = SynergyPierceSkill().bind(self.actor)
-            self.assertIsNone(component_snapshot(self.battle, self.actor))
+            actual_components = component_snapshot(self.battle, self.actor)
+            self.assertEqual(actual_components, list(self.actor.iter_components()))
+            self.assertNotIn(status.pierce, original_components)
+            self.assertIn(status.pierce, actual_components)
             with ai.ai_probe_rollback(self.battle):
                 status.pierce.uses_this_turn = 7
             self.assertEqual(status.pierce.uses_this_turn, 0)

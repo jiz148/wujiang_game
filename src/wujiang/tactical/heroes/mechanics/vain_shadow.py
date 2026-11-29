@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from wujiang.tactical.engine.core import ActionError
 from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HeroUnit
@@ -10,6 +11,7 @@ from wujiang.tactical.engine.core import Skill
 from wujiang.tactical.engine.core import StatusEffect
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
+from wujiang.tactical.heroes.ai_heuristics import attack_scale_hint, extension_fraction, ready_skills, resource_sample, resource_value
 from wujiang.tactical.heroes.common import StatModifierStatus
 from wujiang.tactical.heroes.common import is_mana_drain_immune
 from wujiang.tactical.heroes.common import payload_target_unit
@@ -56,7 +58,38 @@ class VainGiantShadowSkill(Skill):
         return not target.cannot_attack and not target.has_status("虚荣巨影")
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        return context.control_score(self)
+        battle, actor = context.battle, context.actor
+        with context.probe_rollback():
+            before = resource_sample(battle)
+            control = {}
+            for unit in battle.effect_units(battle.all_units()):
+                status = unit.get_status("虚荣巨影")
+                attacks = 0 if unit.cannot_attack and status is None else unit.attack_actions_per_turn()
+                opponent = next((other for other in battle.enemy_units(unit.player_id)
+                                 if other.alive and other.position is not None and not other.banished), None)
+                if opponent is None or any(not component.can_attack_target(battle, unit, opponent)[0]
+                                           for component in unit.iter_components()):
+                    attacks = 0
+                damage_skills = sum(attack_scale_hint(skill, context.is_damaging_skill)
+                                    for skill in ready_skills(battle, unit, horizon=3, check_control=False))
+                # The same +2 attack helps damaging skills even while basic
+                # attacks are locked. Never count all active skills as damage.
+                control[unit.unit_id] = (unit, status, status.duration if status else 0,
+                                         attacks * 60.0 - damage_skills * 70.0)
+            try:
+                cost = self.mana_cost_for_payload(battle, actor, context.payload)
+                queued = battle.build_queued_action(context.payload)
+                battle.resolving_action = queued
+                self.execute(battle, actor, queued.payload)
+            except (ActionError, KeyError, ValueError, TypeError):
+                return -1000.0
+            score = resource_value(actor, before) - cost * 12.0
+            for unit, old, duration, denied in control.values():
+                if not unit.alive:
+                    continue
+                value = denied * extension_fraction(old, duration, unit.get_status("虚荣巨影"))
+                score += value if unit.player_id != actor.player_id else -value * (1.3 if value > 0 else 1.0)
+            return score if score > 0 else -1000.0
 
     def __init__(self) -> None:
         super().__init__(

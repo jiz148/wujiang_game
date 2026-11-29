@@ -87,7 +87,6 @@ class RoomBPMixin:
             self.bp_rule_mode = next_rule_mode
             self.bp_fixed_rule = next_fixed_rule
             self.bp_rule_pool = tuple(next_rule_pool)
-            self._bp_pair_cache = None
             self._bp_legal_cache = None
             self.invalidate_readiness()
             self.touch()
@@ -201,7 +200,7 @@ class RoomBPMixin:
         known = known if known is not None else hero_lookup()
         used = {action["hero_code"] for action in actions}
         excluded = set(self.bp_auto_banned_levels if banned_levels is None else banned_levels)
-        pool = set(self.bp_hero_pool) if self.bp_hero_pool else set(known)
+        pool = set(self.bp_hero_pool) if self.bp_format == BP_FORMAT_TIER and self.bp_hero_pool else set(known)
         available_levels = sorted(int(hero["level"]) for code, hero in known.items()
                                   if code in pool and code not in used and int(hero["level"]) not in excluded)
         needs = tuple(self.bp_team_size - sum(action["kind"] == "pick" and action["team_id"] == team
@@ -240,11 +239,12 @@ class RoomBPMixin:
     def _bp_shared_draft_feasible(self, actions: list[dict[str, Any]],
                                   *, banned_levels: Optional[tuple[int, ...]] = None, known=None) -> bool:
         from wujiang.tactical.rooms.multiplayer import (
+            BP_FORMAT_TIER,
             TEAM_IDS,
             hero_lookup,
         )
         known = known if known is not None else hero_lookup()
-        pool = set(self.bp_hero_pool) if self.bp_hero_pool else set(known)
+        pool = set(self.bp_hero_pool) if self.bp_format == BP_FORMAT_TIER and self.bp_hero_pool else set(known)
         excluded = set(self.bp_auto_banned_levels if banned_levels is None else banned_levels)
         banned_codes = {action["hero_code"] for action in actions if action["kind"] == "ban"}
         sequence_bans = 6 if self.bp_team_size == 3 else 10
@@ -276,7 +276,8 @@ class RoomBPMixin:
             Counter,
             hero_lookup,
         )
-        return Counter(int(hero["level"]) for hero in hero_lookup().values())
+        known = hero_lookup()
+        return Counter(int(known[code]["level"]) for code in (self.bp_hero_pool or known))
 
 
     def _tier_pool_can_start(self) -> bool:
@@ -298,17 +299,18 @@ class RoomBPMixin:
             tier_round_steps,
         )
         counts = self._catalog_level_counts()
-        pool = [
-            level for level in self.bp_tier_pool
-            if bp_tier_round_shape(counts[level], allow_same_hero=self.bp_allow_same_hero) is not None
-        ]
-        if not pool:
-            return []
         first = self.bp_first_pick_team if self.bp_first_pick_team in TEAM_IDS else secrets.choice(list(TEAM_IDS))
         plan: list[dict[str, Any]] = []
         for index in range(int(self.bp_tier_rounds)):
+            pool = [
+                level for level in self.bp_tier_pool
+                if bp_tier_round_shape(counts[level], allow_same_hero=self.bp_allow_same_hero) is not None
+            ]
+            if not pool:
+                break
             level = secrets.choice(pool)
             bans, picks = bp_tier_round_shape(counts[level], allow_same_hero=self.bp_allow_same_hero)
+            counts[level] -= 2 * bans + picks * (1 if self.bp_allow_same_hero else 2)
             starter = first if index % 2 == 0 else 3 - first
             plan.append({
                 "level": level,
@@ -338,7 +340,11 @@ class RoomBPMixin:
         from wujiang.tactical.rooms.multiplayer import (
             hero_lookup,
         )
-        for code, hero in hero_lookup().items():
+        known = hero_lookup()
+        for code in self.bp_hero_pool or known:
+            hero = known.get(code)
+            if hero is None:
+                continue
             if int(hero["level"]) != int(level):
                 continue
             if self._bp_hero_taken_error(code, team, kind) is None:
@@ -396,25 +402,6 @@ class RoomBPMixin:
         return None
 
 
-    def _bp_feasible_level_pairs(self) -> list[tuple[int, int]]:
-        from wujiang.tactical.rooms.multiplayer import (
-            Counter,
-            combinations,
-            hero_lookup,
-        )
-        known = hero_lookup()
-        pool = self.bp_hero_pool or tuple(known)
-        counts = Counter(int(known[code]["level"]) for code in pool)
-        key = (self.bp_team_size, self._bp_level_cap(), tuple(sorted(counts.items())))
-        cached = getattr(self, "_bp_pair_cache", None)
-        if cached and cached[0] == key:
-            return cached[1]
-        pairs = [pair for pair in combinations(sorted(counts), 2)
-                 if self._bp_draft_feasible([], banned_levels=pair, known=known)]
-        self._bp_pair_cache = (key, pairs)
-        return pairs
-
-
     def _bp_choice_error(self, kind: str, team: int, hero_code: str, *, known=None) -> Optional[str]:
         from wujiang.tactical.rooms.multiplayer import (
             BP_FORMAT_TIER,
@@ -426,7 +413,7 @@ class RoomBPMixin:
         hero = known.get(hero_code)
         if hero is None:
             return "所选武将不存在。"
-        if self.bp_hero_pool and hero_code not in self.bp_hero_pool:
+        if self.bp_format == BP_FORMAT_TIER and self.bp_hero_pool and hero_code not in self.bp_hero_pool:
             return "该武将不在本局武将池中。"
         level = int(hero["level"])
         if self.bp_format == BP_FORMAT_TIER:
@@ -481,13 +468,13 @@ class RoomBPMixin:
 
 
     def _bp_candidates(self, kind, team, *, known=None):
-        from wujiang.tactical.rooms.multiplayer import hero_lookup
+        from wujiang.tactical.rooms.multiplayer import BP_FORMAT_TIER, hero_lookup
         known = known if known is not None else hero_lookup()
         # Availability and budget feasibility are symmetric within these groups.
         enemy = set(self._bp_picks(3 - team))
         groups = {}
         result = []
-        for code in self.bp_hero_pool or known:
+        for code in self.bp_hero_pool if self.bp_format == BP_FORMAT_TIER and self.bp_hero_pool else known:
             if self._bp_hero_taken_error(code, team, kind):
                 continue
             key = (known[code]["level"], code in enemy)
@@ -520,8 +507,8 @@ class RoomBPMixin:
         candidates = self._bp_candidates(kind, team)
         context = self._bp_context(team if kind == "pick" else 3 - team)
         store = runtime.MATCH_HISTORY_STORE
-        contextual = store.bp_rates(*context, fallback=True)
-        broad = store.bp_results(context[0])
+        contextual = store.bp_rates(context[1], context[2], fallback=True)
+        broad = store.bp_results()
 
         def score(code):
             prior = broad.get(code, {})
@@ -577,21 +564,16 @@ class RoomBPMixin:
             BP_FORMAT_TIER,
             RoomError,
             TEAM_IDS,
-            draw_bp_hero_pool,
-            hero_lookup,
             secrets,
         )
         if self.bp_format == BP_FORMAT_TIER:
             self._begin_tier_bp()
             self._advance_bp_ai()
             return
-        known = hero_lookup()
-        self.bp_hero_pool = draw_bp_hero_pool(known)
-        pairs = self._bp_feasible_level_pairs()
-        if not pairs:
-            self.bp_hero_pool = ()
-            raise RoomError("当前可用武将无法组成满足等级限制的66人武将池。")
-        self.bp_auto_banned_levels = secrets.choice(pairs)
+        self.bp_hero_pool = ()
+        self.bp_auto_banned_levels = ()
+        if not self._bp_draft_feasible([]):
+            raise RoomError("当前公开武将无法在等级上限内完成双方禁选。")
         self.bp_special_modes = self._roll_bp_special_modes()
         self.bp_first_pick_team = secrets.choice(TEAM_IDS)
         self.bp_choice_samples = []
@@ -608,18 +590,25 @@ class RoomBPMixin:
         from wujiang.tactical.rooms.multiplayer import (
             RoomError,
             TEAM_IDS,
+            draw_bp_hero_pool,
+            hero_lookup,
             secrets,
         )
+        known = hero_lookup()
+        # Both teams must be able to pick once even in a tiny test catalog.
+        pool_size = max(2, round(len(known) / 3))
+        self.bp_hero_pool = draw_bp_hero_pool(known, size=pool_size)
         if not self._tier_pool_can_start():
-            raise RoomError("勾选的等级里没有足够的武将，双方无法各选到一名。")
+            self.bp_hero_pool = ()
+            raise RoomError("本局武将池的勾选等级里没有足够的武将，双方无法各选到一名。")
         self.bp_first_pick_team = secrets.choice(list(TEAM_IDS))
         plan = self._plan_tier_rounds()
         if not plan:
             self.bp_first_pick_team = None
-            raise RoomError("勾选的等级里没有足够的武将，双方无法各选到一名。")
+            self.bp_hero_pool = ()
+            raise RoomError("本局武将池的勾选等级里没有足够的武将，双方无法各选到一名。")
         self.bp_tier_plan = plan
         self.bp_auto_banned_levels = ()
-        self.bp_hero_pool = ()
         self.bp_special_modes = self._roll_bp_special_modes()
         self.bp_choice_samples = []
         self.bp_actions = []
@@ -774,9 +763,9 @@ class RoomBPMixin:
             from wujiang.platform.http import runtime
             team = step[1] if step[0] == "pick" else 3 - step[1]
             context = self._bp_context(team)
-            rates["overall"] = runtime.MATCH_HISTORY_STORE.bp_rates(*context, fallback=True)
+            rates["overall"] = runtime.MATCH_HISTORY_STORE.bp_rates(context[1], context[2], fallback=True)
             if viewer and viewer.account_user_id is not None:
-                rates["personal"] = runtime.MATCH_HISTORY_STORE.bp_rates(*context, user_id=viewer.account_user_id, fallback=True)
+                rates["personal"] = runtime.MATCH_HISTORY_STORE.bp_rates(context[1], context[2], user_id=viewer.account_user_id, fallback=True)
         return {
             "rates": rates,
             "team_size": self.bp_team_size,
@@ -801,8 +790,10 @@ class RoomBPMixin:
             "phase": self._bp_phase(),
             "first_pick_team": self.bp_first_pick_team,
             "auto_banned_levels": list(self.bp_auto_banned_levels),
-            "hero_pool_codes": list(self.bp_hero_pool),
-            "hero_pool_levels": dict(sorted(Counter(int(known[code]["level"]) for code in self.bp_hero_pool).items())),
+            "hero_pool_codes": list(self.bp_hero_pool) if self.bp_format == BP_FORMAT_TIER else [],
+            "hero_pool_levels": (dict(sorted(Counter(int(known[code]["level"])
+                                                    for code in self.bp_hero_pool).items()))
+                                 if self.bp_format == BP_FORMAT_TIER else {}),
             "special_modes": public_special_modes(self.bp_special_modes),
             "rule_mode": self.bp_rule_mode,
             "fixed_rule": self.bp_fixed_rule,

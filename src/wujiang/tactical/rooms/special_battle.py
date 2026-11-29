@@ -153,11 +153,11 @@ class BPSpecialModeEffect(BattleFieldEffect):
             ctx.reason = "老一套对我没用：本局禁止回复。"
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        if "face_tank" in self.codes:
+        if "face_tank" in self.codes and real_hero(ctx.target):
             enemy_heroes = [hero for hero in battle.on_field_hero_units()
                             if hero.player_id == ctx.target.player_id]
             if (ctx.source is not None and ctx.source.player_id == ctx.target.player_id
-                    or not enemy_heroes or not real_hero(ctx.target) or
+                    or not enemy_heroes or
                     ctx.target.stat("defense") < max(hero.stat("defense") for hero in enemy_heroes)):
                 ctx.cancelled = True
                 ctx.reason = "刚正面：只能伤害对方守最高的武将。"

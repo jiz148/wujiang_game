@@ -82,11 +82,24 @@ class SkillCandidateBuilder:
         payloads, pre_scored, prequalified_payloads = plan.prepare_payloads(
             battle, actor, action, skill, payloads, profile, instant_only,
             self.services._CANDIDATE_PLAN_SERVICES, pre_scored, prequalified_payloads)
+        effect_sources = battle.mounted_skill_effect_sources(actor, skill)
+        other_enemies = any(unit.alive and unit.position is not None and not unit.banished
+                            and not getattr(unit, "ai_avoid_as_target", False)
+                            for unit in battle.enemy_units(actor.player_id))
+        if effect_sources:
+            payloads = [variant for payload in payloads
+                        for variant in (payload, *(
+                            {**payload, "effect_source_unit_id": source.unit_id}
+                            for source in effect_sources))]
         candidates: list[self.services.AICandidate] = []
         selection_mode = str((action.get("preview", {}) or {}).get("selection", {}).get("mode") or "")
+        field_requires_legality = any(
+            effect.ai_requires_skill_candidate_legality(battle, actor, skill)
+            for effect in battle.field_effects
+        )
         for payload in payloads:
             generated_from_preview = bool(payload.get("cells")) and selection_mode in {"pattern_cells", "choice_pattern", ""}
-            needs_explicit_legality = skill.ai_candidate_requires_explicit_legality
+            needs_explicit_legality = skill.ai_candidate_requires_explicit_legality or field_requires_legality
             if (needs_explicit_legality or not generated_from_preview) and not self.services.payload_is_legal(battle, payload):
                 continue
             if self.should_throttle_unlimited_nonhostile_skill(battle, actor, action, payload):
@@ -107,6 +120,11 @@ class SkillCandidateBuilder:
             chance = self.services.wuchang_action_success_probability(battle, actor, payload)
             score = score * chance - (1.0 - chance) * float(action.get("mana_cost") or 0.0) * 12.0
             score -= self.services.cat_retaliation_action_penalty(battle, actor, targets)
+            if (other_enemies and targets
+                    and all(target.player_id != actor.player_id
+                            and getattr(target, "ai_avoid_as_target", False)
+                            for target in targets)):
+                score -= 500.0
             candidates.append(self.services.AICandidate(payload=payload, score=score, summary=f"skill:{action.get('code')}"))
         return candidates
 

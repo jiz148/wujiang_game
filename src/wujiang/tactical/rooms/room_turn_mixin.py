@@ -40,7 +40,10 @@ class RoomTurnMixin:
         if self.battle is None:
             return None
         if self.battle.pending_damage_choice is not None:
-            return self.seats.get(self._unit_owner_seat_id(self.battle.get_unit(self.battle.pending_damage_choice["unit_id"])) or -1)
+            prompt = self.battle.pending_damage_choice
+            unit = self.battle.choice_prompt_unit(prompt["unit_id"])
+            owner_seat_id = prompt.get("owner_seat_id") or self._unit_owner_seat_id(unit)
+            return self.seats.get(owner_seat_id or -1)
         prompt = self.battle.current_respawn_prompt()
         if prompt is not None:
             return self.seats.get(self._unit_owner_seat_id(self.battle.get_unit(prompt.unit_id)) or -1)
@@ -127,7 +130,7 @@ class RoomTurnMixin:
                 return False
             payload = {"type": "damage_choice", "unit_id": prompt["unit_id"],
                        "stat_name": "decline", "target_unit_id": (prompt["options"][0]
-                       if prompt.get("kind") in {"attack_swap", "formation", "required_placement", "required_unit_selection", "required_direction"} else "decline")}
+                       if prompt.get("kind") in {"attack_swap", "formation", "required_placement", "required_unit_selection", "required_direction", "required_option_selection"} else "decline")}
             action_label = ("自动剑斗布阵" if prompt.get("kind") == "formation" else
                             "自动交换位置" if prompt.get("kind") == "attack_swap" else
                             "自动放弃可选换位或搬运" if prompt.get("kind") in {"optional_swap", "optional_placement"} else

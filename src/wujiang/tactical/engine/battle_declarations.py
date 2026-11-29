@@ -24,6 +24,7 @@ class BattleDeclarationMixin:
         queued_payload.pop("evaded_unit_ids", None)
         queued_payload.pop("completed_evasion_unit_ids", None)
         queued_payload.pop("declared_source_attack", None)
+        queued_payload.pop("declared_source_range", None)
         queued_payload.pop("descent_extra_declared", None)
         queued_payload.pop("_attack_pre_move_done", None)
         queued_payload.pop("allied_heal_attack", None)
@@ -33,6 +34,8 @@ class BattleDeclarationMixin:
         queued_payload.pop("action_failed_by_floating_crane", None)
         queued_payload.pop("synergy_failure_checked", None)
         queued_payload.pop("action_failed_by_synergy", None)
+        queued_payload.pop("action_failed_by_effect", None)
+        queued_payload.pop("action_effect_failure_checked", None)
         queued_payload.pop("separate_attack_segments", None)
         queued_payload.pop("separate_attack_index", None)
         queued_payload.pop("piercing_followup", None)
@@ -41,6 +44,9 @@ class BattleDeclarationMixin:
         queued_payload.pop("chain_prompt_prefix", None)
         queued_payload["queued_resolution"] = True
         actor = self.get_unit(payload["unit_id"])
+        if action_type in {"attack", "skill"}:
+            # A declaration-time range gate must survive later chain modifiers.
+            queued_payload["declared_source_range"] = actor.targeting_range()
         if action_type == "move":
             if not actor.can_take_turn_actions(self):
                 raise ActionError("这个单位当前不能行动。")
@@ -60,6 +66,33 @@ class BattleDeclarationMixin:
                 allowed, reason = component.can_use_normal_move(self, actor)
                 if not allowed:
                     raise ActionError(reason)
+            for effect in self.field_effects:
+                allowed, reason = effect.can_use_normal_move(self, actor)
+                if not allowed:
+                    raise ActionError(reason)
+            move_owner = next((component for component in actor.iter_components()
+                               if getattr(component, "alternate_normal_move", False)), None)
+            if move_owner is not None:
+                selected = self.payload_positions(payload, "cells")
+                source = (selected[0] if len(selected) == 2 else
+                          self.payload_positions(payload, "source_cell")[0]
+                          if self.payload_positions(payload, "source_cell") else None)
+                destination = (selected[1] if len(selected) == 2 else
+                               Position(int(payload["x"]), int(payload["y"]))
+                               if payload.get("x") is not None and payload.get("y") is not None else None)
+                if (source is None or destination is None
+                        or not move_owner.normal_move_pattern_allowed(self, actor, source, destination)):
+                    raise ActionError("请选择尚未移动的身体格及其合法落点。")
+                queued_payload["source_cell"] = [source.to_dict()]
+                queued_payload["x"], queued_payload["y"] = destination.x, destination.y
+                queued_payload.pop("path", None)
+                return QueuedAction(
+                    action_type="move", actor_id=actor.unit_id, display_name="分格移动",
+                    speed=1, payload=queued_payload,
+                    description="单独移动一格身体；其他身体格留在原位。",
+                    target_unit_ids=[], target_cells=[], source_player_id=actor.player_id,
+                    hostile=False, suppress_logs=actor.is_stealthed(),
+                )
             explicit_steps = self.payload_positions(payload, "path")
             if explicit_steps:
                 path = self.explicit_path(
@@ -133,7 +166,7 @@ class BattleDeclarationMixin:
                         and any(component.separate_basic_attack_windows for component in actor.iter_components()))
             if separate and queued_payload.get("attack_variant") != "allied_heal":
                 queued_payload.pop("attack_cells", None)
-                primary = self.effect_recipient(self.get_unit(str(payload.get("target_unit_id") or "")))
+                primary = self.basic_attack_recipient(actor, self.get_unit(str(payload.get("target_unit_id") or "")), queued_payload)
                 ok, reason = self.attack_target_allowed(actor, primary, payload=queued_payload)
                 if not ok:
                     raise ActionError(reason)
@@ -208,7 +241,7 @@ class BattleDeclarationMixin:
                     hostile=True,
                     suppress_logs=actor.is_stealthed() or any(self.get_unit(unit_id).is_stealthed() for unit_id in target_ids),
                 )
-            target = self.effect_recipient(self.get_unit(payload["target_unit_id"]))
+            target = self.basic_attack_recipient(actor, self.get_unit(payload["target_unit_id"]), queued_payload)
             if queued_payload.get("attack_variant") == "allied_heal" and self.allied_basic_heal_amount(actor, target) <= 0:
                 raise ActionError("当前不能对这个单位使用普攻治疗。")
             attack_cost = int(queued_payload.get("attack_cost", 1))
@@ -255,6 +288,12 @@ class BattleDeclarationMixin:
             )
         if action_type == "skill":
             skill = actor.get_skill(payload["skill_code"])
+            selected_effect_source_id = str(payload.get("effect_source_unit_id") or "")
+            if selected_effect_source_id and not any(
+                source.unit_id == selected_effect_source_id
+                for source in self.mounted_skill_effect_sources(actor, skill)
+            ):
+                raise ActionError("这次技能不能把效果来源指定为该单位。")
             ok, reason = skill.can_react_with_payload(self, actor, reaction_to, payload) if reaction_to is not None else skill.can_use(self, actor, payload)
             if not ok:
                 raise ActionError(reason)
@@ -262,6 +301,10 @@ class BattleDeclarationMixin:
             if wrapped is not None:
                 return wrapped
             queued_payload.update(skill.queued_payload_metadata(self, actor, payload))
+            queued_payload["target_mounted_rider_directly"] = any(
+                component.can_skill_target_mounted_rider_directly(self, actor, skill)
+                for component in actor.iter_components()
+            )
             queued_payload["resolves_from_current_position"] = skill.resolves_from_current_position
             if actor.position is not None:
                 queued_payload["declared_source_x"] = actor.position.x
@@ -307,14 +350,25 @@ class BattleDeclarationMixin:
             ]
             target_cells = list(skill.get_target_cells_for_payload(self, actor, queued_payload))
             targets: list[str] = []
-            for unit in self.effect_units(
-                [*target_units, *([] if skill.target_cells_are_geometry_only else self.units_at_cells(target_cells))],
-                ignore=actor if skill.excludes_caster_from_effect else None,
-            ):
+            raw_targets = [*target_units, *([] if skill.target_cells_are_geometry_only
+                                           else self.units_at_cells(target_cells))]
+            if queued_payload["target_mounted_rider_directly"]:
+                recipients = [unit for unit in raw_targets
+                              if not (skill.excludes_caster_from_effect and unit is actor)]
+            else:
+                recipients = self.effect_units(
+                    raw_targets, ignore=actor if skill.excludes_caster_from_effect else None)
+            for unit in recipients:
                 if skill.excludes_allies_from_effect and unit.player_id == actor.player_id:
                     continue
                 if unit.unit_id not in targets:
                     targets.append(unit.unit_id)
+            if queued_payload["target_mounted_rider_directly"]:
+                queued_payload["piercing_target_unit_ids"] = [
+                    unit_id for unit_id in targets
+                    if self.get_unit(unit_id).mounted_on_unit_id
+                    and self.get_unit(unit_id).player_id != actor.player_id
+                ]
             if declared_targets:
                 target = self.get_unit(declared_targets[0])
                 declared_target = self.declared_cell_for_target(actor, target, payload)

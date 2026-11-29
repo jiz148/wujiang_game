@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import atexit
 from abc import ABCMeta
-from collections import OrderedDict
+from collections import OrderedDict,deque
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -127,7 +127,7 @@ class _Memo:
         return key, state
 
 
-def _snapshot(battle, *, request=None, strict=False):
+def _snapshot(battle, *, request=None, strict=False, ordered_moves=False):
     snapshot_started = None
     try:
         memo = _memo.get() if _enabled.get() and not _in_worker else None
@@ -148,7 +148,7 @@ def _snapshot(battle, *, request=None, strict=False):
             data = pickle.dumps(battle, protocol=pickle.HIGHEST_PROTOCOL)
         else:
             stream = BytesIO()
-            writer = (_TacticalQueryPickler if strict else pickle.Pickler)(stream, protocol=pickle.HIGHEST_PROTOCOL)
+            writer = (_MoveBoundaryPickler if ordered_moves else _TacticalQueryPickler if strict else pickle.Pickler)(stream, protocol=pickle.HIGHEST_PROTOCOL)
             writer.dump(battle)
             data = stream.getvalue()
         if len(data) > 1024 * 1024:
@@ -233,6 +233,67 @@ class _TacticalQueryPickler(pickle.Pickler):
                 and not module.startswith("wujiang.tactical.")):
             raise ValueError("Untracked tactical query state protocol")
         return NotImplemented
+
+
+class _MoveBoundaryPickler(_TacticalQueryPickler):
+    """Decline custom state hooks before an extra boundary could invoke one."""
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.readonly_kinds={}
+
+    def reducer_override(self,obj):
+        kind=type(obj)
+        cached=self.readonly_kinds.get(kind)
+        if cached is not None:
+            if cached and any(name in vars(obj) for name in cached):
+                raise ValueError('instance state hook')
+            return NotImplemented
+        if kind in (type,ABCMeta,FunctionType):
+            return super().reducer_override(obj)
+        from wujiang.tactical.engine import core
+        from wujiang.tactical.direct_queries import _raw,_MISSING
+        from types import GetSetDescriptorType,MemberDescriptorType
+        from dataclasses import _dataclass_getstate
+        from wujiang.tactical.prediction import ForecastRandom
+        if kind in (random.Random,ForecastRandom):
+            if any(name in vars(obj) for name in ('getstate','__getstate__','__reduce__','__reduce_ex__')):
+                raise ValueError('custom builtin state')
+            result=super().reducer_override(obj)
+            self.readonly_kinds[kind]=('getstate','__getstate__','__reduce__','__reduce_ex__')
+            return result
+        if kind is deque:
+            return super().reducer_override(obj)
+        if kind is OrderedDict:
+            raise ValueError('custom mapping protocol')
+        if (kind.__getattribute__ is not object.__getattribute__ or _raw(kind,'__getattr__') is not _MISSING
+                or kind.__reduce__ is not object.__reduce__ or kind.__reduce_ex__ is not object.__reduce_ex__):
+            raise ValueError('custom pickle protocol: '+kind.__module__+'.'+kind.__qualname__)
+        state=_raw(kind,'__getstate__')
+        unit_state=core._DIRECT_COMPONENT_CODES[9]
+        if not (state is object.__getstate__ or state is unit_state[0] and state.__code__ is unit_state[1]
+                or kind is core.Position and state is _dataclass_getstate):
+            raise ValueError('custom state hook')
+        namespace=_raw(kind,'__dict__')
+        if namespace is not _MISSING and type(namespace) is not GetSetDescriptorType:
+            raise ValueError('custom namespace')
+        if namespace is not _MISSING and any(name in vars(obj) for name in ('__getstate__','__reduce__','__reduce_ex__')):
+            raise ValueError('instance state hook')
+        for owner in kind.__mro__:
+            slots=vars(owner).get('__slots__',())
+            if type(slots) is str:
+                slots=(slots,)
+            if type(slots) not in (list,tuple) or any(type(name) is not str for name in slots):
+                raise ValueError('custom slot definition')
+            for name in slots:
+                if name in ('__dict__','__weakref__'):
+                    continue
+                if name.startswith('__') and not name.endswith('__'):
+                    name='_'+owner.__name__.lstrip('_')+name
+                if type(_raw(kind,name)) is not MemberDescriptorType:
+                    raise ValueError('custom slot')
+        result=super().reducer_override(obj)
+        self.readonly_kinds[kind]=('__getstate__','__reduce__','__reduce_ex__') if namespace is not _MISSING else ()
+        return result
 
 
 def _tactical_query_result(value):
@@ -745,6 +806,73 @@ def cached_move_score(function):
             state.values[item] = None
             memo.statistics["impure"] += 1
         return value
+    return wrapped
+
+
+def ordered_move_candidates(function):
+    """Run the original candidate loop with one full-state validation pair.
+
+    Results are not cached here. Every scorer, legality check and policy hook
+    still runs in its original order; avoid serializing the battle per cell.
+    """
+    from wujiang.tactical.rooms.ai_formation_scoring import score_move_destination, AIFormationScoring
+    canonical = score_move_destination
+    chain = []
+    while canonical is not None:
+        chain.append((canonical,canonical.__code__))
+        canonical = getattr(canonical,'__wrapped__',None)
+    scoring_method = AIFormationScoring.score_move_destination
+    scoring_code = scoring_method.__code__
+    @wraps(function)
+    def wrapped(builder, battle, actor, action, profile):
+        from wujiang.tactical.prediction import direct_scoring
+        from wujiang.tactical.engine import core
+        if not direct_scoring():
+            return function(builder,battle,actor,action,profile)
+        memo = _memo.get() if _enabled.get() and not _in_worker else None
+        preview=action.get('preview') if type(action) is dict else None
+        cells=preview.get('cells',()) if type(preview) is dict else ()
+        if (memo is None or _move_batch_active.get() or type(battle) is not core.Battle
+                or type(vars(battle).get('units')) is not dict or len(battle.units) < 12
+                or os.environ.get('WUJIANG_AI_MOVE_CANDIDATE_BATCHES', '1') == '0'
+                or type(cells) not in (list, tuple) or len(cells) < 4):
+            return function(builder, battle, actor, action, profile)
+        from wujiang.tactical.rooms import ai
+        from wujiang.tactical.settlement_reuse import _plain_data,_plain_kind
+        if (builder.services is not ai or ai.score_move_destination is not score_move_destination
+                or any(current.__code__ is not code for current,code in chain)
+                or AIFormationScoring.score_move_destination is not scoring_method or scoring_method.__code__ is not scoring_code
+                or ai._AI_FORMATION_SCORING.services is not ai
+                or 'score_move_destination' in vars(ai._AI_FORMATION_SCORING)):
+            return function(builder, battle, actor, action, profile)
+        if (type(profile) is not ai.DifficultyProfile or type(battle) is not core.Battle
+                or type(battle.units) is not dict or type(battle.destroyed_units) is not list
+                or 'all_units' in vars(battle) or not _plain_data(action,core)):
+            return function(builder,battle,actor,action,profile)
+        kinds=set()
+        for unit in [*battle.units.values(),*battle.destroyed_units]:
+            kind=type(unit)
+            if kind not in kinds:
+                if not _plain_kind(kind,core):
+                    return function(builder,battle,actor,action,profile)
+                kinds.add(kind)
+            reference=vars(unit).get('_battle_ref')
+            if reference is not None and type(reference) is not weakref.ReferenceType:
+                return function(builder,battle,actor,action,profile)
+        request = actor, action, profile
+        before = _snapshot(battle, request=request, strict=True, ordered_moves=True)
+        if before is None:
+            return function(builder, battle, actor, action, profile)
+        ids = _id_state()
+        token = _move_batch_active.set(True)
+        try:
+            result = function(builder, battle, actor, action, profile)
+        finally:
+            _move_batch_active.reset(token)
+        pure = ids is not None and _id_state() == ids and _snapshot(battle, request=request, strict=True, ordered_moves=True) == before
+        name = 'move_candidate_batch_pure' if pure else 'move_candidate_batch_impure'
+        memo.statistics[name] = memo.statistics.get(name, 0) + 1
+        return result
     return wrapped
 
 

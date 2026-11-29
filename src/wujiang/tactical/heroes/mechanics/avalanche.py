@@ -13,6 +13,7 @@ from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.common import match_payload_pattern
 from wujiang.tactical.heroes.common import pattern_selection_preview
 from wujiang.tactical.heroes.mechanics.kaiser import CannotActNextTurnStatus
+from wujiang.tactical.heroes.mechanics.weather_benefit import accepts_favorable_weather, ignores_adverse_weather
 from wujiang.tactical.heroes.mechanics.next_five_effects import damage_followup_effect_applies
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
 
@@ -31,20 +32,26 @@ class BigAvalancheWeatherEffect(BattleFieldEffect):
         return getattr(root or unit, "attribute", None) == "冰"
 
     def blocks_unit_movement(self, battle: Battle, unit: HeroUnit) -> bool:
-        return not unit.direct_effects_blocked() and not self.ice_eligible(battle, unit)
+        return (not unit.direct_effects_blocked() and not self.ice_eligible(battle, unit)
+                and not ignores_adverse_weather(battle, unit, self.weather_name))
 
     def blocks_skill_use(self, battle: Battle, actor: HeroUnit, skill: Skill) -> tuple[bool, str]:
-        if skill.timing == "active" and not self.ice_eligible(battle, actor):
+        if (skill.timing == "active" and not self.ice_eligible(battle, actor)
+                and not ignores_adverse_weather(battle, actor, self.weather_name)):
             return True, "大雪崩天气中非冰单位不能使用主动技能。"
         return False, ""
 
     def modify_unit_stat(self, battle: Battle, unit: HeroUnit, stat_name: str, value: float) -> float:
-        if stat_name == "speed" and battle.weather_effect_applies(self, unit) and self.ice_eligible(battle, unit) and not unit.direct_effects_blocked():
+        if (stat_name == "speed" and battle.weather_effect_applies(self, unit)
+                and (self.ice_eligible(battle, unit)
+                     or accepts_favorable_weather(battle, unit, self.weather_name))
+                and not unit.direct_effects_blocked()):
             return value + 2
         return value
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        if "snow_avalanche" not in ctx.tags or not battle.weather_effect_applies(self, ctx.target):
+        if ("snow_avalanche" not in ctx.tags or not battle.weather_effect_applies(self, ctx.target)
+                or ignores_adverse_weather(battle, ctx.target, self.weather_name)):
             return
         ctx.attack_power += 1
         ctx.ignore_shield = True

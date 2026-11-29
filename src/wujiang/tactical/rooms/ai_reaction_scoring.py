@@ -95,7 +95,7 @@ class AIReactionScoring:
     ) -> float:
         code = str(option.get("action_code") or "")
         reaction_policy = getattr(reactor, "ai_policy", None)
-        reaction_skill = next((skill for skill in reactor.skills if skill.code == code), None)
+        reaction_skill = reactor.skill_map().get(code)
         skill_scorer = getattr(reaction_skill, "ai_reaction_score", None)
         is_shield_reaction = (code in self.services.REACTION_SHIELD_CODES
                               or bool(getattr(reaction_skill, "ai_reaction_shield", False)))

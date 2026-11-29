@@ -10,7 +10,8 @@ import { effectiveProfileName } from '../platform/auth.js';
 import { currentBattleLaunch, isCampaignBattleLaunch } from '../bridge/battle-launch.js';
 import { isRandomRoomMode, loadReplayStep, onActionClick, roomModeMeta, setArmyOrder, shouldShowLobbyPanel } from '../tactical/room-api.js';
 import { clearActionSelection } from '../tactical/session.js';
-import { actionLabel, actionLimitLabel, actionManaLabel, actionNeedsTarget, actionTierLabel, actionTimingLabel, actionTitle, bodyDirectionSelection, canCompleteTargetSelection, cellDirectionSelection, choicePatternSelection, crowFormationSelection, currentPreview, fieldEffectMarker, fieldEffectsByCell, hasCancelableTargetSelection, movePathSelection, multiUnitSelection, normalizedPatternCells, optionSelection, patternSelection, patternSelectionCanComplete, randomRoomFallbackSummary, randomRoomRosterSize, reviveUnitCellSelection, stagedAttackVariantCode, stagedBodyCells, stagedBodyDirection, stagedCellDirection, stagedCellDirectionCell, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiDirection, stagedMultiTargetIds, stagedOptionCode, stagedOptionTargetId, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedStatCells, stagedStatName, stagedUnitCellsPlacements, stagedUnitCellsTargetId, stagedUnitDirection, stagedUnitDirectionTargetId, statCellRequired, statCellSelection, unitCellsSelection, unitDirectionSelection, unitIsSelectableTarget } from '../tactical/targeting.js';
+import { actionLabel, actionLimitLabel, actionManaLabel, actionNeedsTarget, actionTierLabel, actionTimingLabel, actionTitle, bodyDirectionSelection, canCompleteTargetSelection, cellDirectionSelection, choicePatternSelection, crowFormationSelection, currentPreview, fieldEffectMarker, fieldEffectsByCell, hasCancelableTargetSelection, movePathSelection, multiUnitSelection, unitPathSelection, normalizedPatternCells, optionSelection, patternSelection, patternSelectionCanComplete, randomRoomFallbackSummary, randomRoomRosterSize, reviveUnitCellSelection, stagedAttackVariantCode, stagedBodyCells, stagedBodyDirection, stagedCellDirection, stagedCellDirectionCell, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiDirection, stagedMultiTargetIds, stagedOptionCode, stagedOptionTargetId, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedStatCells, stagedStatName, stagedUnitCellsPlacements, stagedUnitCellsTargetId, stagedUnitDirection, stagedUnitDirectionTargetId, stagedUnitPath, stagedUnitPathTargetId, statCellRequired, statCellSelection, unitCellsSelection, unitDirectionSelection, unitIsSelectableTarget } from '../tactical/targeting.js';
+import { skillPathSelection, stagedSkillPath } from '../tactical/targeting.js';
 import { actionByCode, actionWheelLayer, displayActions, fieldEffectDuration, fieldEffects, flushPendingArmyVfx, hoveredAction, hpRatio, manaDisplayClass, manaPipsMarkup, positionKey, positionsToSet, renderBattleVfx, selectedAction, statusEffectLabel, trimNumber, tutorialState, unitBoundsRelativeToStage, unitStatusSummary } from '../tactical/vfx.js';
 
 export function renderScreens() {
@@ -80,10 +81,20 @@ function renderBoardAlert() {
     return;
   }
 
+  if (action?.preview?.selection?.mode === "unit_skill_declare") {
+    const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+    const selection = action.preview.selection;
+    const buttons = (selection.targets || []).flatMap((target) => (target.skills || []).map((skill) =>
+      `<button type="button" class="board-alert-choice" data-unit-skill-declare-target="${escape(target.unit_id)}" data-unit-skill-declare-code="${escape(skill.code)}">${escape(target.name)} · ${escape(selection.verb || "选择")}${escape(skill.name)}</button>`
+    )).join("");
+    showBoardHint(action.name, selection.prompt || "选择场上单位的一项技能。", buttons);
+    return;
+  }
+
   if (action?.preview?.selection?.mode === "mimic_skill") {
     const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
     const buttons = (action.preview.selection.targets || []).flatMap((source) => source.skills.map((skill) =>
-      `<button type="button" class="board-alert-choice" data-mimic-source="${escape(source.unit_id)}" data-mimic-code="${escape(skill.code)}" ${skill.action.available ? "" : "disabled"} title="${escape(skill.action.reason || "")}">${escape(source.name)} · ${escape(skill.name)}（${action.code === "agency_borrowed_skill" ? "" : "1点 + "}${trimNumber(skill.action.mana_cost)}魔）</button>`
+      `<button type="button" class="board-alert-choice" data-mimic-source="${escape(source.unit_id)}" data-mimic-code="${escape(skill.code)}" ${skill.action.available ? "" : "disabled"} title="${escape(skill.action.reason || "")}">${escape(source.name)} · ${escape(skill.name)}（${["agency_borrowed_skill", "joe_touchdown", "divine_grace", "mirror_reaction", "xiaoyue_release"].includes(action.code) ? "" : "1点 + "}${trimNumber(skill.action.mana_cost)}魔）</button>`
     )).join("");
     showBoardHint(action.name, "选择技能后，按高亮范围选择目标或落点。费用与使用限制按自身计算，其他特殊代价仍需支付。", buttons);
     return;
@@ -142,6 +153,24 @@ function renderBoardAlert() {
       actionTitle(action),
       `${chosenCells.length ? `已选择 ${chosenCells.length} 格移动路径。` : "请逐格点出这次移动的路径。"} 绿色高亮表示单位最后会占据的格子；多格单位可以点击绿色占据区域来选择落点。可以提前点击“完成选择”，也可以点击已选格子回退路径。`,
     );
+    return;
+  }
+  if (action && skillPathSelection(action)) {
+    const cells = stagedSkillPath(action);
+    showBoardHint(actionTitle(action),
+      `逐格选择不重叠的攻击路径：已选 ${cells.length}/${skillPathSelection(action).max_steps} 格。点击已选格可回退；选满后点击“完成选择”。`);
+    return;
+  }
+  if (action && unitPathSelection(action)) {
+    const chosenId = stagedUnitPathTargetId(action);
+    const path = stagedUnitPath(action);
+    const selection = unitPathSelection(action);
+    const buttons = (selection.candidates || []).map((entry) => `
+      <button type="button" class="board-alert-choice ${chosenId === String(entry.id) ? "is-selected" : ""}" data-unit-path-target="${entry.id}">${entry.name}</button>
+    `).join("");
+    showBoardHint(actionTitle(action), chosenId
+      ? `已选择${selection.subject_label || "目标"}；逐格点出 ${selection.max_steps} 步路径（当前 ${path.length} 步）。`
+      : (selection.instruction || "先选择目标单位，再逐格指定路径。"), buttons);
     return;
   }
 
@@ -785,6 +814,7 @@ export function renderBoard() {
       const occupied = unitOccupiedCells(unit);
       const largeFootprint = unitHasLargeFootprint(unit);
       const mountedRider = Boolean(unit.mounted_on_unit_id);
+      const riddenMount = Boolean(unit.ridden_by_unit_id || unit.ridden_by_unit_ids?.length);
       const marchCell = armyMarchCellForUnit(unit, marchTraces);
       const placeX = marchCell ? Number(marchCell.x) : bounds.minX;
       const placeY = marchCell ? Number(marchCell.y) : bounds.minY;
@@ -855,7 +885,7 @@ export function renderBoard() {
           ${kind ? `<div class="piece-core">${face}</div>` : face}
         </div>
         ${hideMana ? "" : `
-        <div class="${manaDisplayClass(unit)}" aria-label="魔力 ${unit.unbounded_mana ? "无限" : `${trimNumber(unit.mana)} / ${trimNumber(unit.max_mana || unit.base_stats?.mana || unit.stats?.max_mana || unit.stats?.mana || unit.mana)}`} ">
+        <div class="${manaDisplayClass(unit)}" aria-label="魔力 ${trimNumber(unit.mana)} / ${unit.unbounded_mana ? "无上限" : trimNumber(unit.max_mana || unit.base_stats?.mana || unit.stats?.max_mana || unit.stats?.mana || unit.mana)} ">
           ${manaPipsMarkup(unit)}
         </div>`}
       `;
@@ -869,6 +899,18 @@ export function renderBoard() {
         piece.style.gridRow = `${placeY + 1} / span ${bounds.height}`;
         (piecesLayer || board).append(piece);
       }
+      if (riddenMount) {
+        const percent = Math.round(hpRatio(unit) * 100);
+        const badge = document.createElement("div");
+        badge.className = "mount-health-badge";
+        badge.textContent = `坐骑 ${percent}%`;
+        badge.title = `${unit.name}：生命 ${trimNumber(unit.hp)} / ${trimNumber(unit.max_hp)}`;
+        badge.setAttribute("aria-label", badge.title);
+        badge.style.gridColumn = `${placeX + 1}`;
+        badge.style.gridRow = `${placeY + 1}`;
+        badge.style.setProperty("--mount-health-ratio", `${percent}%`);
+        (piecesLayer || board).append(badge);
+      }
     });
   applyBoardCamera();
   restoreHoverFromPointer();
@@ -878,7 +920,7 @@ export function renderActionPanel() {
   const panel = $("action-panel");
   if (!panel) return;
   const actions = displayActions();
-  const signature = `${canInteract()}|${state.selectedActionCode || ""}|${actions.map((action) => `${action.code}|${action.available}|${action.description || ""}`).join("\n")}`;
+  const signature = `${canInteract()}|${state.selectedActionCode || ""}|${state.effectSourceChoiceId || ""}|${actions.map((action) => `${action.code}|${action.available}|${action.description || ""}|${JSON.stringify(action.effect_source_options || [])}`).join("\n")}`;
   if (panel.dataset.viewKey === signature && panel.childElementCount) return;
   const scroll = panel.scrollTop;
   panel.dataset.viewKey = signature;
@@ -926,6 +968,16 @@ export function renderActionPanel() {
       onActionClick(action);
     });
     panel.append(btn);
+    for (const source of action.effect_source_options || []) {
+      const sourceBtn = document.createElement("button");
+      const sourceSelected = isSelected && state.effectSourceChoiceId === source.unit_id;
+      sourceBtn.type = "button";
+      sourceBtn.className = `action-list-item ${sourceSelected ? "is-selected" : ""} ${disabled ? "is-disabled" : ""}`;
+      sourceBtn.disabled = disabled;
+      sourceBtn.innerHTML = `<div class="action-title"><span>${actionLabel(action)} · ${source.name}来源</span><span>${actionTimingLabel(action)}</span></div><div class="action-meta">法师支付魔费和次数，使用法师位置与数值</div>`;
+      sourceBtn.addEventListener("click", () => onActionClick(action, source.unit_id));
+      panel.append(sourceBtn);
+    }
   });
   panel.scrollTop = scroll;
 }
@@ -1130,13 +1182,25 @@ function escapeStatusMarkup(value) {
   })[char]);
 }
 
+function traitDisplayName(trait) {
+  const count = Number(trait.revivals);
+  const remaining = Number(trait.revivals_remaining);
+  if (Number.isInteger(count) && count >= 0 && Number.isInteger(remaining) && remaining >= 0) {
+    return `${trait.name}（复活 ${count}/${count + remaining}）`;
+  }
+  return trait.name;
+}
+
 function renderUnitHoverCard(unit) {
   const statuses = escapeStatusMarkup(unitStatusSummary(unit).join(" · ") || "无");
-  const traits = unit.traits.map((trait) => trait.name).join(" · ") || "无";
+  const traits = escapeStatusMarkup((unit.traits || []).map(traitDisplayName).join(" · ") || "无");
+  const cellHealth = (unit.body_cell_health || []).map((cell) =>
+    `(${cell.x},${cell.y}) ${trimNumber(cell.hp)}/${trimNumber(cell.max_hp)}`).join(" · ");
   return `
     <strong>${unit.name}</strong>
     <p>${unit.role} · ${unit.attribute} / ${unit.race} · 玩家 ${unit.player_id}</p>
-    <p>血 ${trimNumber(unit.hp)} / ${trimNumber(unit.max_hp)} · 魔 ${unit.unbounded_mana ? "∞" : `${trimNumber(unit.mana)} / ${trimNumber(unit.max_mana || unit.base_stats?.mana || unit.stats?.max_mana || unit.stats?.mana || unit.mana)}`} · 魔力点 ${trimNumber(unit.mana_points || unit.stats?.mana_points || 0)}</p>
+    <p>血 ${trimNumber(unit.hp)} / ${trimNumber(unit.max_hp)} · 魔 ${trimNumber(unit.mana)} / ${unit.unbounded_mana ? "∞" : trimNumber(unit.max_mana || unit.base_stats?.mana || unit.stats?.max_mana || unit.stats?.mana || unit.mana)} · 魔力点 ${trimNumber(unit.mana_points || unit.stats?.mana_points || 0)}</p>
+    ${cellHealth ? `<p>逐格生命：${cellHealth}</p>` : ""}
     <p>盾 ${unit.total_shields} · 闪 ${unit.dodge_charges} · 攻 ${trimNumber(unit.stats.attack)} / 守 ${trimNumber(unit.stats.defense)}</p>
     <p>状态:${statuses}</p>
     <p>特性:${traits}</p>
@@ -1338,10 +1402,12 @@ export function renderSelectedCard() {
     statusEntries.unshift(`消失${unit.banish_turns_remaining > 0 ? `(${unit.banish_turns_remaining})` : ""}`);
   }
   const statuses = escapeStatusMarkup(statusEntries.join(" · ") || "无");
-  const traits = (unit.traits || []).map((trait) => trait.name).join(" · ") || "无";
+  const traits = escapeStatusMarkup((unit.traits || []).map(traitDisplayName).join(" · ") || "无");
+  const cellHealth = (unit.body_cell_health || []).map((cell) =>
+    `(${cell.x},${cell.y}) ${trimNumber(cell.hp)}/${trimNumber(cell.max_hp)}`).join(" · ");
   const maxMana = unitMaxMana(unit);
   const hpPercent = Math.round(resourceRatio(unit.hp, unit.max_hp) * 100);
-  const manaPercent = unit.unbounded_mana ? 100 : Math.round(resourceRatio(unit.mana, maxMana) * 100);
+  const manaPercent = Math.round(resourceRatio(unit.mana, maxMana) * 100);
   const viewer = viewerTeamId();
   const sideLabel = viewer == null
     ? `玩家 ${unit.player_id}`
@@ -1364,11 +1430,12 @@ export function renderSelectedCard() {
       <div class="selected-card__meter is-mana">
         <span>魔</span>
         <div class="selected-card__bar" aria-hidden="true"><i style="width: ${manaPercent}%"></i></div>
-        <b>${unit.unbounded_mana ? "∞" : `${trimNumber(unit.mana)} / ${trimNumber(maxMana)}`}</b>
+        <b>${trimNumber(unit.mana)} / ${unit.unbounded_mana ? "∞" : trimNumber(maxMana)}</b>
       </div>
       <div class="selected-card__vitals">
         固定护盾 ${unit.shields || 0} · 临时护盾 ${unit.temporary_shields || 0} · 闪避 ${unit.dodge_charges || 0}
       </div>
+      ${cellHealth ? `<div class="selected-card__vitals">逐格生命：${cellHealth}</div>` : ""}
       <div class="selected-card__vitals"><strong>状态</strong> ${statuses}</div>
       ${unit.siege_reload_cycle ? `<div class="selected-card__vitals">装填：${siegeReloadLabel(siegeReloadState(unit), unit)}</div>` : ""}
     </div>
@@ -1729,6 +1796,8 @@ export function renderChainPanel() {
         ? `${prompt.action_name}：选择一个合法落点。`
       : prompt.kind === "required_direction"
         ? `${prompt.action_name}：选择一个方向。`
+      : prompt.kind === "required_option_selection"
+        ? `${prompt.action_name}：选择一项效果。`
       : prompt.kind === "optional_skill_use"
         ? `${prompt.action_name}：现在可使用，或留待之后的敌方轮末。`
       : prompt.kind === "rotation"

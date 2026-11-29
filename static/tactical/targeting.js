@@ -70,6 +70,42 @@ export function movePathSelection(action) {
   return action?.preview?.selection?.mode === "move_path" ? action.preview.selection : null;
 }
 
+export function unitPathSelection(action) {
+  return action?.preview?.selection?.mode === "unit_path" ? action.preview.selection : null;
+}
+
+export function skillPathSelection(action) {
+  return action?.preview?.selection?.mode === "skill_path" ? action.preview.selection : null;
+}
+
+export function stagedSkillPath(action = selectedAction()) {
+  if (!skillPathSelection(action) || state.selectedActionCode !== action.code) return [];
+  return normalizedMovePath(state.stagedPayload?.cells || []);
+}
+
+export function setStagedSkillPath(cells) {
+  state.stagedPayload = { cells: normalizedMovePath(cells) };
+}
+
+export function stagedUnitPathTargetId(action = selectedAction()) {
+  if (!action || state.selectedActionCode !== action.code || !unitPathSelection(action)) return "";
+  return String(state.stagedPayload?.unitPathTargetId || "");
+}
+
+export function stagedUnitPath(action = selectedAction()) {
+  if (!unitPathSelection(action) || state.selectedActionCode !== action.code) return [];
+  return normalizedMovePath(state.stagedPayload?.path || []);
+}
+
+export function setStagedUnitPathTargetId(id) {
+  state.stagedPayload = id ? { unitPathTargetId: String(id), path: [] } : null;
+}
+
+export function setStagedUnitPath(path) {
+  const id = stagedUnitPathTargetId();
+  if (id) state.stagedPayload = { unitPathTargetId: id, path: normalizedMovePath(path) };
+}
+
 export function multiUnitSelection(action) {
   return action?.preview?.selection?.mode === "multi_unit" ? action.preview.selection : null;
 }
@@ -559,6 +595,48 @@ function nextMovePathCells(action, chosen = stagedMovePath(action)) {
   return next;
 }
 
+export function nextUnitPathCells(action, chosen = stagedUnitPath(action)) {
+  const unit = unitById(stagedUnitPathTargetId(action));
+  const head = chosen.length ? chosen[chosen.length - 1] : unit?.position;
+  const limit = Number(unitPathSelection(action)?.max_steps || 0);
+  const region = positionsToSet(action.preview?.cells || []);
+  if (!unit?.position || !head || chosen.length >= limit) return [];
+  const next = [];
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      if (!dx && !dy) continue;
+      const candidate = { x: head.x + dx, y: head.y + dy };
+      if (!unitFootprintCellsAt(unit, candidate).every((cell) => cellInBounds(cell) && region.has(positionKey(cell)))) continue;
+      if (cellBlockedForMover(unit, candidate) && !unit.ignore_units_while_moving) continue;
+      next.push(candidate);
+    }
+  }
+  return next;
+}
+
+export function nextSkillPathCells(action, chosen = stagedSkillPath(action)) {
+  const unit = selectedUnit();
+  const limit = Number(skillPathSelection(action)?.max_steps || 0);
+  if (!unit?.position || !state.battle || chosen.length >= limit) return [];
+  const body = unitOccupiedCells(unit);
+  const heads = chosen.length ? [chosen[chosen.length - 1]] : body;
+  const used = positionsToSet([...body, ...chosen]);
+  const allowed = positionsToSet(action.preview?.cells || []);
+  const next = [];
+  for (const head of heads) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        if (!dx && !dy) continue;
+        const cell = { x: head.x + dx, y: head.y + dy };
+        const key = positionKey(cell);
+        if (cellInBounds(cell) && allowed.has(key) && !used.has(key)
+          && !next.some((other) => sameCell(other, cell))) next.push(cell);
+      }
+    }
+  }
+  return next;
+}
+
 function movePathCanComplete(action, chosen = stagedMovePath(action)) {
   const unit = selectedUnit();
   return Boolean(movePathSelection(action) && chosen.length && unit && !cellBlockedForMover(unit, chosen[chosen.length - 1]));
@@ -708,7 +786,7 @@ export function currentPreview() {
     };
   }
   const action = hoveredAction();
-  if (["mimic_skill", "ancient_fusion", "unit_skill_multi"].includes(action?.preview?.selection?.mode)) {
+  if (["mimic_skill", "ancient_fusion", "unit_skill_multi", "unit_skill_declare"].includes(action?.preview?.selection?.mode)) {
     return { cellKeys: new Set(), targetIds: new Set(), secondaryCellKeys: new Set(), destinationCellKeys: new Set() };
   }
   if (!action) {
@@ -830,6 +908,26 @@ export function currentPreview() {
       targetIds: new Set(),
       secondaryCellKeys: positionsToSet(secondaryCells),
       destinationCellKeys: positionsToSet(moveFootprintCellsForAnchors(action, finalAnchors)),
+    };
+  }
+  if (unitPathSelection(action)) {
+    const target = unitById(stagedUnitPathTargetId(action));
+    const chosen = stagedUnitPath(action);
+    const next = target ? nextUnitPathCells(action, chosen) : [];
+    return {
+      cellKeys: positionsToSet(next),
+      targetIds: targetIdsToSet(action.preview?.target_unit_ids || []),
+      secondaryCellKeys: positionsToSet([...(target?.position ? [target.position] : []), ...chosen]),
+      destinationCellKeys: positionsToSet(chosen.length ? unitFootprintCellsAt(target, chosen[chosen.length - 1]) : []),
+    };
+  }
+  if (skillPathSelection(action)) {
+    const chosen = stagedSkillPath(action);
+    return {
+      cellKeys: positionsToSet(nextSkillPathCells(action, chosen)),
+      targetIds: new Set(),
+      secondaryCellKeys: positionsToSet([...unitOccupiedCells(selectedUnit()), ...chosen]),
+      destinationCellKeys: new Set(),
     };
   }
   if (patternSelection(action)) {
@@ -1024,6 +1122,13 @@ export function canCompleteTargetSelection() {
     return unitOccupiedCells(unitById(target.unit_id)).some((cell) => area.has(positionKey(cell)));
   }
   if (movePathSelection(action)) return movePathCanComplete(action);
+  if (skillPathSelection(action)) return stagedSkillPath(action).length === Number(skillPathSelection(action).max_steps);
+  if (unitPathSelection(action)) {
+    const target = unitById(stagedUnitPathTargetId(action));
+    const chosen = stagedUnitPath(action);
+    return Boolean(target && chosen.length === Number(unitPathSelection(action).max_steps)
+      && !cellBlockedForMover(target, chosen[chosen.length - 1]));
+  }
   if (crowFormationSelection(action)) {
     const target = stagedCrowFormationTargetId(action);
     const selected = stagedCrowFormationRavenIds(action);

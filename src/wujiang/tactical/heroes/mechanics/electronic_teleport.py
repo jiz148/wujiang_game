@@ -25,7 +25,7 @@ class ElectronicDragonTeleportTrait(Trait):
     requires_damage_choice = True
 
     def __init__(self) -> None:
-        super().__init__("电子龙轮末瞬移", "每个武将回合结束时，可瞬移到任意己方单位周围的合法位置。")
+        super().__init__("电子龙轮末瞬移", "每个对方武将或电子龙自己的回合结束时，可瞬移到任意己方单位周围的合法位置。")
 
     def routes(self, battle: Battle, owner: Unit) -> dict[str, Position]:
         if (owner.position is None or owner.banished or owner.cannot_move
@@ -46,6 +46,8 @@ class ElectronicDragonTeleportTrait(Trait):
     def on_before_any_turn_end(self, battle: Battle) -> bool:
         owner = self.owner
         if owner is None or not owner.alive or owner.banished or owner.position is None:
+            return False
+        if battle.active_player == owner.player_id and battle.current_turn_slot_unit_id() != owner.unit_id:
             return False
         routes = self.routes(battle, owner)
         choice = battle.optional_position_choice(owner, list(routes), action_name="电子龙轮末瞬移",

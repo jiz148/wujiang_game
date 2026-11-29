@@ -158,6 +158,7 @@ def battle_observer_snapshot(battle: Battle) -> dict[str, Any]:
                       "occupied_cells": [cell.to_dict() for cell in battle.unit_cells(unit)],
                       "hp": unit.current_hp, "max_hp": unit.max_health,
                       "mana": unit.current_mana, "max_mana": unit.max_mana(),
+                      "unbounded_mana": bool(unit.allow_unbounded_mana),
                       "stats": {key: unit.stat(key) for key in STATS},
                       "statuses": [status.description or status.name for status in unit.statuses
                                    if not isinstance(status, (SynergyStatus, EquipmentStatus))][-8:],
@@ -170,6 +171,7 @@ def battle_observer_snapshot(battle: Battle) -> dict[str, Any]:
                           (unit.total_shields() > 0, f"护盾 {unit.total_shields()}"),
                           (unit.dodge_charges > 0, f"闪避次数 {unit.dodge_charges}")) if active],
                       "is_mount": unit.is_mount,
+                      "is_summon": unit.is_summon,
                       "mounted_on_unit_id": unit.mounted_on_unit_id,
                       "chess_star": int(getattr(unit, "chess_star", 0) or 0),
                       "chess_upgrades": {key: int(value) for key, value in dict(getattr(unit, "chess_upgrades", {}) or {}).items()},
@@ -249,15 +251,19 @@ class ChessMatch:
 class AutoChessState:
     def __getstate__(self) -> dict[str, Any]:
         state = dict(self.__dict__)
+        state.pop("_ai_rates_cache", None)
         # Battle runners contain live replay frames and remain memory-only.
         state["matches"] = [ChessMatch(match.left, match.right, match.mirror, result=match.result)
                             for match in self.matches]
         return state
 
-    def __init__(self, seat_count: int, *, seed: int | None = None) -> None:
+    def __init__(self, seat_count: int, *, seed: int | None = None,
+                 learning_enabled: bool = False) -> None:
         if seat_count not in (4, 8):
             _error("自走棋只支持 4 人或 8 人。")
         self.config = CONFIG
+        self.learning_enabled = learning_enabled
+        self.learning_id = secrets.token_hex(12) if learning_enabled else None
         self.rng = random.Random(seed if seed is not None else secrets.randbits(64))
         self.seat_count = seat_count
         self.players = {seat_id: ChessPlayer(seat_id) for seat_id in range(1, seat_count + 1)}
@@ -266,6 +272,8 @@ class AutoChessState:
         self.deadline_at: float | None = None
         self.matches: list[ChessMatch] = []
         self.history: list[dict[str, Any]] = []
+        self._ai_round_open: dict[int, dict[str, Any]] = {}
+        self._ai_round_actions: dict[int, list[str]] = {}
         self.champion: int | None = None
         self.last_mirror: int | None = None
         self.next_match_cursor = 0
@@ -360,6 +368,11 @@ class AutoChessState:
                     self.config.interest_cap, player.gold // self.config.interest_step)
             player.ready = False
             player.shop = self._draw_shop(player)
+        self._ai_round_open = {seat_id: {"gold": self.players[seat_id].gold,
+                                         "level": self.players[seat_id].level,
+                                         "shop": list(self.players[seat_id].shop)}
+                               for seat_id in living}
+        self._ai_round_actions = {seat_id: [] for seat_id in living}
         self.phase = "preparation"
         seconds = int(self.config.preparation_seconds or 0)
         self.deadline_at = time.time() + seconds if seconds > 0 else None
@@ -544,58 +557,90 @@ class AutoChessState:
         self._change()
 
     def _ai_prepare(self, seat_id: int) -> None:
+        from copy import copy
+
+        from wujiang.tactical.rooms.autochess_ai import ChessPreparationPlanner
+
         player = self._player(seat_id)
         if player.ready:
             return
-        for piece in player.pieces:
-            while piece.pending_upgrades:
-                hero = hero_catalog()[piece.code]
-                stat = max(("attack", "defense", "speed", "attack_range", "mana"),
-                           key=lambda name: (float(hero["stats"][name]) / (1 + piece.upgrades.get(name, 0)),
-                                             name == "attack"))
-                self.choose_upgrade(seat_id, piece.id, stat)
-        if player.level < 8 and player.gold >= self.config.level_costs[player.level - 1] + 12:
-            self.level_up(seat_id)
-        for slot, code in list(enumerate(player.shop)):
-            if code is None:
-                continue
-            price = hero_cost(hero_catalog()[code]["level"])
-            if player.gold - price < 5 and player.fielded():
-                continue
-            try:
-                self.buy(seat_id, slot)
-            except Exception:
-                continue
-        if player.gold >= 20 and len(player.pieces) < self.config.bench_capacity:
-            self.reroll(seat_id)
-            for slot, code in list(enumerate(player.shop)):
-                if code and player.gold - hero_cost(hero_catalog()[code]["level"]) >= 10:
-                    try:
-                        self.buy(seat_id, slot)
-                    except Exception:
-                        continue
-        if (EQUIPMENT_CATALOG and player.gold >= 18 and
-                player.equipment_drawn_round != self.round_number):
-            self.draw_equipment(seat_id)
-        for piece in player.pieces:
-            while piece.pending_upgrades:
-                self.choose_upgrade(seat_id, piece.id, "attack")
-        for piece in sorted(player.pieces, key=lambda item: (-item.star, hero_catalog()[item.code]["level"])):
-            if piece.x is not None:
-                continue
-            for x in range(self.config.deployment_width - 1, -1, -1):
-                for y in range(self.config.board_height):
-                    if self._can_place(player, piece, x, y):
-                        self.place(seat_id, piece.id, x, y)
-                        break
-                if piece.x is not None:
-                    break
-        for code in list(player.equipment_inventory):
-            candidate = next((piece for piece in player.fielded()
-                              if len(piece.equipment) < self.config.equipment_slots), None)
-            if candidate is None:
+        rates = {}
+        if getattr(self, "learning_enabled", False):
+            from wujiang.platform.http import runtime
+            cache = getattr(self, "_ai_rates_cache", None)
+            if cache is None or cache[0] != self.round_number:
+                try:
+                    cache = (self.round_number, runtime.MATCH_HISTORY_STORE.chess_rates(self.round_number))
+                    self._ai_rates_cache = cache
+                except Exception:
+                    import logging
+
+                    logging.getLogger(__name__).exception("Could not read chess preparation history")
+                    cache = (self.round_number, {})
+            rates = cache[1]
+        planner = ChessPreparationPlanner(self, seat_id, rates)
+        if not hasattr(self, "_ai_round_actions"):
+            self._ai_round_actions = {}
+
+        def resolve_upgrades() -> None:
+            for piece in list(player.pieces):
+                while piece.pending_upgrades:
+                    self.choose_upgrade(seat_id, piece.id, planner.upgrade_stat(piece))
+
+        resolve_upgrades()
+        rerolls = 0
+        for _ in range(16):
+            action = planner.next_economy_action(allow_reroll=rerolls < 1)
+            if action is None:
                 break
-            self.equip(seat_id, candidate.id, code)
+            kind, value = action
+            if kind == "level":
+                self.level_up(seat_id)
+            elif kind == "buy":
+                self.buy(seat_id, value)
+            elif kind == "sell":
+                self.sell(seat_id, value)
+            elif kind == "sell_buy":
+                piece_id, slot = value
+                self.sell(seat_id, piece_id)
+                self.buy(seat_id, slot)
+            elif kind == "reroll":
+                self.reroll(seat_id)
+                rerolls += 1
+            elif kind == "draw_equipment":
+                self.draw_equipment(seat_id)
+            self._ai_round_actions.setdefault(seat_id, []).append(kind)
+            resolve_upgrades()
+
+        lineup = planner.best_lineup(player.pieces, player.level)
+        positions = planner.formation(player.pieces, lineup.ids)
+        if len(positions) == len(lineup.ids) and len(player.pieces) - len(positions) <= self.config.bench_capacity:
+            scratch = copy(player)
+            scratch.pieces = [copy(piece) for piece in player.pieces]
+            for piece in scratch.pieces:
+                piece.x = piece.y = None
+            staged = {piece.id: piece for piece in scratch.pieces}
+            valid = True
+            for piece_id, (x, y) in positions.items():
+                if not self._can_place(scratch, staged[piece_id], x, y):
+                    valid = False
+                    break
+                staged[piece_id].x, staged[piece_id].y = x, y
+            if valid:
+                for piece in player.pieces:
+                    piece.x, piece.y = positions.get(piece.id, (None, None))
+                self._change()
+
+        fielded = player.fielded()
+        available_equipment = list(player.equipment_inventory) + [code for piece in player.pieces
+                                                                 for code in piece.equipment]
+        assignments = planner.equipment_plan(fielded, available_equipment)
+        for piece in list(player.pieces):
+            for code in list(piece.equipment):
+                self.unequip(seat_id, piece.id, code)
+        for piece in fielded:
+            for code in assignments.get(piece.id, ()):
+                self.equip(seat_id, piece.id, code)
         self.ready(seat_id)
 
     def _economy_ai_for_seat(self, seat: Any) -> bool:
@@ -800,6 +845,8 @@ class AutoChessState:
 
     def _finish_round(self) -> None:
         outcomes: dict[int, list[dict[str, Any]]] = {seat_id: [] for seat_id in self._living()}
+        preparation_economy = {seat_id: (self.players[seat_id].gold, self.players[seat_id].level)
+                               for seat_id in outcomes}
         for match in self.matches:
             result = match.result or {}
             winner_side = int(result["winner"])
@@ -854,6 +901,41 @@ class AutoChessState:
         for seat_id in outcomes:
             self.players[seat_id].eliminated = seat_id not in survivors
         self.history.append(round_record)
+        if getattr(self, "learning_enabled", False) and getattr(self, "learning_id", None):
+            try:
+                from wujiang.platform.http import runtime
+
+                catalog = hero_catalog()
+                observations = []
+                for seat_id, player_outcomes in outcomes.items():
+                    pieces = self.players[seat_id].fielded()
+                    active = [item for item in synergy_counts(pieces, catalog) if item["tier"]]
+                    gold, level = preparation_economy[seat_id]
+                    economy_bucket = min(self.config.interest_cap, gold // self.config.interest_step)
+                    observations.append({
+                        "seat_id": seat_id,
+                        "won": (player_outcomes[0]["win"] if player_outcomes else True),
+                        "hero": [piece.code for piece in pieces],
+                        "equipment": [code for piece in pieces for code in piece.equipment],
+                        "synergy": [f"{item['category']}:{item['name']}:{item['tier']}" for item in active],
+                        "pair": [f"{piece.code}:{code}" for piece in pieces for code in piece.equipment],
+                        "formation": [f"{piece.code}:{'front' if piece.x >= 2 else 'back'}"
+                                      for piece in pieces],
+                        "economy": [f"{level}:{economy_bucket}"],
+                        "preparation": {
+                            "open": getattr(self, "_ai_round_open", {}).get(seat_id, {}),
+                            "actions": getattr(self, "_ai_round_actions", {}).get(seat_id, []),
+                            "gold": gold, "level": level,
+                            "fielded": [{"code": piece.code, "x": piece.x, "y": piece.y,
+                                         "equipment": list(piece.equipment)} for piece in pieces],
+                        },
+                    })
+                runtime.MATCH_HISTORY_STORE.record_chess_round(
+                    self.learning_id, self.round_number, observations)
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).exception("Could not record chess preparation outcomes")
         if len(survivors) <= 1:
             self.champion = survivors[0] if survivors else None
             self.phase = "finished"

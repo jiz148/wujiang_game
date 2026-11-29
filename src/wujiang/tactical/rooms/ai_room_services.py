@@ -392,6 +392,9 @@ class _SharedSkillScoring:
     def copied_skill_score(self, context: AISkillScoreContext, action: dict, payload: dict) -> float:
         return self.nested_skill_score(context, action, payload, instant_only=context.instant_only)
 
+    def copied_skill_action(self, battle: Battle, actor: Unit, skill: Any) -> dict:
+        return self.services.copied_skill_action(battle, actor, skill)
+
     def nested_skill_score(self, context: AISkillScoreContext, action: dict,
                            payload: dict, *, instant_only: bool) -> float:
         return self.services.score_skill_payload(context.battle, context.actor, action, payload,

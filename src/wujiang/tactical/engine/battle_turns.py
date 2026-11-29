@@ -7,6 +7,11 @@ from typing import Any, Optional
 class BattleTurnMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    def request_turn_end_after_resolution(self) -> None:
+        """End the current hero turn after its complete action/follow-up tree."""
+        if getattr(self, "_resolving_turn_end_player_id", None) is None:
+            self._pending_end_turn_after_followups = True
+
     def start_battle(self) -> None:
         from wujiang.tactical.engine.core import (
             DEFAULT_HERO_TURN_LIMIT,
@@ -20,7 +25,13 @@ class BattleTurnMixin:
             self.turn_timeout_winner = 2
         self.completed_turns = 0
         self.ensure_turn_order()
-        self.start_current_turn()
+        if any(getattr(component, "requires_initial_turn_choice", False)
+               for unit in self.all_units() if unit.alive and not unit.banished
+               for component in unit.iter_components()):
+            self._initial_turn_choice_pending = True
+            self._perform_action_with_damage_choices({"type": "_initial_turn_start"}, [])
+        else:
+            self.start_current_turn()
 
 
     def end_turn(self) -> None:
@@ -54,6 +65,19 @@ class BattleTurnMixin:
     def finish_any_turn_end_choices(self) -> None:
         """Run optional hero-turn hooks before the shared turn-end cleanup."""
         if self.winner is None:
+            # A field effect can outlive its source (for example a death-time
+            # return), so its owner cannot offer the choice from a unit hook.
+            for effect in list(self.field_effects):
+                hook = getattr(effect, "on_before_any_turn_end", None)
+                key = ("field", str(id(effect)))
+                if not callable(hook) or key in self._processed_any_turn_end_choices:
+                    continue
+                self._processed_any_turn_end_choices.add(key)
+                hook(self)
+                if self.pending_chain is not None or self.pending_followup_actions:
+                    self._pending_end_turn_after_followups = True
+                    self.advance_followup_actions()
+                    return
             for unit in list(self.all_units()):
                 if not unit.alive or unit.banished or unit.position is None:
                     continue
@@ -171,6 +195,53 @@ class BattleTurnMixin:
         self.turn_slot_index = max(0, min(int(starting_index), len(self.turn_order_unit_ids) - 1))
         self.active_turn_unit_id = self.turn_order_unit_ids[self.turn_slot_index]
 
+    def replace_hero_turn_slot(self, previous_unit_id: str, replacement_unit_id: str) -> None:
+        """Give a newly transformed independent hero its predecessor's future turns.
+
+        Existing slots stay in their configured order for the ongoing match.
+        The replacement is not made ready during the transformation action.
+        """
+        if previous_unit_id not in self.turn_order_unit_ids:
+            return
+        index = self.turn_order_unit_ids.index(previous_unit_id)
+        self.turn_order_unit_ids[index] = replacement_unit_id
+
+    def replace_hero_turn_slots(self, previous_unit_ids: Iterable[str],
+                                replacement_unit_ids: Iterable[str]) -> None:
+        """Replace one or more hero bodies while preserving the active slot index.
+
+        A split can create several independent heroes; a fusion can consume
+        several.  The first predecessor's slot is the insertion point.
+        """
+        previous = list(dict.fromkeys(previous_unit_ids))
+        replacement = list(dict.fromkeys(replacement_unit_ids))
+        if not previous or previous[0] not in self.turn_order_unit_ids:
+            return
+        old_order = self.turn_order_unit_ids
+        pivot = old_order.index(previous[0])
+        active_id = self.current_turn_slot_unit_id()
+        removed = set(previous)
+        insert_at = sum(unit_id not in removed for unit_id in old_order[:pivot])
+        updated = [unit_id for unit_id in old_order if unit_id not in removed]
+        updated.insert(insert_at, replacement[0])
+        last_insert = insert_at
+        first_new = self.units.get(replacement[0])
+        team = first_new.player_id if first_new is not None else None
+        for unit_id in replacement[1:]:
+            opposing_slot = next((index for index in range(last_insert + 1, len(updated))
+                                  if (unit := self.units.get(updated[index])) is not None
+                                  and team is not None and unit.player_id != team), None)
+            last_insert = (opposing_slot + 1 if opposing_slot is not None
+                           else last_insert + 1)
+            updated.insert(last_insert, unit_id)
+        self.turn_order_unit_ids = updated
+        if active_id in updated:
+            self.turn_slot_index = updated.index(active_id)
+        elif updated:
+            self.turn_slot_index = min(insert_at, len(updated) - 1)
+        else:
+            self.turn_slot_index = 0
+
 
     def current_turn_slot_unit_id(self) -> Optional[str]:
         if getattr(self, "_exclusive_turn_unit_id", None):
@@ -198,7 +269,7 @@ class BattleTurnMixin:
         controller_id = getattr(unit, "controller_hero_id", None)
         if controller_id:
             return controller_id
-        if not unit.is_summon:
+        if not unit.is_summon or unit.supplies_hero_turn_slot:
             return unit.unit_id
         if unit.mount_owner_id:
             return self.controlling_hero_id(self.units.get(unit.mount_owner_id))
@@ -212,7 +283,7 @@ class BattleTurnMixin:
         preserved = getattr(unit, "preserved_turn_slot_id", None)
         if preserved:
             return preserved
-        if not unit.is_summon:
+        if not unit.is_summon or unit.supplies_hero_turn_slot:
             return unit.unit_id
         parent = self.units.get(unit.mount_owner_id or unit.summoner_id or "")
         return self.unit_turn_slot_id(parent) if parent is not None else None
@@ -323,7 +394,8 @@ class BattleTurnMixin:
 
 
     def destroy_clone_for_skill_effect(self, target: Unit, *, source: Unit | None, action_name: str) -> bool:
-        if not target.is_clone or not target.alive or target.direct_effects_blocked():
+        if (not target.is_clone or not target.alive or target.direct_effects_blocked()
+                or not target.clone_dissolves_from_skill_effect()):
             return False
         target.current_hp = 0.0
         target.alive = False
@@ -413,7 +485,7 @@ class BattleTurnMixin:
             hero = self.units.get(hero_id) if hero_id else None
             if (hero is None or not hero.alive or ("arena" in getattr(self, "special_mode_codes", ()) and hero.banished)
                     or getattr(hero, "_bp_general_benched", False)
-                    or hero.is_summon or is_army_soldier(hero)
+                    or (hero.is_summon and not hero.supplies_hero_turn_slot) or is_army_soldier(hero)
                     or getattr(hero, "equipped_to_id", None)):
                 self.advance_turn_slot_index()
                 attempts += 1
@@ -425,6 +497,9 @@ class BattleTurnMixin:
             bundle_units = self.turn_bundle_units(hero, include_banished=True)
             for unit in bundle_units:
                 unit.refresh_for_turn(self)
+            # A turn-start component may replace its own body while preserving
+            # the slot. Subsequent observers and the turn log see the new body.
+            hero = self.units.get(self.active_turn_unit_id or "") or hero
             for unit in bundle_units:
                 if not unit.banished or getattr(unit, "attached_to_unit_id", None):
                     continue
@@ -439,6 +514,10 @@ class BattleTurnMixin:
                     component.on_any_turn_start(self, hero)
             for effect in list(self.field_effects):
                 effect.on_turn_start(self, hero)
+            if self.pending_followup_actions:
+                self.advance_followup_actions()
+            if self.winner is not None:
+                return
             self.log(f"第 {self.round_number} 轮，玩家 {hero.player_id} 的【{hero.name}】回合开始。")
             self.check_win_condition()
             if self.winner is not None:
@@ -460,7 +539,9 @@ class BattleTurnMixin:
             if parse_army_slot(slot_id) is not None:
                 continue
             hero = self.units.get(slot_id)
-            if (hero is None or not hero.alive or hero.is_summon or is_army_soldier(hero)
+            if (hero is None or not hero.alive
+                    or (hero.is_summon and not hero.supplies_hero_turn_slot)
+                    or is_army_soldier(hero)
                     or getattr(hero, "equipped_to_id", None)):
                 continue
             return hero

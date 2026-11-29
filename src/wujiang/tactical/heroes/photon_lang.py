@@ -54,17 +54,15 @@ class PhotonDriveDebt(StatusEffect):
         super().__init__("光子推进后禁移", "下一次己方进攻轮不能主动移动。")
         self.active = False
 
-    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
+    def on_owner_turn_start(self, battle: Battle) -> None:
+        self.active = True
+
+    def on_owner_turn_end(self, battle: Battle) -> None:
         owner = self.owner
         if owner is None:
             return
         if self.active:
-            if ended_player_id == owner.player_id:
-                owner.remove_status(self, battle)
-        elif ended_player_id != owner.player_id:
-            # The enemy turn following the drive has ended. The next team
-            # attack turn, even when another allied hero is active, is locked.
-            self.active = True
+            owner.remove_status(self, battle)
 
     def can_use_normal_move(self, battle: Battle, actor: Unit) -> tuple[bool, str]:
         return (False, "光子推进后的本轮不能移动。") if self.active else (True, "")

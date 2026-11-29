@@ -652,12 +652,30 @@ def action_diagnostic(
         if isinstance(selection, dict):
             diag["required_cells"] = int(selection.get("required_cells") or 0)
         if kind == "move":
-            raw_payloads = [
-                {"type": "move", "unit_id": actor.unit_id, "x": cell.x, "y": cell.y}
-                for cell in ai_policy.preview_positions(preview.get("cells"))
-            ]
+            alternate_move = selection.get("mode") == "pattern_cells"
+            if alternate_move:
+                raw_payloads = [
+                    {"type": "move", "unit_id": actor.unit_id,
+                     "source_cell": [start], "x": end["x"], "y": end["y"]}
+                    for pattern in selection.get("patterns", []) if len(pattern) == 2
+                    for start, end in [pattern]
+                ]
+            else:
+                raw_payloads = [
+                    {"type": "move", "unit_id": actor.unit_id, "x": cell.x, "y": cell.y}
+                    for cell in ai_policy.preview_positions(preview.get("cells"))
+                ]
             candidates = ai_policy.build_move_candidates(battle, actor, action, profile)
-            legal_payloads = [payload for payload in raw_payloads if ai_policy.payload_is_legal(battle, payload)]
+            if alternate_move:
+                owner = next((component for component in actor.iter_components()
+                              if getattr(component, "alternate_normal_move", False)), None)
+                valid_pairs = set(owner.normal_move_patterns(battle, actor, reveal_hidden=True) or []) if owner else set()
+                legal_payloads = [payload for payload in raw_payloads
+                                  if (Position(int(payload["source_cell"][0]["x"]),
+                                               int(payload["source_cell"][0]["y"])),
+                                      Position(int(payload["x"]), int(payload["y"]))) in valid_pairs]
+            else:
+                legal_payloads = [payload for payload in raw_payloads if ai_policy.payload_is_legal(battle, payload)]
             if battle.mounted_unit_for(actor) is not None:
                 diag["expected_filter_reason"] = "mounted_rider_body_move"
             diag.update(
@@ -734,7 +752,10 @@ def action_diagnostic(
             legal_payloads: list[dict[str, Any]] = []
             effective_payloads: list[dict[str, Any]] = []
             for payload in diagnostic_payloads:
-                generated_from_preview = bool(payload.get("cells")) and selection_mode in {"pattern_cells", "choice_pattern", ""}
+                # A choice pattern may change the cost (for example full/weak
+                # Barbarian Axe). Its geometry can be valid while that choice
+                # cannot be paid, so it still needs ordinary declaration checks.
+                generated_from_preview = bool(payload.get("cells")) and selection_mode in {"pattern_cells", ""}
                 legal = generated_from_preview or ai_policy.payload_is_legal(battle, payload)
                 if legal:
                     legal_payloads.append(payload)
@@ -987,6 +1008,7 @@ def is_blind_hidden_collision(battle: Battle, decision: dict[str, Any], exc: Exc
     if action_type == "skill" and str(exc) not in {
         "该位置不能修复机甲武将。", "该位置不能作为献祭仪式的召唤落点。",
         "分身位置不合法。", "飞跃必须选择恰好3格且完整身体可落地的位置。",
+        "目标位置已被占用。",
     }:
         return False
     actor = unit_from_ref(battle, decision.get("actor"))
@@ -1045,6 +1067,7 @@ def apply_decision(
         event["success"] = False
         event["error"] = f"{type(exc).__name__}: {exc}"
         blind_hidden_collision = is_blind_hidden_collision(battle, decision, exc)
+        event["blind_hidden_collision"] = blind_hidden_collision
         findings.add(
             severity="info" if blind_hidden_collision else "error",
             category="blind_hidden_collision" if blind_hidden_collision else "action_error",

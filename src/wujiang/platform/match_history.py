@@ -96,6 +96,22 @@ class MatchHistoryStore:
                       ON match_participants(user_id, match_id);
                     CREATE INDEX IF NOT EXISTS idx_match_history_finished
                       ON match_history(finished_at DESC);
+                    CREATE TABLE IF NOT EXISTS chess_ai_samples (
+                      sample_id TEXT NOT NULL, stage INTEGER NOT NULL,
+                      kind TEXT NOT NULL, code TEXT NOT NULL, won INTEGER NOT NULL,
+                      PRIMARY KEY (sample_id, kind, code)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_chess_ai_samples_context
+                      ON chess_ai_samples(stage, kind, code);
+                    CREATE TABLE IF NOT EXISTS chess_ai_aggregates (
+                      stage INTEGER NOT NULL, kind TEXT NOT NULL, code TEXT NOT NULL,
+                      plays INTEGER NOT NULL, wins INTEGER NOT NULL,
+                      PRIMARY KEY (stage, kind, code)
+                    );
+                    CREATE TABLE IF NOT EXISTS chess_ai_rounds (
+                      sample_id TEXT PRIMARY KEY, stage INTEGER NOT NULL,
+                      won INTEGER NOT NULL, preparation_json TEXT NOT NULL
+                    );
                     """
                 )
                 connection.commit()
@@ -167,31 +183,94 @@ class MatchHistoryStore:
             connection.commit()
         return True
 
-    def bp_results(self, rules):
+    def bp_results(self):
+        """Aggregate BP outcomes across all recorded formats and rules."""
         self._ensure_schema()
-        fmt, size = json.loads(rules)[:2]
         with closing(self._connect()) as connection:
             rows = connection.execute("""
                 SELECT hero, COUNT(*) AS picks, SUM(won) AS wins FROM bp_choices
-                WHERE json_extract(rules, '$[0]') = ? AND json_extract(rules, '$[1]') = ?
                 GROUP BY hero
-            """, (fmt, size))
+            """)
             return {row["hero"]: dict(row) for row in rows}
 
-    def bp_rates(self, rules, allies, enemies, *, user_id=None, fallback=False):
-        """Count each legal opportunity once, including heroes nobody selected."""
+    @staticmethod
+    def _chess_stage(round_number: int) -> int:
+        return 1 if round_number <= 3 else 2 if round_number <= 7 else 3
+
+    def record_chess_round(self, game_id: str, round_number: int,
+                           observations: list[dict[str, Any]]) -> None:
+        """Record visible fielded choices once per real player's battle round."""
+        if not game_id or not observations:
+            return
+        self._ensure_schema()
+        stage = self._chess_stage(round_number)
+        rows = []
+        rounds = []
+        for observation in observations:
+            sample_id = f"{game_id}:{round_number}:{int(observation['seat_id'])}"
+            won = int(bool(observation["won"]))
+            rounds.append((sample_id, stage, won,
+                           json.dumps(observation.get("preparation") or {}, ensure_ascii=False)))
+            for kind in ("hero", "equipment", "synergy", "pair", "formation", "economy"):
+                for code in set(observation.get(kind, ())):
+                    rows.append((sample_id, stage, kind, str(code), won))
+        with self._lock, closing(self._connect()) as connection:
+            connection.executemany(
+                "INSERT OR IGNORE INTO chess_ai_rounds (sample_id, stage, won, preparation_json) VALUES (?, ?, ?, ?)",
+                rounds,
+            )
+            increments: dict[tuple[int, str, str], list[int]] = {}
+            for row in rows:
+                inserted = connection.execute(
+                    "INSERT OR IGNORE INTO chess_ai_samples (sample_id, stage, kind, code, won) VALUES (?, ?, ?, ?, ?)",
+                    row,
+                )
+                if inserted.rowcount:
+                    aggregate = increments.setdefault((row[1], row[2], row[3]), [0, 0])
+                    aggregate[0] += 1
+                    aggregate[1] += row[4]
+            connection.executemany(
+                "INSERT INTO chess_ai_aggregates (stage, kind, code, plays, wins) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(stage, kind, code) DO UPDATE SET "
+                "plays = plays + excluded.plays, wins = wins + excluded.wins",
+                [(*key, *counts) for key, counts in increments.items()],
+            )
+            connection.commit()
+
+    def chess_rates(self, round_number: int) -> dict[str, dict[str, dict[str, int]]]:
+        """Use same-stage evidence once it is large enough, otherwise all rounds."""
+        self._ensure_schema()
+        stage = self._chess_stage(round_number)
+        with closing(self._connect()) as connection:
+            rows = connection.execute("SELECT stage, kind, code, plays, wins FROM chess_ai_aggregates")
+            all_rates: dict[str, dict[str, dict[str, int]]] = {}
+            stage_rates: dict[str, dict[str, dict[str, int]]] = {}
+            for row in rows:
+                kind, code = str(row["kind"]), str(row["code"])
+                total = all_rates.setdefault(kind, {}).setdefault(code, {"plays": 0, "wins": 0})
+                total["plays"] += int(row["plays"])
+                total["wins"] += int(row["wins"])
+                if int(row["stage"]) == stage:
+                    stage_rates.setdefault(kind, {})[code] = {
+                        "plays": int(row["plays"]), "wins": int(row["wins"])}
+        return {kind: {code: (stage_rates.get(kind, {}).get(code, counts)
+                              if stage_rates.get(kind, {}).get(code, {}).get("plays", 0) >= 16 else counts)
+                       for code, counts in values.items()}
+                for kind, values in all_rates.items()}
+
+    def bp_rates(self, allies, enemies, *, user_id=None, fallback=False):
+        """Count legal opportunities across all BP formats; prefer matching lineups."""
         self._ensure_schema()
         if fallback:
-            fmt, size = json.loads(rules)[:2]
             query = """
                 SELECT eligible, hero, won, (allies = ? AND enemies = ?) AS specificity
                 FROM bp_choices
-                WHERE json_extract(rules, '$[0]') = ? AND json_extract(rules, '$[1]') = ?
+                WHERE 1 = 1
             """
-            params = [allies, enemies, fmt, size]
+            params = [allies, enemies]
         else:
-            query = "SELECT eligible, hero, won, 1 AS specificity FROM bp_choices WHERE rules = ? AND allies = ? AND enemies = ?"
-            params = [rules, allies, enemies]
+            query = "SELECT eligible, hero, won, 1 AS specificity FROM bp_choices WHERE allies = ? AND enemies = ?"
+            params = [allies, enemies]
         if user_id is not None:
             query += " AND user_id = ?"
             params.append(user_id)
@@ -208,7 +287,7 @@ class MatchHistoryStore:
         if not fallback:
             return buckets[1]
         result = {}
-        for scope, rates in zip(("format", "lineup"), buckets):
+        for scope, rates in zip(("overall", "lineup"), buckets):
             for code, counts in rates.items():
                 result[code] = {**counts, "scope": scope}
         return result

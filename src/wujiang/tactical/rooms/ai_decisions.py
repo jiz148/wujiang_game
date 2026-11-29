@@ -181,7 +181,12 @@ class AIDecisionCoordinator:
         prompt = battle.pending_damage_choice
         if prompt is None:
             raise ActionError("当前没有待选择的伤害。")
-        unit = battle.get_unit(prompt["unit_id"])
+        unit = battle.choice_prompt_unit(prompt["unit_id"])
+        if unit is None:
+            mandatory = prompt.get("kind") in {"attack_swap", "formation", "required_unit_selection", "required_placement", "required_direction", "required_option_selection"}
+            return {"type": "damage_choice", "unit_id": prompt["unit_id"],
+                    "target_unit_id": prompt["options"][0] if mandatory and prompt.get("options") else "decline",
+                    "stat_name": "decline"}
         if prompt.get("kind") == "probability_reroll":
             context = prompt.get("choice_context") or {}
             improvement = float(context.get("expected_score") or 0) - float(context.get("current_score") or 0)
@@ -229,7 +234,7 @@ class AIDecisionCoordinator:
         if prompt.get("kind") in {"hell_dragon_first", "hell_dragon_second", "hell_dragon_effect"}:
             with self.services.ai_enemy_view(battle, unit.player_id):
                 return self.choose_hell_dragon_sacrifice_action(battle, prompt, unit)
-        if prompt.get("kind") in {"optional_placement", "required_placement", "required_direction", "optional_heal_target", "optional_unit_selection", "required_unit_selection", "optional_skill_use", "guardian_legacy"}:
+        if prompt.get("kind") in {"optional_placement", "required_placement", "required_direction", "required_option_selection", "optional_heal_target", "optional_unit_selection", "required_unit_selection", "optional_skill_use", "guardian_legacy"}:
             from wujiang.tactical.heroes.ai_policy import object_owned_optional_choice
             with self.services.ai_enemy_view(battle, unit.player_id):
                 choice = object_owned_optional_choice(battle, unit, prompt)

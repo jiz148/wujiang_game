@@ -32,6 +32,9 @@ function goto(flow) {
   leaveRoomView();
   if (flow === "campaign") leaveSelectedCampaign();
   setScreen("draft");
+  if (flow === "campaign") {
+    void import("../strategic/api.js").then(({ refreshStrategyCampaigns }) => refreshStrategyCampaigns());
+  }
 }
 
 // 战役是大地图。房间大厅是一场一场的对战：模式在创建时选定，而不是进房后再改。

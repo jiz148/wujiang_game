@@ -45,12 +45,17 @@ class AttackCandidateBuilder:
         profile: DifficultyProfile,
     ) -> list[AICandidate]:
         payloads = self.services.attack_payloads_for_action(battle, actor, action)
+        other_enemies = any(unit.alive and unit.position is not None and not unit.banished
+                            and not getattr(unit, "ai_avoid_as_target", False)
+                            for unit in battle.enemy_units(actor.player_id))
         if any(trait.name == "古代炮台4×4普攻" for trait in actor.traits):
             payloads = sorted(payloads, key=lambda item: self.ancient_turret_prefilter_score(battle, actor, item),
                               reverse=True)[:20]
         candidates: list[self.services.AICandidate] = []
         for payload in payloads:
             if not self.services.payload_is_legal(battle, payload):
+                continue
+            if not battle.basic_attack_has_effect_beyond_action_cost(payload):
                 continue
             copied_support = (actor.has_status("武装复制") and str(payload.get("target_unit_id") or "") in battle.units
                               and battle.units[str(payload["target_unit_id"])].player_id == actor.player_id
@@ -65,6 +70,9 @@ class AttackCandidateBuilder:
             ):
                 continue
             score = self.services.score_attack_payload(battle, actor, payload, profile)
+            target = battle.units.get(str(payload.get("target_unit_id") or ""))
+            if other_enemies and target is not None and getattr(target, "ai_avoid_as_target", False):
+                score -= 500.0
             if actor.has_status("生锈的气味预备"):
                 cells = self.services.preview_positions(payload.get("cells"))
                 score += sum(32.0 + (20.0 if any(skill.code in self.services.HEAL_SKILL_CODES for skill in unit.skills) else 0.0)

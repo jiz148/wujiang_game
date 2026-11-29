@@ -56,8 +56,8 @@ class RoomMatchMixin:
                 if not self._tier_pool_can_start():
                     return "勾选的等级里没有足够的武将，双方无法各选到一名。"
                 return None
-            if not self._bp_feasible_level_pairs():
-                return f"当前武将库无法在随机禁用两个等级后满足每队总等级{self._bp_level_cap()}的上限。"
+            if not self._bp_draft_feasible([]):
+                return f"当前公开武将无法在每队总等级{self._bp_level_cap()}的上限内完成双方禁选。"
             return None
         if self.mode == "random":
             for team_id in TEAM_IDS:
@@ -275,10 +275,16 @@ class RoomMatchMixin:
                 raise RoomError("çŽ°åœ¨è¿˜æ²¡è½®åˆ°ä½ è¿™è¾¹æ“ä½œã€‚")
             actor_unit_id = payload.get("unit_id")
             if actor_unit_id:
-                actor = self.battle.get_unit(str(actor_unit_id))
+                actor = (self.battle.choice_prompt_unit(str(actor_unit_id))
+                         if payload.get("type") == "damage_choice" else self.battle.get_unit(str(actor_unit_id)))
+                if actor is None:
+                    raise RoomError("当前选择的单位已经不存在。")
                 if actor.player_id != seat.team_id:
                     raise RoomError("ä¸èƒ½æ“ä½œå¯¹æ–¹å•ä½ã€‚")
-                if self._unit_owner_seat_id(actor) != seat.player_id:
+                prompt_owner = (self.battle.pending_damage_choice.get("owner_seat_id")
+                                if payload.get("type") == "damage_choice"
+                                and self.battle.pending_damage_choice is not None else None)
+                if (prompt_owner or self._unit_owner_seat_id(actor)) != seat.player_id:
                     raise RoomError("ä¸èƒ½æ“ä½œåŒé˜Ÿå…¶ä»–å¸­ä½æ‹¥æœ‰çš„å•ä½ã€‚")
             elif not instant_override:
                 responsible_seat = self._current_prompt_seat()

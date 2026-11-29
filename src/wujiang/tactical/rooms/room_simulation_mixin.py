@@ -23,7 +23,7 @@ class RoomSimulationMixin:
                 if seat is None or not seat.is_ai_controlled:
                     return None
                 prompt = self.battle.pending_damage_choice
-                unit = self.battle.get_unit(prompt["unit_id"])
+                unit = self.battle.choice_prompt_unit(prompt["unit_id"])
                 return choose_damage_choice_action(self.battle), "ai_damage_choice", unit
             if self.battle.current_respawn_prompt() is not None:
                 seat = self._current_prompt_seat()
@@ -84,8 +84,8 @@ class RoomSimulationMixin:
                 return None
             if self.battle.pending_damage_choice is not None:
                 prompt = self.battle.pending_damage_choice
-                unit = self.battle.get_unit(prompt["unit_id"])
-                return {"type": "damage_choice", "unit_id": unit.unit_id,
+                unit = self.battle.choice_prompt_unit(prompt["unit_id"])
+                return {"type": "damage_choice", "unit_id": prompt["unit_id"],
                         "stat_name": "decline", "target_unit_id": (prompt["options"][0]
                         if prompt.get("kind") in {"attack_swap", "formation"} else "decline")}, "ai_damage_fallback", unit
             if self.battle.pending_chain is not None:

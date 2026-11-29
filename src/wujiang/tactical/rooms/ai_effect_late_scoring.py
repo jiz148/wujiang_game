@@ -327,11 +327,12 @@ class AILateEffectScoring:
                 best = 0.0
                 for origin in origins:
                     enemy.position = origin
-                    if not battle.attack_target_allowed(enemy, target)[0]:
+                    payload = self.services.legal_attack_payload(battle, enemy, target)
+                    if payload is None:
                         continue
                     with ai_probe_rollback(battle):
                         hp, alive = target.current_hp, target.alive
-                        battle.resolve_attack_damage(enemy, target, action_name="AI近敌风险")
+                        battle.resolve_attack_damage(enemy, target, action_name="AI近敌风险", payload=payload)
                         best = max(best, max(0.0, hp - target.current_hp) * 100 + (90 if alive and not target.alive else 0))
                 value += best
         return value

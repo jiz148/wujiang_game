@@ -136,9 +136,9 @@ def cached_attack_probe(battle,actor,target,payload,attack_power,area_cell_hits,
                 state['disabled']=True
                 note('attack_probe_unsupported_state')
         if entry['proof'] is not None and entry['proof'].matches():
-            amount,probability,changed=entry['values'][key]
+            amount,probability,changed,non_hp_value=entry['values'][key]
             note('attack_probe_value_hits')
-            return DamageImpact(ExpectedDamage(amount,probability) if probability is not None else amount,changed)
+            return DamageImpact(ExpectedDamage(amount,probability) if probability is not None else amount,changed,non_hp_value)
     token=_ACTIVE.set(True)
     try:
         value=compute()
@@ -159,7 +159,7 @@ def cached_attack_probe(battle,actor,target,payload,attack_power,area_cell_hits,
     if entry is None:
         entry={'proof':None,'values':{}}
         state['snapshots'][saved]=entry
-    entry['values'][key]=(float(amount) if type(amount) is ExpectedDamage else amount,probability,value.changed_target)
+    entry['values'][key]=(float(amount) if type(amount) is ExpectedDamage else amount,probability,value.changed_target,value.non_hp_value)
     state['count']+=1
     note('attack_probe_value_captures')
     return value

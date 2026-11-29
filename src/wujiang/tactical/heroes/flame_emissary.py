@@ -302,6 +302,7 @@ class PassionImpactSkill(FlameAreaSkill):
 
 
 class TeamHealSkill(Skill):
+    ai_heuristic_heal_amount = .25
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

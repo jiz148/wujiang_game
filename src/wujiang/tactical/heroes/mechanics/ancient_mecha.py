@@ -25,6 +25,7 @@ from wujiang.tactical.heroes.mechanics.next_five_effects import (
     remote_rectangle_patterns,
 )
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS
+from wujiang.tactical.query_purity import readonly_query_methods
 
 class AncientRepairBonusStatus(StatModifierStatus):
     def __init__(self, stat_name: str, applied_turn_number: int) -> None:
@@ -110,15 +111,21 @@ class AncientRepairSkill(Skill):
 
 class AncientFusionSkill(Skill):
     requires_direct_unit_target_line = False
+    ai_payload_value_owned = True
+
+    def ai_payload_candidates(self, battle: Battle, actor: Unit,
+                              action: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
+                 "target_unit_id": target.unit_id, "copied_skill_code": skill.code}
+                for target in self.targets(battle, actor) for skill in self.source_skills(actor)]
 
     def ai_candidate_payloads(self, context: AISkillCandidateContext) -> list[dict[str, Any]]:
-        selection = dict((context.action.get("preview") or {}).get("selection") or {})
-        return [{**context.base_payload, "target_unit_id": target["unit_id"],
-                 "copied_skill_code": skill["code"]}
-                for target in selection.get("targets", []) for skill in selection.get("skills", [])]
+        return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        battle, actor, payload = context.battle, context.actor, context.payload
+        return self.ai_payload_value(context.battle, context.actor, context.payload)
+
+    def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         selected = battle.units.get(str(payload.get("target_unit_id") or ""))
         target = battle.effect_recipient(selected) if selected is not None else None
         selected_code = str(payload.get("copied_skill_code") or "")
@@ -245,6 +252,7 @@ class AncientEngineerReactionLockTrait(Trait):
         self.blocks_bystander_reactions = True
 
 
+@readonly_query_methods('basic_attack_area_cells','basic_attack_preview')
 class AncientTurretAreaTrait(Trait):
     def __init__(self) -> None:
         super().__init__("古代炮台4×4普攻", "范内远程选择4×4区域，敌我均受击。")

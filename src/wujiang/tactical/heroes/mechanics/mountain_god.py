@@ -14,6 +14,7 @@ from wujiang.tactical.engine.core import Skill
 from wujiang.tactical.engine.core import StatusEffect
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
+from wujiang.tactical.heroes.ai_heuristics import local_threats, pressure_damage, present_enemies, ready_skills
 from wujiang.tactical.heroes.common import DrainManaSkill
 from wujiang.tactical.heroes.common import StatModifierStatus
 from wujiang.tactical.heroes.common import ensure_distance
@@ -170,18 +171,43 @@ class UnlimitedManaTemporaryStatus(StatusEffect):
         owner.clamp_mana()
 
 
+def _ai_mana_demand(battle, actor) -> float:
+    return sum(min(4.0, max(0.0, skill.mana_cost))
+               * min(2, skill.max_uses_per_turn or 1)
+               for skill in ready_skills(battle, actor, horizon=1)
+               if not skill.ai_costly_window_excluded)
+
+
+def _ai_near_opposition(battle, actor) -> bool:
+    move = 0 if actor.cannot_move or actor.cannot_normal_move else actor.normal_move_distance()
+    return any(battle.distance_between_units(actor, enemy)
+               <= move + actor.targeting_range() + 2
+               for enemy in present_enemies(battle, actor))
+
+
+def _ai_mana_relief(actor, demand) -> float:
+    # Two useful casts/turn windows, not an unlimited sequence of actions.
+    return max(0.0, demand - actor.current_mana) * 36.0 + max(0.0, demand * 2 - actor.current_mana) * 12.0
+
+
 class MountainGodMuroSkill(Skill):
     ai_costly_window_excluded = True
 
     def ai_preparation_score(self, battle, actor, services, profile) -> float:
         if actor.has_status("山神术。室王"):
             return -8.0
-        before = services.r12_costly_window(battle, actor, profile)
         with services.ai_probe_rollback(battle):
-            self.execute(battle, actor, {})
-            after = services.r12_costly_window(battle, actor, profile)
-        gain = max(0.0, after - before)
-        return max(profile.once_per_battle_threshold + 35.0, gain * 1.5 + 30.0) if gain > 0 else -8.0
+            if not _ai_near_opposition(battle, actor):
+                return -8.0
+            gain = _ai_mana_relief(actor, _ai_mana_demand(battle, actor))
+            if gain <= 0:
+                return -8.0
+            queued = battle.build_queued_action({"type":"skill", "unit_id":actor.unit_id, "skill_code":self.code})
+            battle.resolving_action = queued
+            self.execute(battle, actor, queued.payload)
+            if not actor.has_status("山神术。室王"):
+                return -8.0
+            return max(profile.once_per_battle_threshold + 20.0, gain + 30.0)
 
     def ai_self_buff_score(self, context: AISkillScoreContext) -> float:
         return context.shared.r12_preparation_score(context)
@@ -232,24 +258,26 @@ class MountainEscapeSkill(Skill):
     def ai_preparation_score(self, battle, actor, services, profile) -> float:
         if actor.has_status("遁术。神山"):
             return -8.0
-        before_risk = services.r19_incoming_position_risk(battle, actor)
-        critically_low = actor.current_hp <= actor.max_health * 0.25
-        likely_lethal = before_risk >= actor.current_hp * 100.0 and before_risk > 0
-        if not critically_low and not likely_lethal:
-            return -1000.0
-        before_output = services.r19_attack_window_value(battle, actor, profile)
-        hp = actor.current_hp
         with services.ai_probe_rollback(battle):
-            self.execute(battle, actor, {})
+            threats = local_threats(battle, actor, lambda code: code in services.DAMAGING_SKILL_CODES)
+            before_risk = pressure_damage(battle, actor, threats)
+            hp = actor.current_hp
+            likely_lethal = before_risk >= hp and before_risk > 0
+            if hp > actor.max_health * .25 and not likely_lethal:
+                return -1000.0
+            mobility_cost = 0 if actor.cannot_move else (15.0 if any(
+                battle.unit_target_in_range_and_line(actor, row.source, actor.targeting_range())
+                for row in threats) else 40.0)
+            queued = battle.build_queued_action({"type":"skill", "unit_id":actor.unit_id, "skill_code":self.code})
+            battle.resolving_action = queued
+            self.execute(battle, actor, queued.payload)
             healing = max(0.0, actor.current_hp - hp)
-            after_risk = services.r19_incoming_position_risk(battle, actor)
-            after_output = services.r19_attack_window_value(battle, actor, profile)
-        gain = healing * 150.0 + max(0.0, before_risk - after_risk) * 1.3
-        gain += min(1.0, max(0.0, actor.max_mana() - actor.current_mana)) * 18.0
-        gain -= max(0.0, before_output - after_output) * 0.85
-        if likely_lethal:
-            return gain + 200.0 if gain > 14.0 else -8.0
-        return min(profile.once_per_battle_threshold + 5.0, gain - 14.0) if gain > 14.0 else -8.0
+            if not actor.has_status("遁术。神山") and healing <= 0:
+                return -8.0
+            after_risk = pressure_damage(battle, actor, threats)
+            gain = healing * 150.0 + max(0.0, before_risk - after_risk) * 130.0 - mobility_cost
+            gain += min(1.0, max(0.0, actor.max_mana() - actor.current_mana)) * 18.0
+            return gain + (150.0 if likely_lethal else 0.0) if gain > 14.0 else -8.0
 
     def ai_self_buff_score(self, context: AISkillScoreContext) -> float:
         return context.shared.r12_preparation_score(context)
@@ -278,12 +306,12 @@ class MountainAwakeningSkill(Skill):
         gain = 0.0
         with services.ai_probe_rollback(battle):
             for skill in used:
-                skill.uses_this_battle = 0
-                status = actor.get_status(skill.name)
-                if status is not None:
-                    actor.remove_status(status, battle)
-                if isinstance(skill, (MountainGodMuroSkill, MountainEscapeSkill)):
-                    gain = max(gain, skill.ai_preparation_score(battle, actor, services, profile))
+                if isinstance(skill, MountainGodMuroSkill) and not actor.has_status("山神术。室王"):
+                    if _ai_near_opposition(battle, actor):
+                        gain = max(gain, _ai_mana_relief(actor, _ai_mana_demand(battle, actor)))
+                elif isinstance(skill, MountainEscapeSkill) and not actor.has_status("遁术。神山"):
+                    if not actor.cannot_heal and actor.current_hp <= actor.max_health * .5:
+                        gain = max(gain, (actor.max_health - actor.current_hp) * 120.0)
         return gain + 30.0 if gain > 0 else -8.0
 
     def ai_self_buff_score(self, context: AISkillScoreContext) -> float:

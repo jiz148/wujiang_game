@@ -4,6 +4,7 @@ from __future__ import annotations
 from wujiang.tactical.heroes.ai_impact_rule import R17_IMPACT
 
 from wujiang.tactical.heroes.ai_candidate_plan import POSITIVE_RANKED_CANDIDATES
+from wujiang.tactical.heroes.ai_candidate_plan import SkillCandidatePlan
 from wujiang.tactical.heroes.ai_candidate_plan import TargetDestinationCandidates
 
 from typing import Any
@@ -164,10 +165,14 @@ class FantasyMoveSkill(TargetDestinationCandidates, Skill):
     def ai_hostile_target_impact(self, battle, actor, payload, target):
         return payload.get("x") is not None and payload.get("y") is not None
 
-    ai_effective_impact_rule = R17_IMPACT
-    ai_candidate_plan = POSITIVE_RANKED_CANDIDATES
+    ai_candidate_plan = SkillCandidatePlan(prefilter_limit=24, prefilter_positive=True, score_shortlist=True)
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        return context.r17_effect_score(self)
+        from wujiang.tactical.heroes.ai_heuristics import displacement_score
+        return displacement_score(context,self)
+
+    def ai_prefilter_score(self,battle,actor,payload,shared):
+        from wujiang.tactical.heroes.ai_heuristics import displacement_prefilter
+        return displacement_prefilter(battle,actor,payload,deals_damage=True)
 
     def __init__(self) -> None:
         super().__init__("fantasy_move", "幻想", "普通技能：每回合最多 1 次，破魔且无法被回避；按当前攻击造成双方技能伤害，并强制实际受体移动 4 格。", max_uses_per_turn=1, target_mode="unit")

@@ -206,7 +206,8 @@ class NatsumeWindWallSkill(Skill):
         )
 
     def _selectable_targets(self, battle: Battle, actor: HeroUnit, queued_action: Any, *,
-                            enforce_range: bool = True) -> list[HeroUnit]:
+                            enforce_range: bool = True,
+                            committed: bool = False) -> list[HeroUnit]:
         if queued_action.action_type not in {"attack", "skill", "skill_effect"}:
             return []
         threatened = battle.effect_units_at_cells(queued_action.target_cells)
@@ -221,7 +222,17 @@ class NatsumeWindWallSkill(Skill):
             if not (not enforce_range or unit is battle.effect_recipient(actor) or unit.has_status("风壁计数点")
                     or battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())):
                 continue
-            if natsume_protection_changes_outcome(battle, queued_action, unit):
+            covers = None
+            if committed and queued_action.action_type == "skill_effect":
+                source = battle.units.get(queued_action.actor_id)
+                source_skill = (source.skill_map().get(str(queued_action.payload.get("origin_skill_code") or
+                                                       queued_action.payload.get("effect_code") or ""))
+                                if source is not None else None)
+                if source_skill is not None:
+                    covers = source_skill.committed_effect_covers_target(
+                        battle, source, queued_action, unit)
+            if (covers if covers is not None else
+                    natsume_protection_changes_outcome(battle, queued_action, unit)):
                 result.append(unit)
         return result
 
@@ -263,6 +274,7 @@ class NatsumeWindWallSkill(Skill):
                          and resolving.payload.get("resources_prepaid"))
         selectable = {unit.unit_id for unit in self._selectable_targets(
             battle, actor, queued_action, enforce_range=not committed,
+            committed=committed,
         )}
         reaction_payload = dict(payload)
         if not reaction_payload.get("target_unit_id") and len(selectable) == 1:

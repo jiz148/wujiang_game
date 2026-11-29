@@ -12,6 +12,27 @@ from wujiang.tactical.rooms.ai_targets import living_hostile_combatants
 if TYPE_CHECKING:
     from wujiang.tactical.rooms.ai import AICandidate, DifficultyProfile
 
+
+def object_owned_lightweight_reactions(
+    battle: Battle, reactor: Unit, queued_action: QueuedAction,
+    option: dict[str, Any],
+) -> list[tuple[float, dict[str, Any]]]:
+    """Let simple and tendency AI reuse a skill's complete candidate set."""
+    skill = reactor.skill_map().get(str(option.get("action_code") or ""))
+    candidate_builder = getattr(skill, "ai_reaction_candidate_payloads", None)
+    scorer = getattr(skill, "ai_lightweight_reaction_score", None)
+    if candidate_builder is None or scorer is None:
+        return []
+    from wujiang.tactical.rooms import ai as detailed
+    context = AIReactionCandidateContext(
+        battle, reactor, queued_action, option,
+        detailed._SHARED_CANDIDATE_GEOMETRY,
+        detailed._SKILL_PAYLOAD_BUILDER,
+    )
+    return [(score, payload) for payload in candidate_builder(context)
+            if (score := scorer(battle, reactor, queued_action, payload)) > 0
+            and skill.can_react_with_payload(battle, reactor, queued_action, payload)[0]]
+
 class ReactionCandidateBuilderServices(Protocol):
     AICandidate: Any
     DAMAGING_SKILL_CODES: Any
@@ -177,7 +198,15 @@ class ReactionCandidateBuilder:
                                            self.services._SHARED_CANDIDATE_GEOMETRY))
             if selected is not None:
                 return selected
-        reaction_skill = next((skill for skill in reactor.skills if skill.code == action_code), None)
+        reaction_skill = reactor.skill_map().get(action_code)
+        owned_candidates = getattr(reaction_skill, "ai_reaction_candidate_payloads", None)
+        if owned_candidates is not None:
+            selected = owned_candidates(AIReactionCandidateContext(
+                battle, reactor, queued_action, option,
+                self.services._SHARED_CANDIDATE_GEOMETRY,
+                self.services._SKILL_PAYLOAD_BUILDER))
+            if selected is not None:
+                return selected
         skill_payloads = getattr(reaction_skill, "ai_reaction_payloads", None) if reaction_skill else None
         if skill_payloads is not None:
             selected = skill_payloads(battle, reactor, queued_action, option)
@@ -198,7 +227,7 @@ class ReactionCandidateBuilder:
             return [{**base_payload, "target_unit_id": target.unit_id, "cannon_unit_id": cannon.unit_id}
                     for target in skill._threatened_units(battle, reactor, queued_action)
                     for cannon in skill._cannons_near(battle, reactor, target)]
-        reaction_skill = next((skill for skill in reactor.skills if skill.code == action_code), None)
+        reaction_skill = reactor.skill_map().get(action_code)
         if action_code in self.services.REACTION_SHIELD_CODES or getattr(reaction_skill, "ai_reaction_shield", False):
             target_ids = self.shield_targets_for_reaction(battle, reactor, queued_action, preview, action_code=action_code)
             if target_ids:

@@ -30,8 +30,8 @@ class AshPointTrait(SpiritPointTrait):
 
 class SunChainStatus(StatusEffect):
     def __init__(self, source_unit_id: str, source_player_id: int) -> None:
-        super().__init__("炎阳索束缚", "两轮内不能移动或用位移技能；己方轮末失最大血1/4。",
-                         duration=2, tick_scope="any_turn_end")
+        super().__init__("炎阳索束缚", "两轮内不能移动或用位移技能；被束缚单位自己的回合末失最大血1/4。",
+                         duration=2, tick_scope="owner_turn_end")
         self.source_unit_id = source_unit_id
         self.source_player_id = source_player_id
 
@@ -43,10 +43,10 @@ class SunChainStatus(StatusEffect):
                          skill: Skill) -> tuple[bool, str]:
         return (True, "炎阳索束缚：不能使用位移技能。") if skill.is_displacement_skill else (False, "")
 
-    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
-        if self.owner is None or ended_player_id != self.source_player_id:
-            return
+    def on_owner_turn_end(self, battle: Battle) -> None:
         source = battle.units.get(self.source_unit_id)
+        if self.owner is None:
+            return
         if self.owner.alive:
             battle.resolve_damage(DamageContext(
                 source=source, target=self.owner, attack_power=0,
@@ -54,8 +54,7 @@ class SunChainStatus(StatusEffect):
                 from_field_effect=True, action_name="炎阳索轮末灼烧",
                 tags={"skill", "spirit_sun_chain", "periodic"},
             ))
-        if source is None or battle.unit_belongs_to_current_turn(source):
-            self.decrement(battle)
+        self.decrement(battle)
 
 
 class SunChainSkill(Skill):

@@ -4,7 +4,7 @@ import { fetchJson, recordProductEvent, roomNameKey, roomTokenKey, syncLocation 
 import { render } from '../core/render.js';
 import { AUTH_TOKEN_KEY, LAST_TUTORIAL_ROOM_KEY, state } from '../core/state.js';
 import { saveProfileName, userLoggedIn } from '../platform/auth.js';
-import { clearStrategyState, refreshStrategyCampaigns } from '../strategic/api.js';
+import { clearStrategyState } from '../strategic/api.js';
 import { renderRecentMatches } from '../strategic/ui-base.js';
 import { renderLibrary } from './library.js';
 import { renderPostgameSummary } from '../tactical/battle-ui.js';
@@ -120,7 +120,7 @@ export async function refreshResumableTutorial() {
   }
   try {
     const query = new URLSearchParams({room_id: roomId, player_token: identity.token});
-    const payload = await fetchJson(`/api/rooms/state?${query.toString()}`);
+    const payload = await fetchJson(`/api/rooms/state?${query.toString()}`, { timeoutMs: 8000 });
     const room = payload.room || {};
     const tutorial = room.tutorial || null;
     const resumable = room.experience_kind === "tutorial"
@@ -266,7 +266,6 @@ export async function submitAuth(mode) {
     state.authUsername = "";
     state.authMessage = mode === "register" ? "注册成功，已登录。" : "登录成功。";
     await refreshRecentMatches({renderAfter: false});
-    await refreshStrategyCampaigns({ renderAfter: false });
   } catch (error) {
     state.authMessage = error.error || "账号操作失败。";
   } finally {

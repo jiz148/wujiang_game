@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from wujiang.tactical.heroes.ai_candidate_plan import RANKED_CANDIDATES
+from wujiang.tactical.component_providers import readonly_runtime_children
 
 from contextlib import contextmanager
 from typing import Any
@@ -88,6 +89,7 @@ class MimicSkill(Skill):
         self.requires_direct_unit_target_line = False
         self.borrowed: dict[str, Skill] = {}
 
+    @readonly_runtime_children('borrowed', shape='values')
     def runtime_children(self):
         return self.borrowed.values()
 

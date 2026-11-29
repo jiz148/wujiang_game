@@ -138,7 +138,7 @@ class XinyueRecoverySkill(Skill):
             target = battle.effect_recipient(self.target(battle, actor, payload))
         except ActionError:
             return -1000.0
-        inverted = _recovery_inverted(target)
+        inverted = _recovery_inverted(actor) or _recovery_inverted(target)
         if self.recovery_kind == "health":
             amount = min(0.75, target.current_hp if inverted else
                          max(0.0, target.max_health - target.current_hp))
@@ -177,7 +177,8 @@ class SecretMedicineSkill(XinyueRecoverySkill):
         if checked.cancelled:
             battle.log_public_event(checked.reason or f"{self.name} 未命中。", source=actor, target=target)
             return
-        battle.heal(HealContext(source=actor, target=checked.target, amount=0.75,
+        amount = -0.75 if _recovery_inverted(actor) else 0.75
+        battle.heal(HealContext(source=actor, target=checked.target, amount=amount,
                                 action_name=self.name, effect_source=self))
 
 
@@ -201,7 +202,12 @@ class MindSupplySkill(XinyueRecoverySkill):
             battle.log_public_event(checked.reason or f"{self.name} 未命中。", source=actor, target=target)
             return
         before = checked.target.current_mana
-        checked.target.gain_mana(3)
-        if checked.target.current_mana > before:
-            battle.log_public_event(f"{checked.target.name} 的魔增加 {checked.target.current_mana - before:g}。",
+        if _recovery_inverted(actor):
+            checked.target.drain_mana(3)
+        else:
+            checked.target.gain_mana(3)
+        change = round(checked.target.current_mana - before, 2)
+        if change:
+            description = (f"魔增加 {change:g}" if change > 0 else f"回魔转为减少 {-change:g} 点魔")
+            battle.log_public_event(f"{checked.target.name} 的{description}。",
                                     source=actor, target=checked.target)

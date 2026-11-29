@@ -61,7 +61,7 @@ class BirdDashSkill(Skill):
         self.free = free
         super().__init__("bird_dash_free" if free else "bird_dash",
                          "疾走（免费）" if free else "疾走（付费）",
-                         "八方向当前范直线伤害两次；免费档每2本人轮一次。" if free else "2魔；八方向当前范直线伤害两次。",
+                         "当前范内选一个普通单格攻击位置，独立技能伤害两次；免费档每2本人轮一次。" if free else "2魔；当前范内选一个普通单格攻击位置，独立技能伤害两次。",
                          mana_cost=0 if free else 2, cooldown_turns=2 if free else 0,
                          target_mode="cell")
 
@@ -74,7 +74,8 @@ class BirdDashSkill(Skill):
             for dx, dy in ALL_DIRECTIONS:
                 if origin.offset(dx, dy) in body:
                     continue
-                patterns.extend(line_patterns(battle, origin, [(dx, dy)], actor.targeting_range()))
+                patterns.extend([[cell] for line in line_patterns(
+                    battle, origin, [(dx, dy)], actor.targeting_range()) for cell in line])
         return list({tuple(line): line for line in patterns}.values())
 
     def chosen_cells(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Position]:

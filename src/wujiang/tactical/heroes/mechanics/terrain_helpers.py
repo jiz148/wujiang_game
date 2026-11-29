@@ -22,6 +22,11 @@ def _destroy_terrain_in_cells(battle: Battle, actor: HeroUnit, cells: list[Posit
     for x, y in sorted(cell_keys):
         if (x, y) not in battle.blocked_cells:
             continue
+        cell = Position(x, y)
+        if any(not getattr(effect, "is_terrain", False)
+               and not effect.allows_unit_position(battle, actor, cell)
+               for effect in battle.field_effects):
+            continue
         battle.blocked_cells.remove((x, y))
         destroyed_names.append(f"墙体({x},{y})")
     for unit in list(battle.units_at_cells(cells)):

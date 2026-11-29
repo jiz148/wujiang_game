@@ -51,6 +51,11 @@ class FiveTigerPrisonStatus(StatusEffect):
     def modify_stat(self, stat_name: str, value: float) -> float:
         return value - 1 if stat_name == "attack" else value
 
+    def can_use_normal_move(self, battle: Battle, actor: Unit) -> tuple[bool, str]:
+        if actor is self.owner and actor.current_mana < 2:
+            return False, "五虎牢：移动前还需支付2魔。"
+        return True, ""
+
     def on_before_normal_move(self, battle: Battle, ctx: Any) -> None:
         if self.owner is not ctx.unit:
             return
