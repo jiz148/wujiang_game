@@ -23,5 +23,5 @@ def install(r) -> None:
             "此单位和此单位乘骑的召唤物每次受到技能或普攻伤害后都有一半几率将伤害返回给给予伤害的单位，并重置大招": GiantRetributionTrait,
         },
         attributes={"footprint_width": 2, "footprint_height": 2,
-                    "entry_footprint_width": 2, "entry_footprint_height": 2},
+                    "entry_footprint_width": 2, "entry_footprint_height": 3},
     ))

@@ -20,7 +20,7 @@ def entry_position_allowed(battle, unit, position):
                     for dx, dy in entry_footprint_offsets(unit)))
 
 
-def incoming_reaction_window(battle, actor):
+def incoming_reaction_window(battle, actor, *, perform=False):
     """Declare an actually legal incoming action, including when attacks are banned."""
     from wujiang.tactical.engine.core import ActionError
     from wujiang.tactical.rooms import ai
@@ -57,6 +57,14 @@ def incoming_reaction_window(battle, actor):
                 targets = getattr(queued, 'target_unit_ids', ()) or ()
                 if actor.unit_id not in targets and getattr(queued, 'target_unit_id', None) != actor.unit_id:
                     continue
+                if perform:
+                    try:
+                        battle.perform_action(payload)
+                    except ActionError as exc:
+                        raise FixtureBlocked(f'Formal incoming declaration rejected: {exc}') from exc
+                    if battle.pending_chain is None:
+                        raise FixtureBlocked('Formal incoming action resolved without an optional reaction window')
+                    return battle.pending_chain
                 return battle.create_reaction_window(queued)
             except ActionError as exc:
                 failures.append(str(exc))
@@ -213,7 +221,7 @@ def build_fixture(spec, progress):
             unit.current_mana = 0 if variant % 3 == 2 else max(0, cap)
     if scenario == 'mixed-reaction':
         progress('fixture.reaction_window')
-        battle.pending_chain = incoming_reaction_window(battle, actor)
+        battle.pending_chain = incoming_reaction_window(battle, actor, perform=bool(spec.get('clean_sample_only')))
     metadata = dict(actor_id=actor.unit_id, actor_name=actor.name, actor_code=actor.hero_code,
         requested_units=spec['units'], actual_units=len(battle.units), board=[battle.width, battle.height],
         background_seed=background_seed, fixture_variant=variant,

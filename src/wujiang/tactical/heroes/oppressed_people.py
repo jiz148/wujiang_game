@@ -5,8 +5,17 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, Position, Skill, StatusEffect, Trait, Unit
+from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
 from wujiang.tactical.heroes.common import match_payload_pattern, pattern_selection_preview, positions_to_dict
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
+
+
+class OppressedPeopleAIPolicy(HeroAIPolicy):
+    def single_target_attack_bonus(self, battle: Battle, actor: Unit, target: Unit,
+                                   payload: dict[str, Any], expected_damage: float) -> float:
+        # Every healthy body cell owns an attack; prefer spending a useful one
+        # before ending the owner's turn or replacing it with low-value setup.
+        return 35.0 if payload.get("cell_origin_offset") is not None and expected_damage > 0 else 0.0
 
 
 class OppressedVulnerabilityStatus(StatusEffect):
@@ -42,6 +51,7 @@ class CellularPeopleTrait(Trait):
         super().__init__("被压迫的人民逐格身体", "每格独立生命，每格每本人回合可普通攻击一次。")
         self.cell_hp: dict[tuple[int, int], float] = {}
         self.used_attack_offsets: set[tuple[int, int]] = set()
+        self.retired_attack_slots = 0
 
     def can_host_equipment(self, battle: Battle, host: Unit, equipment: Unit) -> bool:
         return False
@@ -84,7 +94,7 @@ class CellularPeopleTrait(Trait):
             return 0.0
         offset = self.offset_for(cell)
         removed = self.cell_hp.pop(offset, 0.0)
-        self.used_attack_offsets.discard(offset)
+        self.retire_spent_cell(offset)
         if self.cell_hp:
             owner.set_footprint_offsets(self.cell_hp)
         self.sync_total()
@@ -92,6 +102,12 @@ class CellularPeopleTrait(Trait):
 
     def on_owner_turn_start(self, battle: Battle) -> None:
         self.used_attack_offsets.clear()
+        self.retired_attack_slots = 0
+
+    def retire_spent_cell(self, offset: tuple[int, int]) -> None:
+        if offset in self.used_attack_offsets:
+            self.used_attack_offsets.remove(offset)
+            self.retired_attack_slots = getattr(self, "retired_attack_slots", 0) + 1
 
     def requires_heal_choice_replay_for_action(self, battle: Battle,
                                                payload: dict[str, Any]) -> bool:
@@ -193,7 +209,7 @@ class CellularPeopleTrait(Trait):
                 self.cell_hp[offset] = scaled
             else:
                 self.cell_hp.pop(offset)
-                self.used_attack_offsets.discard(offset)
+                self.retire_spent_cell(offset)
         if self.cell_hp:
             target.set_footprint_offsets(self.cell_hp)
         self.sync_total()
@@ -215,7 +231,8 @@ class CellularPeopleTrait(Trait):
         return value
 
     def modify_attack_actions_per_turn(self, value: int) -> int:
-        return max(0, value - 1 + len(self.cell_hp))
+        # The engine still counts attacks spent by cells that have since been lost.
+        return max(0, value - 1 + len(self.cell_hp) + getattr(self, "retired_attack_slots", 0))
 
     def basic_attack_action_entries(self, battle: Battle, actor: Unit) -> list[dict[str, Any]]:
         return [{"code": f"attack_cell_{dx}_{dy}", "name": f"格({dx},{dy})普攻",
@@ -240,12 +257,24 @@ class CellularPeopleTrait(Trait):
             return None
         return [actor.position.offset(int(raw[0]), int(raw[1]))]
 
+    def before_basic_attack_resolution(self, battle: Battle, actor: Unit,
+                                       payload: dict[str, Any]) -> bool:
+        raw = payload.get("cell_origin_offset")
+        if (isinstance(raw, (list, tuple)) and len(raw) == 2
+                and (int(raw[0]), int(raw[1])) not in self.cell_hp):
+            payload["basic_attack_failed_reason"] = "发动攻击的身体格已被破坏"
+            return False
+        return True
+
     def on_basic_attack_finished(self, battle: Battle, actor: Unit,
                                  payload: dict[str, Any], damage_contexts: list[DamageContext],
                                  missed: bool) -> None:
         raw = payload.get("cell_origin_offset")
         if isinstance(raw, (list, tuple)) and len(raw) == 2 and int(payload.get("attack_cost", 1)) > 0:
-            self.used_attack_offsets.add((int(raw[0]), int(raw[1])))
+            offset = int(raw[0]), int(raw[1])
+            self.used_attack_offsets.add(offset)
+            if offset not in self.cell_hp:
+                self.retire_spent_cell(offset)
 
     def damage_cells_for_context(self, battle: Battle,
                                  ctx: DamageContext) -> list[Position] | None:
@@ -369,12 +398,12 @@ class RevolutionaryGrowthStatus(StatusEffect):
     ai_optional_choice_owned = True
 
     def __init__(self) -> None:
-        super().__init__("革命军成长", "每个己方英雄回合开始时选择一个合法正交邻格扩展身体。")
+        super().__init__("革命军成长", "每个本人回合开始时选择一个合法正交邻格扩展身体。")
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
         if (owner is None or not owner.alive or owner.banished or owner.position is None
-                or active_unit.player_id != owner.player_id):
+                or active_unit is not owner):
             return
         options = legal_growth_cells(battle, owner)
         if not options:
@@ -418,7 +447,7 @@ class RevolutionaryArmySkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("revolutionary_army", "革命军",
-                         "本场一次；之后每个己方英雄回合开始时选择一个合法正交邻格扩展身体。",
+                         "本场一次；之后每个本人回合开始时选择一个合法正交邻格扩展身体。",
                          max_uses_per_battle=1, target_mode="self")
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -529,7 +558,7 @@ class OppressedRedemptionSkill(Skill):
         body.remove_cell(sacrificed)
         battle.log_public_event(f"{actor.name} 牺牲身体格 ({sacrificed.x},{sacrificed.y}) 发动救赎。",
                                 source=actor)
-        for target in battle.effect_units_at_cells(cells):
+        for target in remaining_area_recipients(battle, actor, payload, cells):
             battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=4, is_skill=True,
                 action_name=self.name, ignore_magic_immunity=True,
@@ -540,13 +569,14 @@ class OppressedRedemptionSkill(Skill):
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         candidates: list[tuple[float, dict[str, Any]]] = []
+        patterns = self.patterns(battle, actor)
         for sacrificed in removable_body_cells(battle, actor):
-            for cells in self.patterns(battle, actor):
+            for cells in patterns:
                 payload = {"type": "skill", "unit_id": actor.unit_id,
                            "skill_code": self.code,
                            "choice_code": f"{sacrificed.x},{sacrificed.y}",
                            "cells": positions_to_dict(cells)}
-                value = self.ai_payload_value(battle, actor, payload)
+                value = self._value_of_valid_sacrifice_and_area(battle, actor, sacrificed, cells)
                 candidates.append((value, payload))
         candidates.sort(key=lambda entry: entry[0], reverse=True)
         return [payload for _, payload in candidates[:12]]
@@ -560,14 +590,21 @@ class OppressedRedemptionSkill(Skill):
             sacrificed, cells = self.selected(battle, actor, payload)
         except (ActionError, TypeError, ValueError):
             return -1000.0
+        return self._value_of_valid_sacrifice_and_area(battle, actor, sacrificed, cells)
+
+    def _value_of_valid_sacrifice_and_area(self, battle: Battle, actor: Unit,
+                                         sacrificed: Position, cells: list[Position]) -> float:
         body = next(trait for trait in actor.traits if isinstance(trait, CellularPeopleTrait))
         sacrificed_hp = body.cell_hp.get(body.offset_for(sacrificed), 1.0)
         value = -28.0 - sacrificed_hp * 45.0
         for target in battle.effect_units_at_cells(cells):
-            hit_count = battle.unit_hit_count_for_cells(target, cells)
-            power = 4 + max(0, hit_count - 1)
-            damage = battle.damage_rule.calculate_damage(power, target.stat("defense"))
-            impact = min(target.current_hp, damage) * 125.0 + min(1, target.total_shields()) * 12.0
+            if target.total_shields():
+                impact = 12.0
+            else:
+                hit_count = battle.unit_hit_count_for_cells(target, cells)
+                power = 4 + max(0, hit_count - 1)
+                damage = battle.damage_rule.calculate_damage(power, target.stat("defense"))
+                impact = min(target.current_hp, damage) * 125.0
             value += impact if target.player_id != actor.player_id else -1.5 * impact
         return value
 
@@ -578,6 +615,15 @@ class OppressedRedemptionSkill(Skill):
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
+
+
+def remaining_area_recipients(battle: Battle, actor: Unit, payload: dict[str, Any],
+                              cells: list[Position], *, ignore: Unit | None = None) -> list[Unit]:
+    targets = battle.effect_units_at_cells(cells, ignore=ignore)
+    if battle.is_declared_resolution(actor, payload, {"skill"}):
+        declared_ids = set(battle.resolving_action.target_unit_ids)
+        return [target for target in targets if target.unit_id in declared_ids]
+    return targets
 
 
 class OppressedCatapultSkill(Skill):
@@ -620,7 +666,7 @@ class OppressedCatapultSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        for target in battle.effect_units_at_cells(cells, ignore=actor):
+        for target in remaining_area_recipients(battle, actor, payload, cells, ignore=actor):
             battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=2, is_skill=True,
                 action_name=self.name, area_cell_hits=battle.unit_hit_count_for_cells(target, cells),

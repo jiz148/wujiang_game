@@ -296,7 +296,7 @@ class KotaroParrySkill(Skill):
             return False, "龙眼挡开特性当前无效。"
         if (queued_action.source_player_id == actor.player_id
                 or queued_action.action_type not in {"attack", "skill", "skill_effect"}
-                or actor.unit_id not in queued_action.target_unit_ids):
+                or actor.unit_id not in queued_action.reaction_target_unit_ids):
             return False, "本将未被敌方攻技影响。"
         if queued_action.payload.get("ignore_shield"):
             return False, "破魔攻技不可由龙眼挡开。"

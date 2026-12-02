@@ -10,7 +10,7 @@ import heapq
 import os
 from itertools import count
 from functools import lru_cache
-from wujiang.tactical.prediction import random, forecasting_active, direct_scoring, note as prediction_note
+from wujiang.tactical.prediction import random, forecasting_active, direct_scoring, note as prediction_note, require_non_probe_execution
 import weakref
 from types import GetSetDescriptorType
 from typing import Any, Callable, Iterable, Literal, Optional
@@ -1197,6 +1197,10 @@ class BattleFieldEffect(BattleComponent):
         if self.duration <= 0:
             battle.remove_field_effect(self)
 
+    def on_turn_position_snapshot(self, battle: "Battle", units: list["Unit"]) -> None:
+        """Observe the starting positions before any turn-start effects move units."""
+        return None
+
     def on_turn_start(self, battle: "Battle", active_unit: Optional["Unit"]) -> None:
         return None
 
@@ -1491,7 +1495,11 @@ class Skill(BattleComponent, ABC):
 
     @property
     def is_reaction(self) -> bool:
-        return self.timing in {"passive", "instant", "reaction"}
+        return self.reaction_timing in {"passive", "instant", "reaction"}
+
+    @property
+    def reaction_timing(self) -> str:
+        return self.timing
 
     @property
     def chain_speed(self) -> int:
@@ -1502,6 +1510,10 @@ class Skill(BattleComponent, ABC):
             "instant": 3,
         }
         return mapping[self.timing]
+
+    @property
+    def reaction_chain_speed(self) -> int:
+        return self.chain_speed
 
     def can_use(
         self,
@@ -1731,7 +1743,7 @@ class Skill(BattleComponent, ABC):
         self.sync_turn_scope(battle)
         if not self.is_reaction:
             return False, "不是连锁技能。"
-        if self.timing in {"passive", "reaction"}:
+        if self.reaction_timing in {"passive", "reaction"}:
             source = battle.units.get(queued_action.actor_id)
             if source is not None:
                 for component in source.iter_components():
@@ -1752,7 +1764,7 @@ class Skill(BattleComponent, ABC):
             blocked, reason = component.blocks_skill_use(battle, actor, self)
             if blocked:
                 return False, reason
-        if queued_action.speed >= self.chain_speed:
+        if queued_action.speed >= self.reaction_chain_speed:
             return False, "连锁速度不够快。"
         if self.cooldown_remaining > 0:
             return False, "技能冷却中。"
@@ -2112,6 +2124,27 @@ class QueuedAction:
     reaction_source_id: Optional[str] = None
     suppress_logs: bool = False
     effect_resolver: Optional[Callable[["Battle", "Unit", "QueuedAction"], None]] = None
+    immediate_reaction_recipient_ids: Optional[tuple[str, ...]] = None
+
+    def __setstate__(self, state: tuple[None, dict[str, Any]]) -> None:
+        # Older saved windows were serialized before impact checking was added.
+        _, values = state
+        self.immediate_reaction_recipient_ids = None
+        for key, value in values.items():
+            setattr(self, key, value)
+
+    @property
+    def reaction_target_unit_ids(self) -> list[str] | tuple[str, ...]:
+        checked = getattr(self, "immediate_reaction_recipient_ids", None)
+        return self.target_unit_ids if checked is None else checked
+
+    @property
+    def reaction_target_cells(self) -> list[Position]:
+        """Cells that can imply a recipient beyond the declared unit IDs."""
+        if (getattr(self, "immediate_reaction_recipient_ids", None) is not None
+                or self.payload.get("target_cells_are_geometry_only")):
+            return []
+        return self.target_cells
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -2841,10 +2874,14 @@ class Unit(ABC):
                 return value
         return self._stat_without_query_cache(stat_name)
 
-    def _stat_without_query_cache(self, stat_name: str) -> float:
+    def _stat_without_query_cache(self, stat_name: str, *,
+                                  omit_statuses: frozenset[StatusEffect] = frozenset()) -> float:
         base_value = getattr(self.base_stats, stat_name)
         value = float(base_value)
-        for component in self.iter_components():
+        components = self.iter_components()
+        if omit_statuses:
+            components = (component for component in components if component not in omit_statuses)
+        for component in components:
             before = value
             if not (isinstance(component, StatusEffect)
                     and component.stat_modifiers_suppressed):
@@ -2859,16 +2896,27 @@ class Unit(ABC):
                 value = effect.modify_unit_stat(battle, self, stat_name, value)
                 for trait in (() if self.innate_traits_suppressed() else self.traits):
                     value = trait.modify_received_stat_change(effect, stat_name, before, value)
-        for status in self.statuses:
+        statuses = self.statuses
+        if omit_statuses:
+            statuses = (status for status in statuses if status not in omit_statuses)
+        for status in statuses:
             if not status.stat_modifiers_suppressed:
+                before = value
                 value = status.finalize_stat(stat_name, value)
+                if value < before and not self.innate_traits_suppressed():
+                    for trait in self.traits:
+                        value = trait.modify_received_stat_change(status, stat_name, before, value)
         if stat_name in self.stat_minimums:
             return max(self.stat_minimums[stat_name], value)
         return value
 
-    def targeting_range(self) -> int:
-        value = int(self.stat("attack_range"))
-        for component in self.iter_components():
+    def targeting_range(self, *, omit_statuses: frozenset[StatusEffect] = frozenset()) -> int:
+        value = int(self._stat_without_query_cache("attack_range", omit_statuses=omit_statuses)
+                    if omit_statuses else self.stat("attack_range"))
+        components = self.iter_components()
+        if omit_statuses:
+            components = (component for component in components if component not in omit_statuses)
+        for component in components:
             value = component.modify_targeting_range(value)
         battle_ref = getattr(self, "_battle_ref", None)
         battle = battle_ref() if battle_ref is not None else None
@@ -2937,6 +2985,22 @@ class Unit(ABC):
                 and self.current_hp > previous_hp):
             for component in list(self.iter_components()):
                 component.on_direct_heal_applied(battle, self.current_hp - previous_hp)
+
+    def revive_with_resources(self, *, hp: float, mana: float | Literal["full"] | None = None) -> None:
+        """Set the resources of a new life without running recovery rules."""
+        if self.alive:
+            raise ValueError("Life initialization requires a destroyed unit.")
+        previous_hp = self.current_hp
+        self.alive = True
+        object.__setattr__(self, "current_hp", hp)
+        battle_ref = getattr(self, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        if battle is not None and previous_hp != hp:
+            for component in list(self.iter_components()):
+                component.on_owner_hp_changed(battle, float(previous_hp), float(hp))
+        if mana is not None:
+            maximum = self.max_mana()
+            object.__setattr__(self, "current_mana", maximum if mana == "full" else min(mana, maximum))
 
     def damage_fraction_after_limits(self, amount: float) -> float:
         amount = max(0.0, float(amount))
@@ -3185,6 +3249,7 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
     def chess_rng(self):
         # Keep the original instance-dictionary field and pickle layout. Even
         # a read followed by setstate(old_state) makes a query RNG-dependent.
+        require_non_probe_execution()
         _note_battle_rng_access()
         try:
             return self.__dict__["chess_rng"]

@@ -35,7 +35,8 @@ def _placement_value(battle: Battle, actor: Unit, cell: Position, reach: int) ->
 def _shell_crossing_damage(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
     for unit_id in queued.target_unit_ids:
         target = battle.units.get(unit_id)
-        if _present(target) and _present(actor):
+        if (_present(target) and _present(actor)
+                and not set(queued.target_cells).isdisjoint(battle.unit_cells(target))):
             battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=0,
                 raw_damage=actor.stat("defense"), is_skill=True,
@@ -109,11 +110,24 @@ class OrcaShellMovement(Trait):
             return False, "海螺炮弹本回合直线移动后不能普攻。"
         return True, ""
 
+    def ai_normal_move_candidate_score(self, battle: Battle, destination: Position,
+                                       profile: Any, score: float, shared: Any) -> float:
+        owner = self.owner
+        if owner is None or owner.position is None:
+            return score
+        path = self.normal_move_bonus_path(battle, owner, destination)
+        if path is None:
+            path = battle.find_path(owner, destination, max_distance=owner.remaining_normal_move_distance(battle),
+                                    use_movement_cost=True)
+        if battle.path_crossing_events(owner, path):
+            return score + shared.zero_path_effect_score(battle, owner, path)
+        return score
+
     def on_unit_moved(self, battle: Battle, ctx: MoveContext) -> None:
         owner = self.owner
-        if owner is None or ctx.unit is not owner or not self._straight(ctx.path):
+        if owner is None or ctx.unit is not owner:
             return
-        if not ctx.forced and not ctx.via_skill and not ctx.triggered_by_reaction:
+        if self._straight(ctx.path) and not ctx.forced and not ctx.via_skill and not ctx.triggered_by_reaction:
             owner.add_status(StatModifierStatus("海螺炮弹直线冲刺中", speed_delta=3,
                                                duration=1, tick_scope="owner_turn_end"))
         crossings = battle.path_crossing_events(owner, ctx.path)
@@ -174,7 +188,6 @@ class OrcaMK2(OrcaCraft):
         self.name = "水陆两栖mk2+"
         self.add_status(StatModifierStatus("水陆两栖mk2+", speed_delta=1, range_delta=1,
                                            mana_delta=5))
-        self.current_mana = self.max_mana()
         for skill in (WaterMageWaveSkill(), PassiveEvasionSkill(), OrcaFishMissileSkill()):
             self.skills.append(skill.bind(self))
 
@@ -264,14 +277,15 @@ class OrcaMK2UpgradeSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("orca_mk2_plus", "水陆两栖mk2+",
-                         "每两本人轮一次，将己方原生MK2永久升级为攻4守4速5范5魔5，并获得水波炮、回避、鱼类导弹。",
-                         cooldown_turns=2, target_mode="ally")
+                         "每两本人轮一次，选择范内原生MK2永久升级为攻4守4速5范5魔5，并获得水波炮、回避、鱼类导弹。",
+                         cooldown_turns=2, target_mode="unit")
 
     def targets(self, battle: Battle, actor: Unit) -> list[OrcaMK2]:
-        return [unit for unit in battle.player_units(actor.player_id)
-                if isinstance(unit, OrcaMK2) and unit.summoner_id == actor.unit_id
+        return [unit for unit in battle.all_units()
+                if isinstance(unit, OrcaMK2)
                 and not getattr(unit, "orca_upgraded", False) and _present(unit)
-                and battle.distance_between_units(actor, unit) <= actor.targeting_range()]
+                and battle.unit_can_be_selected(unit, actor=actor)[0]
+                and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())]
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -280,7 +294,7 @@ class OrcaMK2UpgradeSkill(Skill):
             return ok, reason
         targets = self.targets(battle, actor)
         if not targets:
-            return False, "范内没有己方未升级的水陆两栖mk2。"
+            return False, "范内没有可选中且未升级的水陆两栖mk2。"
         if payload and payload.get("target_unit_id") and payload["target_unit_id"] not in {u.unit_id for u in targets}:
             return False, "升级目标不合法。"
         return True, ""
@@ -293,8 +307,9 @@ class OrcaMK2UpgradeSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
+        target_id = payload.get("resolved_target_unit_id") or payload.get("target_unit_id")
         return [unit for unit in self.targets(battle, actor)
-                if unit.unit_id == payload.get("target_unit_id")]
+                if unit.unit_id == target_id]
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -309,6 +324,8 @@ class OrcaMK2UpgradeSkill(Skill):
         if not targets:
             return -1000.0
         target = targets[0]
+        if target.player_id != actor.player_id:
+            return -100.0
         nearest = min((battle.distance_between_units(target, enemy)
                        for enemy in battle.enemy_units(actor.player_id) if _present(enemy)), default=9)
         return 48.0 + max(0, 6 - nearest) * 8.0
@@ -321,27 +338,47 @@ class OrcaMK2UpgradeSkill(Skill):
         if not targets:
             raise ActionError("升级目标已离开范围。")
         target = targets[0]
-        assert isinstance(target, OrcaMK2)
-        target.upgrade(battle)
-        battle.log_public_event(f"{actor.name} 将 {target.name} 升级。", source=actor, target=target)
+        checked = battle.validate_target(actor, target, action_name=self.name, is_skill=True,
+                                         is_hostile=target.player_id != actor.player_id, tags={"skill", self.code})
+        if not checked.cancelled and isinstance(checked.target, OrcaMK2):
+            checked.target.upgrade(battle)
+            battle.log_public_event(f"{actor.name} 将 {checked.target.name} 升级。", source=actor, target=checked.target)
+
+
+def _fish_missile_targets(battle: Battle, actor: Unit, cells: list[Position], sea_tracking: bool) -> list[Unit]:
+    targets = {unit.unit_id: unit for unit in battle.effect_units_at_cells(cells, ignore=actor)}
+    if sea_tracking:
+        missile = actor.skill_map().get("orca_fish_missile")
+        for unit_id in sorted(getattr(missile, "_evaded_during_volley", ())):
+            target = battle.units.get(unit_id)
+            if _present(target):
+                targets.setdefault(unit_id, target)
+    return list(targets.values())
+
+
+def _queue_fish_missile(battle: Battle, actor: Unit, cells: list[Position], sea_tracking: bool, index: int) -> None:
+    battle.queue_skill_effect_action(
+        actor=actor, display_name=f"鱼类导弹第{index + 1}发",
+        effect_code="orca_fish_missile", effect_resolver=_fish_missile_hit,
+        target_units=_fish_missile_targets(battle, actor, cells, sea_tracking),
+        target_cells=cells, include_cell_units=False,
+        payload={"cells": positions_to_dict(cells), "sea_tracking": sea_tracking},
+        segment_index=index, segment_count=2,
+    )
 
 
 def _fish_missile_hit(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
-    area = set(queued.target_cells)
-    missile = actor.skill_map().get("orca_fish_missile")
-    evaded = getattr(missile, "_evaded_during_volley", set())
-    for unit_id in queued.target_unit_ids:
-        target = battle.units.get(unit_id)
-        if not _present(target) or not _present(actor):
-            continue
-        in_area = bool(area & set(battle.unit_cells(target)))
-        tracked = queued.payload.get("sea_tracking") and unit_id in evaded
-        if not in_area and not tracked:
+    cells = queued.target_cells
+    sea_tracking = bool(queued.payload.get("sea_tracking"))
+    for target in _fish_missile_targets(battle, actor, cells, sea_tracking):
+        if not _present(actor) or not _present(target):
             continue
         battle.resolve_damage(DamageContext(
             source=actor, target=target, attack_power=actor.stat("attack"),
             is_skill=True, action_name="鱼类导弹", tags={"skill", "orca_fish_missile"},
         ))
+    if queued.payload["segment_index"] == 0 and _present(actor):
+        _queue_fish_missile(battle, actor, cells, sea_tracking, 1)
 
 
 class OrcaFishMissileSkill(Skill):
@@ -368,7 +405,7 @@ class OrcaFishMissileSkill(Skill):
             self._evaded_during_volley.add(ctx.unit.unit_id)
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
-        return [cells for cells in remote_rectangle_patterns(battle, actor, 3, 3) if len(cells) == 9]
+        return remote_rectangle_patterns(battle, actor, 3, 3)
 
     def chosen_cells(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Position]:
         return match_payload_pattern(payload, self.patterns(battle, actor))
@@ -415,11 +452,15 @@ class OrcaFishMissileSkill(Skill):
             return -1000.0
         score = -30.0
         for target in targets:
-            damage = min(target.current_hp, battle.damage_rule.calculate_damage(
+            if target.magic_immunity:
+                continue
+            unshielded_hits = max(0, 2 - target.total_shields())
+            damage = min(target.current_hp, unshielded_hits * battle.damage_rule.calculate_damage(
                 actor.stat("attack"), target.stat("defense")))
-            if target.magic_immunity or target.total_shields():
-                damage = 0.0
-            score += 2 * damage * (100.0 if target.player_id != actor.player_id else -130.0)
+            value = damage * 100.0
+            if damage >= target.current_hp:
+                value += 95.0
+            score += value if target.player_id != actor.player_id else -1.3 * value
         return score
 
     def ai_priority_score(self, context: Any) -> float:
@@ -431,11 +472,4 @@ class OrcaFishMissileSkill(Skill):
         sea_tracking = battle.unit_in_weather("大海", actor)
         self._volley_target_ids = {unit.unit_id for unit in targets} if sea_tracking else set()
         self._evaded_during_volley.clear()
-        for index in range(2):
-            battle.queue_skill_effect_action(
-                actor=actor, display_name=f"鱼类导弹第{index + 1}发",
-                effect_code="orca_fish_missile", effect_resolver=_fish_missile_hit,
-                target_units=targets, target_cells=cells, include_cell_units=False,
-                payload={"cells": positions_to_dict(cells), "sea_tracking": sea_tracking},
-                segment_index=index, segment_count=2,
-            )
+        _queue_fish_missile(battle, actor, cells, sea_tracking, 0)

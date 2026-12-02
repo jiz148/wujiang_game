@@ -14,6 +14,7 @@ from wujiang.tactical.engine.core import BattleFieldEffect
 from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HeroUnit
 from wujiang.tactical.engine.core import Position
+from wujiang.tactical.engine.core import QueuedAction
 from wujiang.tactical.engine.core import Skill
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.engine.core import Unit
@@ -131,6 +132,24 @@ class FumaPursuitSkill(Skill):
         return True
 
 
+def _resolve_fuma_trap(battle: Battle, source: Unit, action: QueuedAction) -> None:
+    declared_ids = set(action.target_unit_ids)
+    for unit in battle.effect_units_at_cells(action.target_cells):
+        if unit.unit_id not in declared_ids:
+            continue
+        battle.resolve_damage(DamageContext(
+            source=source,
+            target=unit,
+            attack_power=3,
+            is_skill=True,
+            action_name="陷阱",
+            ignore_shield=True,
+            from_field_effect=True,
+            area_cell_hits=battle.unit_hit_count_for_cells(unit, action.target_cells),
+            tags={"field", "trap"},
+        ))
+
+
 class FumaTrapEffect(BattleFieldEffect):
     def __init__(self, source_unit_id: str, player_id: int, center: Position) -> None:
         self.source_unit_id = source_unit_id
@@ -158,24 +177,24 @@ class FumaTrapEffect(BattleFieldEffect):
         if ended_player_id == self.player_id:
             return
         cells = self.affected_cells(battle)
-        for unit in battle.effect_units_at_cells(cells):
-            battle.resolve_damage(
-                DamageContext(
-                    source=source,
-                    target=unit,
-                    attack_power=3,
-                    is_skill=True,
-                    action_name="陷阱",
-                    ignore_shield=True,
-                    from_field_effect=True,
-                    area_cell_hits=battle.unit_hit_count_for_cells(unit, cells),
-                    tags={"field", "trap"},
-                )
+        targets = battle.effect_units_at_cells(cells)
+        if targets:
+            battle.queue_skill_effect_action(
+                actor=source,
+                display_name="陷阱",
+                effect_code="fuma_trap_damage",
+                payload={"attack_power": 3, "ignore_shield": True, "ignore_magic_immunity": True},
+                target_units=targets,
+                target_cells=cells,
+                include_cell_units=False,
+                effect_resolver=_resolve_fuma_trap,
             )
 
 
 class FumaTrapSkill(Skill):
     ai_enemy_impact_requirement = False
+    target_cells_are_geometry_only = True
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.shared.fuma_trap_score(context)
 

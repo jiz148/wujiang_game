@@ -13,6 +13,7 @@ from wujiang.tactical.heroes.mechanics.foundation import LargePierceSkill
 from wujiang.tactical.heroes.mechanics.hell_core import HellSpearSkill
 from wujiang.tactical.heroes.mechanics.hell_rebirth import HellRebirthTrait
 from wujiang.tactical.heroes.mechanics.kaiser import CannotActNextTurnStatus
+from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
 
 
 def _square(battle: Battle, actor: Unit, radius: int) -> list[Position]:
@@ -119,6 +120,7 @@ class HellGoldRebirthTrait(HellHornRebirthTrait):
 class HellSilverRockSkill(Skill):
     is_ultimate = True
     ai_payload_value_owned = True
+    target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
         super().__init__("hell_silver_rock", "Hell's Rock",
@@ -132,8 +134,10 @@ class HellSilverRockSkill(Skill):
             return False, "Hell's Rock 仅在复活后解锁。"
         return ok, reason
 
-    def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.effect_units_at_cells(_square(battle, actor, 4), ignore=actor)
+    def targets(self, battle: Battle, actor: Unit, cells: list[Position] | None = None) -> list[Unit]:
+        if cells is None:
+            cells = _square(battle, actor, 4)
+        return [unit for unit in battle.effect_units_at_cells(cells, ignore=actor)
                 if unit.player_id != actor.player_id]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -142,13 +146,24 @@ class HellSilverRockSkill(Skill):
                 "target_unit_ids": [unit.unit_id for unit in targets],
                 "secondary_cells": [], "requires_target": False}
 
+    def queued_payload_metadata(self, battle: Battle, actor: Unit,
+                                payload: dict[str, Any]) -> dict[str, Any]:
+        cells = _square(battle, actor, 4)
+        return {"declared_area_cells": positions_to_dict(cells),
+                "declared_silver_rock_ids": [unit.unit_id for unit in self.targets(battle, actor, cells)]}
+
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
-        return _square(battle, actor, 4)
+        return (battle.payload_positions(payload, "declared_area_cells") if "declared_area_cells" in payload
+                else _square(battle, actor, 4))
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
-        return self.targets(battle, actor)
+        targets = self.targets(battle, actor, self.get_target_cells_for_payload(battle, actor, payload))
+        if "declared_silver_rock_ids" not in payload:
+            return targets
+        present = {unit.unit_id: unit for unit in targets}
+        return [present[unit_id] for unit_id in payload["declared_silver_rock_ids"] if unit_id in present]
 
     def half_ignores_shield_for_payload(self, battle: Battle, actor: Unit,
                                         payload: dict[str, Any]) -> bool:
@@ -170,7 +185,7 @@ class HellSilverRockSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        for target in self.targets(battle, actor):
+        for target in self.get_target_units_for_payload(battle, actor, payload):
             ctx = battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=4, raw_damage=4,
                 is_skill=True, action_name=self.name, half_ignore_shield=True,
@@ -187,7 +202,7 @@ def _resolve_gold_aura(battle: Battle, actor: Unit, queued_action: Any) -> None:
     declared_cells = set(battle.payload_positions(queued_action.payload, "cells"))
     for unit_id in queued_action.target_unit_ids:
         target = battle.units.get(unit_id)
-        if (target is not None and target.alive and target.player_id != actor.player_id
+        if (target is not None and target.alive and target is not actor
                 and any(cell in declared_cells for cell in battle.unit_cells(target))):
             battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=3, raw_damage=3,
@@ -197,23 +212,23 @@ def _resolve_gold_aura(battle: Battle, actor: Unit, queued_action: Any) -> None:
 
 class HellGoldAuraTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("金角炽热", "每个己方英雄回合开始时，对本人外邻敌方单位造成3点伤害。")
+        super().__init__("金角炽热", "每个金角自己的回合开始时，对本人周围的所有单位造成3点伤害，包括友军。")
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
         if (owner is None or not owner.alive or owner.position is None
-                or active_unit.player_id != owner.player_id or battle.is_army_turn()):
+                or active_unit is not owner or battle.is_army_turn()):
             return
         body = set(battle.unit_cells(owner))
         cells = sorted({cell for origin in body for cell in battle.neighbors(origin) if cell not in body},
                        key=lambda cell: (cell.y, cell.x))
-        targets = [unit for unit in battle.effect_units_at_cells(cells, ignore=owner)
-                   if unit.player_id != owner.player_id]
-        if targets:
+        targets = battle.effect_units_at_cells(cells, ignore=owner)
+        for target in targets:
             battle.queue_skill_effect_action(
                 actor=owner, display_name="金角炽热", effect_code="hell_gold_aura",
                 effect_resolver=_resolve_gold_aura, payload={"cells": positions_to_dict(cells)},
-                target_units=targets, target_cells=cells, include_cell_units=False, hostile=True,
+                target_units=[target], target_cells=cells, include_cell_units=False,
+                hostile=target.player_id != owner.player_id,
             )
 
 
@@ -234,9 +249,10 @@ class HellGoldHoleStatus(StatusEffect):
 
 
 class HellGoldHoleField(BattleFieldEffect):
-    def __init__(self, actor: Unit) -> None:
+    def __init__(self, actor: Unit, *, deferred_recipients: set[str]) -> None:
         super().__init__("地狱黑洞", "随金角移动；11×11敌方禁主动移动及技能，回合开始时拉近最多2格。")
         self.source_unit_id = actor.unit_id
+        self.deferred_recipients = deferred_recipients
 
     def _source(self, battle: Battle) -> Unit | None:
         owner = battle.units.get(self.source_unit_id)
@@ -245,6 +261,8 @@ class HellGoldHoleField(BattleFieldEffect):
     def _affected(self, battle: Battle, unit: Unit) -> bool:
         source = self._source(battle)
         return (source is not None and source.player_id != unit.player_id
+                and unit.unit_id not in getattr(self, "deferred_recipients", ())
+                and not unit.magic_immunity and not unit.skill_non_damage_effects_blocked()
                 and _near(battle, source, unit, 5) and not unit.direct_effects_blocked())
 
     def affected_cells(self, battle: Battle) -> list[Position]:
@@ -261,7 +279,12 @@ class HellGoldHoleField(BattleFieldEffect):
 
     def on_turn_start(self, battle: Battle, active_unit: Unit | None) -> None:
         source = self._source(battle)
-        if source is None or active_unit is None or not self._affected(battle, active_unit):
+        if source is None or active_unit is None:
+            return
+        deferred = getattr(self, "deferred_recipients", None)
+        if deferred:
+            deferred.discard(active_unit.unit_id)
+        if not self._affected(battle, active_unit):
             return
         for _ in range(2):
             if not self._affected(battle, active_unit) or source.position is None or active_unit.position is None:
@@ -339,6 +362,15 @@ class HellGoldHoleSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
+        targets = self.targets(battle, actor)
+        declared = (set(battle.resolving_action.target_unit_ids)
+                    if battle.is_declared_resolution(actor, payload, {"skill"})
+                    else {target.unit_id for target in targets})
+        deferred_recipients = set()
+        for target in targets:
+            if target.unit_id not in declared or piercing_nondamage_recipient(
+                    battle, actor, target, action_name=self.name, code=self.code) is None:
+                deferred_recipients.add(target.unit_id)
         actor.add_status(HellGoldHoleStatus(), source=actor)
-        battle.add_field_effect(HellGoldHoleField(actor), source=actor)
+        battle.add_field_effect(HellGoldHoleField(actor, deferred_recipients=deferred_recipients), source=actor)
         battle.log_public_event(f"{actor.name} 张开地狱黑洞，守+2并牵引周围敌军。", source=actor)

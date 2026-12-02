@@ -87,12 +87,12 @@ class ChessPreparationPlanner:
         return value
 
     def _equipment_value(self, code: str, piece: Any) -> float:
-        from wujiang.tactical.rooms.autochess import EQUIPMENT_CATALOG
+        from wujiang.tactical.rooms.autochess import EQUIPMENT_CATALOG, hero_accepts_equipment
 
         item = EQUIPMENT_CATALOG[code]
         hero = self.catalog[piece.code]
         allowed = item.get("allowed_roles")
-        if allowed and hero["role"] not in allowed:
+        if not hero_accepts_equipment(piece.code) or (allowed and hero["role"] not in allowed):
             return -1000.0
         weights = {"attack": 1.4, "defense": 1.25, "speed": 0.75,
                    "attack_range": 0.95, "mana": 0.7, "max_health": 0.3}

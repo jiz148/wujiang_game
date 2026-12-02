@@ -309,11 +309,14 @@ class XilaiGreatStrengthSkill(ManaPointCostSkill):
         targets = ([battle.units[unit_id] for unit_id in ids if unit_id in battle.units]
                    if isinstance(ids, list) else self.get_target_units_for_payload(battle, actor, payload))
         for target in targets:
-            if _present(target) and target is not actor:
+            if not _present(target) or target is actor:
+                continue
+            hits = battle.unit_hit_count_for_cells(target, cells)
+            if hits:
                 battle.resolve_damage(DamageContext(
                     source=actor, target=target, attack_power=actor.stat("attack"),
                     is_skill=True, action_name=self.name,
-                    area_cell_hits=battle.unit_hit_count_for_cells(target, cells),
+                    area_cell_hits=hits,
                     tags={"skill", self.code}))
         if actor.alive:
             battle.heal(HealContext(source=actor, target=actor, amount=0.5,

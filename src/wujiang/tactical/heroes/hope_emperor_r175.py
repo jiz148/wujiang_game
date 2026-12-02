@@ -263,7 +263,20 @@ class HopeUltimateSkill(ManaPointCostSkill):
         return 145.0 + (28.0 if actor.current_hp < actor.max_health else 0.0)
 
     def ai_priority_score(self, context: Any) -> float:
-        return self.ai_payload_value(context.battle, context.actor, context.payload)
+        battle, actor = context.battle, context.actor
+        value = self.ai_payload_value(battle, actor, context.payload)
+        if value <= 0 or actor.cannot_attack or actor.attacks_used >= actor.attack_actions_per_turn():
+            return value
+        targets = [target for target in battle.effect_units_at_cells(_ring(battle, actor))
+                   if target.player_id != actor.player_id and battle.unit_can_be_selected(target, actor=actor)[0]
+                   and not target.physical_immunity and not target.total_shields()]
+        damage = battle.damage_rule.calculate_damage
+        power = actor.stat("attack")
+        if len(targets) > 1 or any(damage(power + 2, target.stat("defense")) > damage(power, target.stat("defense"))
+                                  for target in targets):
+            # Transforming leaves the attack available and visibly expands or strengthens it.
+            return max(value, context.best_attack_score() + 1.0)
+        return value
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         actor.add_status(HopeUltimateForm(), source=actor)
@@ -368,24 +381,37 @@ class HopeLightningEmperorForm(StatusEffect):
         owner = self.owner
         if owner is None or ctx.unit is not owner or not owner.alive:
             return
-        seen: set[str] = set()
-        for cell in ctx.path[1:-1]:
-            for target in battle.units_at(cell, ignore=owner):
-                if (not target.alive or target.player_id == owner.player_id
-                        or target.unit_id in seen):
-                    continue
-                seen.add(target.unit_id)
-                battle.queue_skill_effect_action(
-                    actor=owner, display_name="电光皇穿人", effect_code="hope_lightning_pass",
-                    target_units=[target], target_cells=[cell], include_cell_units=False,
-                    hostile=True, effect_resolver=self._resolve_pass,
-                )
+        for target, cell in battle.path_crossing_events(owner, ctx.path[:-1]):
+            battle.queue_skill_effect_action(
+                actor=owner, display_name="电光皇穿人", effect_code="hope_lightning_pass",
+                payload={"refresh_cell_targets": True, "pass_through_damage": True}, target_units=[target],
+                target_cells=[cell], include_cell_units=False,
+                hostile=target.player_id != owner.player_id, effect_resolver=self._resolve_pass,
+            )
+
+    def ai_normal_move_candidate_score(self, battle: Battle, destination: Position,
+                                       profile: Any, score: float, shared: Any) -> float:
+        owner = self.owner
+        if owner is None or owner.position is None:
+            return score
+        remaining = owner.remaining_normal_move_distance(battle)
+        if remaining < 2 or not any(
+            battle.distance_between_units(owner, unit) < remaining
+            for unit in battle.all_units() if unit is not owner and _present(unit)
+            and (unit.player_id == owner.player_id or not unit.is_stealthed())
+        ):
+            return score
+        path = battle.find_path(owner, destination, max_distance=remaining, use_movement_cost=True)
+        if battle.path_crossing_units(owner, path[:-1]):
+            return score + shared.zero_path_effect_score(battle, owner, path)
+        return score
 
     @staticmethod
     def _resolve_pass(battle: Battle, owner: Unit, queued: QueuedAction) -> None:
         for target_id in queued.target_unit_ids:
             target = battle.units.get(target_id)
-            if not _present(owner) or not _present(target):
+            if (not _present(owner) or not _present(target) or target is owner
+                    or not set(battle.unit_cells(target)).intersection(queued.target_cells)):
                 continue
             result = battle.resolve_damage(DamageContext(
                 source=owner, target=target, attack_power=owner.stat("attack"),

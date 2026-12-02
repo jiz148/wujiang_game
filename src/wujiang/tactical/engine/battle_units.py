@@ -478,21 +478,22 @@ class BattleUnitsMixin:
 
 
     def reaction_proxy_target(self, unit: Unit, queued_action: QueuedAction) -> Optional[Unit]:
-        if unit.unit_id in queued_action.target_unit_ids:
+        target_ids = queued_action.reaction_target_unit_ids
+        if unit.unit_id in target_ids:
             return unit
         mount = self.mounted_unit_for(unit)
-        if mount is not None and mount.unit_id in queued_action.target_unit_ids:
+        if mount is not None and mount.unit_id in target_ids:
             return mount
         if (mount is not None and mount.allows_multiple_riders
                 and any(target.unit_id == mount.unit_id
-                        for target in self.effect_units_at_cells(queued_action.target_cells))):
+                        for target in self.effect_units_at_cells(queued_action.reaction_target_cells))):
             return mount
         return None
 
 
     def passive_support_ship(self, rider: Unit, skill: Skill, queued_action: QueuedAction,
                              payload: Optional[dict[str, Any]] = None) -> Optional[Unit]:
-        if skill.timing != "passive":
+        if skill.reaction_timing != "passive":
             return None
         ship = self.mounted_unit_for(rider)
         if ship is None or not ship.allows_multiple_riders:
@@ -503,12 +504,7 @@ class BattleUnitsMixin:
                 target_id in self.units and self.effect_recipient(self.units[target_id]).unit_id == ship.unit_id
                 for target_id in selected_ids
             ) else None
-        declared_ids = set(queued_action.target_unit_ids)
-        if ship.unit_id in declared_ids:
-            return ship
-        if any(ship.unit_id == unit.unit_id for unit in self.effect_units_at_cells(queued_action.target_cells)):
-            return ship
-        return None
+        return ship if self.reaction_proxy_target(rider, queued_action) is ship else None
 
 
     def refresh_ship_passive_reaction_options(self, ship: Unit) -> None:
@@ -522,7 +518,7 @@ class BattleUnitsMixin:
             filtered: list[ReactionOption] = []
             for option in window.options_by_unit.get(rider.unit_id, []):
                 skill = rider.skill_map().get(option.action_code) if option.action_type == "skill" else None
-                if skill is None or skill.timing != "passive" or ship.unit_id not in option.preview.get("target_unit_ids", []):
+                if skill is None or skill.reaction_timing != "passive" or ship.unit_id not in option.preview.get("target_unit_ids", []):
                     filtered.append(option)
                     continue
                 remaining = [unit_id for unit_id in option.preview.get("target_unit_ids", [])

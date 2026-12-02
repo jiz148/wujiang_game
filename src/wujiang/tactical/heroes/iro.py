@@ -7,7 +7,9 @@ from typing import Any
 from wujiang.tactical.engine.core import (
     Battle, MoveContext, Position, Skill, StatusEffect, Trait, Unit,
 )
+from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
 from wujiang.tactical.heroes.mechanics.clan_guard import ClanGuardTraitBase, clan_neighbors, present
+from wujiang.tactical.heroes.mechanics.status_replacement import replace_status_by_name
 
 
 class IroEyeBindStatus(StatusEffect):
@@ -36,7 +38,6 @@ class IroEyeBindStatus(StatusEffect):
 
 class IroEyeSkill(Skill):
     ai_payload_value_owned = True
-    requires_direct_unit_target_line = False
 
     def __init__(self) -> None:
         super().__init__("iro_eye", "六武冢之眼",
@@ -48,8 +49,9 @@ class IroEyeSkill(Skill):
         return 12
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
+        cast_range = self.direct_unit_target_range(battle, actor)
         return [unit for unit in battle.enemy_units(actor.player_id)
-                if present(unit) and battle.distance_between_units(actor, unit) <= 12
+                if present(unit) and battle.unit_target_in_range_and_line(actor, unit, cast_range)
                 and battle.unit_can_be_selected(unit, actor=actor)[0]]
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -94,9 +96,13 @@ class IroEyeSkill(Skill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
-        if (target not in self.targets(battle, actor) or target.magic_immunity
-                or target.skill_non_damage_effects_blocked() or target.has_status("六武冢之眼束缚")):
+        if target not in self.targets(battle, actor):
             return -100.0
+        target = battle.effect_recipient(target)
+        if target.magic_immunity or target.skill_non_damage_effects_blocked() or target.has_status("六武冢之眼束缚"):
+            return -100.0
+        if target.total_shields() > 0 and any(component.ignores_incoming_piercing for component in target.iter_components()):
+            return 8.0
         has_move = target.stat("speed") > 0
         has_displacement = any(skill.is_displacement_skill for skill in target.skill_map().values())
         return 36.0 + (28.0 if has_move else 0.0) + (22.0 if has_displacement else 0.0)
@@ -115,16 +121,25 @@ class IroEyeSkill(Skill):
             return
         checked = battle.validate_target(actor, target, action_name=self.name,
                                          is_skill=True, is_hostile=True, ignore_shield=True,
-                                         cannot_evade=True, damage_target=False,
+                                         cannot_evade=True, record_effect_on_validation=False,
                                          tags={"skill", self.code})
-        if checked.cancelled or not present(checked.target) or checked.target.skill_non_damage_effects_blocked():
+        if checked.cancelled or not present(checked.target):
             return
-        for status in list(checked.target.statuses):
-            if isinstance(status, IroEyeBindStatus):
-                checked.target.remove_status(status, battle)
-        checked.target.add_status(IroEyeBindStatus(), source=actor)
-        battle.log_public_event(f"{checked.target.name} 被六武冢之眼束缚3轮，不能移动或使用位移技能。",
-                                source=actor, target=checked.target)
+        recipient = checked.target
+        if checked.ignore_shield and recipient.consume_one_shield():
+            battle.record_shield_break_summary(actor, recipient, self.name)
+            battle.emit_defense_visual_event(source=actor, target=recipient, action_name=self.name,
+                                             defense_reason="shield_break")
+            battle.log_public_event(f"{recipient.name} 的 1 层护盾被【{self.name}】贯穿并打碎。",
+                                    source=actor, target=recipient)
+            if battle.destroy_clone_for_skill_effect(recipient, source=actor, action_name=self.name):
+                return
+        status = IroEyeBindStatus()
+        replace_status_by_name(battle, recipient, status)
+        if status in recipient.statuses:
+            battle.record_skill_effect(recipient)
+            battle.log_public_event(f"{recipient.name} 被六武冢之眼束缚3轮，不能移动或使用位移技能。",
+                                    source=actor, target=recipient)
 
 
 class IroFullPierceTrait(Trait):
@@ -181,3 +196,21 @@ class IroClanGuardTrait(ClanGuardTraitBase):
         ref = getattr(owner, "_battle_ref", None) if owner is not None else None
         battle = ref() if ref is not None else None
         return value + 1 if battle is not None and present(owner) and clan_neighbors(battle, owner) else value
+
+
+class IroAIPolicy(HeroAIPolicy):
+    def skill_score_bonus(self, battle: Battle, actor: Unit, action: dict,
+                          payload: dict, score: float) -> float:
+        if payload.get("skill_code") != "pierce" or score <= 0:
+            return 0.0
+        skills = actor.skill_map()
+        paid, free = skills.get("pierce"), skills.get("chess_synergy_pierce")
+        if paid is None or free is None:
+            return 0.0
+        equivalent = {**payload, "skill_code": free.code}
+        if not free.can_use(battle, actor, equivalent)[0]:
+            return 0.0
+        free_cost = free.mana_cost_for_payload(battle, actor, equivalent)
+        if free_cost < paid.mana_cost_for_payload(battle, actor, payload):
+            return -1e-6
+        return 0.0

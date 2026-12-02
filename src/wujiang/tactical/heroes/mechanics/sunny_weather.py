@@ -38,21 +38,32 @@ class SunnyWeatherEffect(SimpleGlobalWeatherEffect):
         super().on_after_damage_modifiers(battle, ctx)
         source = ctx.source
         if (source is None or ctx.cancelled or ctx.raw_damage is not None
-                or ctx.attack_power <= 0 or not self._covers(battle, source)):
+                or ctx.attack_power <= 0):
             return
         if not (ctx.is_skill or (not ctx.is_skill and ctx.tags & {"attack", "counter"})):
             return
+        ctx.attack_power = max(0.0, ctx.attack_power + self.attack_power_delta(battle, source))
+
+    def attack_power_delta(self, battle: Battle, source: Unit) -> int:
+        if not self._covers(battle, source):
+            return 0
         if (_hero_family_attribute(battle, source, "火")
                 or accepts_favorable_weather(battle, source, self.weather_name)):
-            ctx.attack_power += 1
-        elif (_hero_family_attribute(battle, source, "水")
-              and not ignores_adverse_weather(battle, source, self.weather_name)):
-            ctx.attack_power = max(0.0, ctx.attack_power - 1)
+            return 1
+        if (_hero_family_attribute(battle, source, "水")
+                and not ignores_adverse_weather(battle, source, self.weather_name)):
+            return -1
+        return 0
 
 
 class SkyFireSkill(WeatherUltimateSkill):
+    ai_weather_action_slots = 3
+
     def __init__(self) -> None:
         super().__init__("sky_fire", "天火", weather_name="烈日", duration=3, marker="烈")
 
     def execute(self, battle: Battle, actor: Unit, payload: dict) -> None:
         battle.add_field_effect(SunnyWeatherEffect(duration=3), source=actor)
+
+    def ai_priority_score(self, context) -> float:
+        return context.shared.weather_cast_score(context)

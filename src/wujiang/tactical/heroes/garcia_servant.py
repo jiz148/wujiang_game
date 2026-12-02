@@ -235,11 +235,11 @@ class GarciaBetrayalSkill(Skill):
 
 class GarciaAutoBetrayal(Trait):
     def __init__(self) -> None:
-        super().__init__("加西亚自动反目", "侍从使用后的第六个己方英雄回合末起，自动尝试反目直至成功。")
+        super().__init__("加西亚自动反目", "侍从使用后的第六个加西亚本人回合末起，自动尝试反目直至成功。")
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         actor = self.owner
-        if not present(actor) or ended_player_id != actor.player_id:
+        if not present(actor) or battle.current_turn_unit() is not actor:
             return
         if actor.get_status("加西亚侍从强化") is None or getattr(actor, "_garcia_auto_betrayal_succeeded", False):
             return

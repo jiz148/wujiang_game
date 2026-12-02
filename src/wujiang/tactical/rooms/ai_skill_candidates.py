@@ -8,6 +8,7 @@ from wujiang.tactical.prediction import forecasting_active, note
 from wujiang.tactical.heroes.ai_policy import AIReactionCandidateContext
 from wujiang.tactical.heroes.ai_candidate_plan import DEFAULT_CANDIDATES
 from wujiang.tactical.rooms.ai_targets import living_hostile_combatants
+from wujiang.tactical.rooms.ai_types import difficulty_profile
 
 if TYPE_CHECKING:
     from wujiang.tactical.rooms.ai import AICandidate, DifficultyProfile
@@ -77,11 +78,17 @@ class SkillCandidateBuilder:
         plan = getattr(skill, "ai_candidate_plan", DEFAULT_CANDIDATES)
         payloads = plan.dedupe_payloads(battle, actor, skill, payloads,
                                         self.services._CANDIDATE_PLAN_SERVICES)
+        shortlist = getattr(skill, "ai_legal_shortlist", None)
+        select_legal_payloads = getattr(skill, "ai_select_legal_payloads", None)
+        if (shortlist is not None or select_legal_payloads is not None) and profile != difficulty_profile('standard'):
+            shortlist = select_legal_payloads = None
+        uses_shortlist = shortlist is not None or select_legal_payloads is not None
         pre_scored: dict[str, float] = {}
         prequalified_payloads: set[str] = set()
-        payloads, pre_scored, prequalified_payloads = plan.prepare_payloads(
-            battle, actor, action, skill, payloads, profile, instant_only,
-            self.services._CANDIDATE_PLAN_SERVICES, pre_scored, prequalified_payloads)
+        if not uses_shortlist:
+            payloads, pre_scored, prequalified_payloads = plan.prepare_payloads(
+                battle, actor, action, skill, payloads, profile, instant_only,
+                self.services._CANDIDATE_PLAN_SERVICES, pre_scored, prequalified_payloads)
         effect_sources = battle.mounted_skill_effect_sources(actor, skill)
         other_enemies = any(unit.alive and unit.position is not None and not unit.banished
                             and not getattr(unit, "ai_avoid_as_target", False)
@@ -97,11 +104,21 @@ class SkillCandidateBuilder:
             effect.ai_requires_skill_candidate_legality(battle, actor, skill)
             for effect in battle.field_effects
         )
-        for payload in payloads:
+        needs_explicit_legality = (uses_shortlist or skill.ai_candidate_requires_explicit_legality
+                                   or field_requires_legality)
+
+        def is_legal(payload: dict[str, Any]) -> bool:
             generated_from_preview = bool(payload.get("cells")) and selection_mode in {"pattern_cells", "choice_pattern", ""}
-            needs_explicit_legality = skill.ai_candidate_requires_explicit_legality or field_requires_legality
-            if (needs_explicit_legality or not generated_from_preview) and not self.services.payload_is_legal(battle, payload):
-                continue
+            return (generated_from_preview and not needs_explicit_legality
+                    or self.services.payload_is_legal(battle, payload))
+
+        if select_legal_payloads is not None:
+            legal_payloads = select_legal_payloads(battle, actor, payloads, self.services._CANDIDATE_PLAN_SERVICES, is_legal)
+        else:
+            legal_payloads = (payload for payload in payloads if is_legal(payload))
+            if shortlist is not None:
+                legal_payloads = shortlist(battle, actor, legal_payloads, self.services._CANDIDATE_PLAN_SERVICES)
+        for payload in legal_payloads:
             if self.should_throttle_unlimited_nonhostile_skill(battle, actor, action, payload):
                 continue
             if repr(payload) not in prequalified_payloads and self.services.skill_payload_requires_enemy_impact(battle, actor, action, payload) and not self.services.skill_payload_has_effective_enemy_impact(

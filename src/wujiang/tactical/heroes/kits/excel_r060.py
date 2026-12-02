@@ -11,8 +11,7 @@ from wujiang.tactical.heroes.hero_kit import FragmentMappedHeroKit, register_her
 
 class AbyssKit(FragmentMappedHeroKit):
     def base_stats(self, source_stats: Stats) -> Stats:
-        return Stats(source_stats.attack, source_stats.defense, source_stats.speed,
-                     source_stats.attack_range, 9)
+        return source_stats
 
 
 def install(r) -> None:

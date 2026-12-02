@@ -701,8 +701,7 @@ class AssassinUltimateSkill(Skill):
 
     def ai_lightweight_reaction_score(self, battle: Battle, actor: Unit,
                                       queued_action: Any, payload: dict[str, Any]) -> float:
-        threatened = (actor.unit_id in queued_action.target_unit_ids
-                      or bool(set(battle.unit_cells(actor)).intersection(queued_action.target_cells)))
+        threatened = battle.reaction_proxy_target(actor, queued_action) is not None
         return self.ai_payload_value(battle, actor, payload) + (100.0 if threatened else 0.0)
 
     def ai_reaction_score(self, context: Any) -> float:

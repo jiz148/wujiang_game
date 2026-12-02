@@ -1,7 +1,7 @@
 """Object-owned battlefield behavior for the auto chess synergy workbook."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterator
 
 from wujiang.tactical.engine.core import (
     Battle, BattleFieldEffect, DamageContext, HealContext, MoveContext,
@@ -205,6 +205,7 @@ class SynergyStatus(StatusEffect):
     """One active tag applied to every body in its stated effect scope."""
 
     GLOBAL = {("role", "勇者"), ("role", "贤者"), ("attribute", "光")}
+    STAT_BONUSES = {("role", "刺客"), ("role", "弓箭"), ("role", "骑士")}
 
     def ai_area_independent(self, source: Unit) -> bool:
         # Stone can install a new stat modifier; use the complete probe there.
@@ -421,19 +422,36 @@ class SynergyField(BattleFieldEffect):
         super().__init__("自走棋羁绊", "双方已激活的羁绊效果。")
         self.by_side = by_side
 
-    def on_unit_entered(self, battle: Battle, unit: Unit) -> None:
+    def statuses_for_side(self, player_id: int) -> Iterator[tuple[int, str, str, int]]:
         for side, entries in self.by_side.items():
             for entry in entries:
-                category, key = entry["category"], entry["name"]
-                global_effect = (category, key) in SynergyStatus.GLOBAL or (category, key) == ("role", "骑士") and entry["tier"] == 2
-                if side != unit.player_id and not global_effect:
-                    continue
-                if any(isinstance(status, SynergyStatus) and status.sponsor_side == side
-                       and (status.category, status.key) == (category, key) for status in unit.statuses):
-                    continue
-                status = SynergyStatus(category, key, entry["tier"], side)
-                status.is_skill_effect = False
-                unit.statuses.append(status.bind(unit))
+                category, key, tier = entry["category"], entry["name"], entry["tier"]
+                global_effect = (category, key) in SynergyStatus.GLOBAL or (category, key) == ("role", "骑士") and tier == 2
+                if side == player_id or global_effect:
+                    yield side, category, key, tier
+
+    @staticmethod
+    def stat_bonuses_reapplied_on_entry(source: Unit, player_id: int) -> frozenset[SynergyStatus]:
+        battle_ref = getattr(source, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        if battle is None:
+            return frozenset()
+        reissued = {(side, category, key)
+                    for field in battle.field_effects if isinstance(field, SynergyField)
+                    for side, category, key, _ in field.statuses_for_side(player_id)
+                    if (category, key) in SynergyStatus.STAT_BONUSES}
+        return frozenset(status for status in source.statuses
+                         if isinstance(status, SynergyStatus)
+                         and (status.sponsor_side, status.category, status.key) in reissued)
+
+    def on_unit_entered(self, battle: Battle, unit: Unit) -> None:
+        for side, category, key, tier in self.statuses_for_side(unit.player_id):
+            if any(isinstance(status, SynergyStatus) and status.sponsor_side == side
+                   and (status.category, status.key) == (category, key) for status in unit.statuses):
+                continue
+            status = SynergyStatus(category, key, tier, side)
+            status.is_skill_effect = False
+            unit.statuses.append(status.bind(unit))
 
     def apply_initial(self, battle: Battle) -> None:
         for unit in list(battle.all_units()):

@@ -10,6 +10,7 @@ from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import MoveContext
 from wujiang.tactical.engine.core import Position
+from wujiang.tactical.engine.core import QueuedAction
 from wujiang.tactical.engine.core import Skill
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.engine.core import Unit
@@ -23,6 +24,19 @@ from wujiang.tactical.heroes.mechanics.world_seed import WorldSeedSkillEffectGua
 from wujiang.tactical.heroes.mechanics.declared_area import DeclaredAreaSkillMixin
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
+
+
+def resolve_hurricane_segment(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
+    cells = queued.target_cells
+    declared = set(queued.target_unit_ids)
+    for unit in battle.effect_units_at_cells(cells):
+        if unit.unit_id in declared:
+            battle.resolve_damage(DamageContext(
+                source=actor, target=unit, attack_power=queued.payload["attack_power"],
+                is_skill=True, action_name=queued.display_name,
+                area_cell_hits=battle.unit_hit_count_for_cells(unit, cells),
+                tags={"skill", "battle_hurricane"},
+            ))
 
 
 class AlexanderHurricaneSkill(DeclaredAreaSkillMixin, Skill):
@@ -57,13 +71,16 @@ class AlexanderHurricaneSkill(DeclaredAreaSkillMixin, Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        hits = int(payload.get("hurricane_hits", len(self.nearby_allies(battle, actor))))
+        hits = int(payload["hurricane_hits"]) if "hurricane_hits" in payload else len(self.nearby_allies(battle, actor))
         power = float(payload.get("hurricane_attack_power", actor.stat("attack")))
         battle.log_public_event(f"{actor.name} 的战斗飓风锁定 {hits} 次伤害。", source=actor)
         for index in range(hits):
-            battle.queue_area_damage_effect(
-                actor=actor, display_name="战斗飓风", cells=cells, attack_power=power,
-                tags={"skill", self.code}, segment_index=index + 1, segment_count=hits,
+            battle.queue_skill_effect_action(
+                actor=actor, display_name=self.name, effect_code="area_damage", target_cells=cells,
+                payload={"cells": [cell.to_dict() for cell in cells], "attack_power": power,
+                         "tags": ["skill", self.code], "refresh_cell_targets": True},
+                effect_resolver=resolve_hurricane_segment,
+                segment_index=index + 1, segment_count=hits,
             )
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -80,7 +97,8 @@ class AlexanderHurricaneSkill(DeclaredAreaSkillMixin, Skill):
         return self.chosen_cells(battle, actor, payload)
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Unit]:
-        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))
+        return (battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))
+                if self.nearby_allies(battle, actor) else [])
 
 
 @original_probe_component
@@ -100,9 +118,19 @@ class AlexanderSkillEffectGuardTrait(WorldSeedSkillEffectGuardTrait):
 @original_probe_component
 class AlexanderAfterAttackSwapTrait(Trait):
     requires_damage_choice = True
+    ai_local_attack_swap_position_scoring = True
 
     def __init__(self) -> None:
         super().__init__("亚历山大攻击换位", "普攻实际完成后与一名有合法落点的己方单位交换位置。")
+
+    @staticmethod
+    def legal_allies(battle: Battle, actor: Unit) -> list[Unit]:
+        actor_mount = battle.mounted_unit_for(actor)
+        return [ally for ally in battle.player_units(actor.player_id)
+                if ally is not actor and ally is not actor_mount and ally.alive and not ally.banished
+                and battle.mounted_unit_for(ally) is None
+                and not any(getattr(status, "prevents_movement", False) for status in ally.statuses)
+                and gladiator_swap_destinations(battle, actor, ally, via_skill=False) is not None]
 
     def on_basic_attack_finished(self, battle: Battle, actor: Unit, payload: dict[str, Any],
                                  damage_contexts: list[DamageContext], missed: bool) -> None:
@@ -111,9 +139,7 @@ class AlexanderAfterAttackSwapTrait(Trait):
                 or actor.position is None or payload.get("counter") or payload.get("reaction_attack")
                 or payload.get("basic_attack_cancelled")):
             return
-        options = [unit.unit_id for unit in battle.player_units(actor.player_id)
-                   if unit.unit_id != actor.unit_id and unit.alive and not unit.banished
-                   and gladiator_swap_destinations(battle, actor, unit, via_skill=False) is not None]
+        options = [unit.unit_id for unit in self.legal_allies(battle, actor)]
         if not options:
             battle.log_public_event(f"{actor.name} 普攻后没有可交换的己方单位。", source=actor)
             return
@@ -138,15 +164,16 @@ class AlexanderMovedByAllyTrait(Trait):
         source = battle.units.get(source_id or "")
         if source is None or source.unit_id == owner.unit_id or source.player_id != owner.player_id:
             return
+        duration = 2 if battle.unit_belongs_to_current_turn(owner) else 1
         existing = owner.get_status("亚历山大协同增益")
         if existing is None:
             status = StatModifierStatus("亚历山大协同增益", attack_delta=1, defense_delta=1,
                                         description="攻+1、守+1。",
-                                        duration=2, tick_scope="owner_turn_end")
+                                        duration=duration, tick_scope="owner_turn_end")
             status.is_skill_effect = False
             owner.add_status(status, source=source)
         else:
-            existing.duration = 2
+            existing.duration = duration
         hurricane = owner.get_skill("battle_hurricane")
         hurricane.sync_turn_scope(battle)
         hurricane.uses_this_turn = 0

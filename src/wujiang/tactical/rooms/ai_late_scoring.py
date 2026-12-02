@@ -475,18 +475,24 @@ class AILateTacticalScoring:
         """Compare one legal reaction with the same queued action left untouched."""
         if not skill.can_react_with_payload(battle, actor, queued, payload)[0]:
             return -1000.0
+        prepare_followup = getattr(skill, "prepare_ai_reaction_followup", None)
+        ignore_destroyed_position = getattr(skill, "ai_ignore_destroyed_position_delta", False)
+        local_position_scoring = getattr(skill, "ai_local_position_scoring", False)
         units = list(battle.all_units())
         initial = {
             unit.unit_id: (unit.current_hp, unit.current_mana, unit.total_shields(), unit.alive,
-                           unit.position, self.services.reviewed_r17_position_value(battle, actor, unit))
+                           unit.position, 0.0 if local_position_scoring else
+                           self.services.reviewed_r17_position_value(battle, actor, unit))
             for unit in units
         }
 
         @expected_local(battle)
         def outcome(with_reaction: bool) -> float:
+            changed_positions: list[tuple[Unit, float, float]] = []
             with ai_probe_rollback(battle):
                 try:
                     source_action = deepcopy(queued)
+                    followup = prepare_followup(battle, actor, source_action) if prepare_followup else None
                     if with_reaction:
                         skill.react(battle, actor, payload, source_action)
                     battle.resolve_queued_action(source_action)
@@ -498,13 +504,29 @@ class AILateTacticalScoring:
                     loss = (hp - unit.current_hp) * 100.0
                     loss += (mana - unit.current_mana) * 18.0
                     loss += max(0, shields - unit.total_shields()) * 20.0
-                    if alive and self.services.scored_death_probability(unit) > 0:
-                        loss += (90.0 * self.services.scored_death_probability(unit) if direct_scoring() else 90.0)
+                    death_probability = self.services.scored_death_probability(unit) if alive else 0.0
+                    if death_probability > 0:
+                        loss += (90.0 * death_probability if direct_scoring() else 90.0)
                     score += -loss if unit.player_id == actor.player_id else loss
                     if unit.position != position:
-                        delta = self.services.reviewed_r17_position_value(battle, actor, unit) - position_value
-                        score += delta * (0.8 if unit.player_id == actor.player_id else -0.8)
-                return score
+                        if ignore_destroyed_position and unit.position is None and death_probability > 0:
+                            continue
+                        final_value = self.services.reviewed_r17_position_value(battle, actor, unit)
+                        weight = 0.8 if unit.player_id == actor.player_id else -0.8
+                        if local_position_scoring:
+                            changed_positions.append((unit, final_value, weight))
+                        else:
+                            score += (final_value - position_value) * weight
+                if followup is not None:
+                    after_action = [(unit, unit.current_hp) for unit in units]
+                    followup()
+                    for unit, hp in after_action:
+                        score += (unit.current_hp - hp) * (100.0 if unit.player_id == actor.player_id else -100.0)
+            # Now the original board is restored. Only actual movers need a baseline.
+            for unit, final_value, weight in changed_positions:
+                position_value = self.services.reviewed_r17_position_value(battle, actor, unit)
+                score += (final_value - position_value) * weight
+            return score
 
         before = outcome(False)
         after = outcome(True)

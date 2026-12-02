@@ -5,14 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, BattleFieldEffect, Position, QueuedAction, Skill,
-    StatusEffect, Trait, Unit,
+    ActionError, Battle, BattleFieldEffect, DamageContext, MoveContext,
+    Position, QueuedAction, Skill, StatusEffect, Unit,
 )
 from wujiang.tactical.heroes.common import (
     match_payload_pattern, pattern_selection_preview, positions_to_dict,
 )
 from wujiang.tactical.heroes.mechanics.clan_guard import (
-    ClanGuardTraitBase, clan_neighbors,
+    ClanGuardTraitBase, clan_neighbors, present,
 )
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS
@@ -46,9 +46,11 @@ def _observable_units(battle: Battle, actor: Unit, cells: list[Position]) -> lis
 
 
 def _place_blast_points(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
-    next_id = max((point.point_id for point in blast_points(battle)), default=0) + 1
+    latest_live_id = max((point.point_id for point in blast_points(battle)), default=0)
+    next_id = max(latest_live_id, getattr(battle, '_firegate_last_point_id', 0)) + 1
     for cell in battle.payload_positions(queued.payload, "cells"):
         battle.add_field_effect(FiregateBlastPoint(actor.unit_id, cell, next_id), source=actor)
+        battle._firegate_last_point_id = next_id
         next_id += 1
 
 
@@ -59,12 +61,76 @@ def _remove_blast_points(battle: Battle, actor: Unit, queued: QueuedAction) -> N
             battle.remove_field_effect(point)
 
 
-class FiregateDamageSkill(Skill):
-    """A source-shaped fixed-four damage declaration that leaves blast points."""
+def _resolve_firegate_damage(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
+    with battle.defer_win_condition():
+        targets = set(queued.target_unit_ids)
+        for unit in battle.effect_units_at_cells(queued.target_cells):
+            if unit.unit_id in targets:
+                battle.resolve_damage(DamageContext(
+                    source=actor, target=unit, attack_power=0, is_skill=True,
+                    action_name=queued.display_name, raw_damage=queued.payload['raw_damage'],
+                    tags=set(queued.payload['tags']),
+                    area_cell_hits=battle.unit_hit_count_for_cells(unit, queued.target_cells),
+                ))
+        if queued.payload.get('firegate_place_points'):
+            _place_blast_points(battle, actor, queued)
+        if 'firegate_segments' in queued.payload:
+            next_index = queued.payload['segment_index']
+            segments = queued.payload['firegate_segments']
+            if next_index < len(segments):
+                _queue_firegate_chain_segment(battle, actor, queued.display_name, segments, next_index,
+                                              queued.payload['point_ids'])
+                return
+        if 'point_ids' in queued.payload:
+            _remove_blast_points(battle, actor, queued)
+
+
+def _queue_firegate_damage(battle: Battle, actor: Unit, display_name: str, code: str,
+                           cells: list[Position], recipient_ids: list[str], raw_damage: float,
+                           *, details: dict[str, Any]) -> None:
+    battle.queue_skill_effect_action(
+        actor=actor, display_name=display_name, effect_code="area_damage",
+        payload={"cells": positions_to_dict(cells), "attack_power": 0, "raw_damage": raw_damage,
+                 "tags": ["skill", code], "target_must_occupy_declared_cell": True, **details},
+        target_cells=cells, target_units=[battle.units[unit_id] for unit_id in recipient_ids
+                                         if unit_id in battle.units], include_cell_units=False,
+        effect_resolver=_resolve_firegate_damage,
+    )
+
+
+def _queue_firegate_chain_segment(battle: Battle, actor: Unit, display_name: str,
+                                  segments: list[tuple[dict[str, int], list[str]]], index: int,
+                                  point_ids: list[int]) -> None:
+    cell, targets = segments[index]
+    _queue_firegate_damage(battle, actor, display_name, 'firegate_chain_blast',
+                           [Position(cell['x'], cell['y'])], targets, 4,
+                           details={'firegate_segments': segments, 'point_ids': point_ids,
+                                    'segment_index': index + 1, 'segment_count': len(segments),
+                                    'after_death_effect': index > 0})
+
+
+class FiregateAreaSkill(Skill):
 
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
+
+    def reaction_window_timing(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> str:
+        # The committed damage segment supplies the actual reaction window.
+        return "after"
+
+    def declared_recipient_ids(self, battle: Battle, actor: Unit, cells: list[Position]) -> list[str]:
+        recipients = battle.effect_units_at_cells(cells)
+        declaration = battle.resolving_action
+        if (declaration is not None and declaration.actor_id == actor.unit_id
+                and declaration.payload.get('skill_code') == self.code):
+            affected = set(declaration.target_unit_ids)
+            recipients = [unit for unit in recipients if unit.unit_id in affected]
+        return [unit.unit_id for unit in recipients]
+
+
+class FiregateDamageSkill(FiregateAreaSkill):
+    """A source-shaped fixed-four damage declaration that leaves blast points."""
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         raise NotImplementedError
@@ -116,8 +182,10 @@ class FiregateDamageSkill(Skill):
             cells = self.chosen_cells(battle, actor, payload)
         except (ActionError, KeyError, TypeError, ValueError):
             return -1000.0
-        points = {(point.cell.x, point.cell.y) for point in blast_points(battle)}
-        value = sum(1.5 for cell in cells if (cell.x, cell.y) not in points)
+        return self.pattern_value(battle, actor, cells, {point.cell for point in blast_points(battle)})
+
+    def pattern_value(self, battle: Battle, actor: Unit, cells: list[Position], points: set[Position]) -> float:
+        value = sum(1.5 for cell in cells if cell not in points)
         for target in _observable_units(battle, actor, cells):
             if target.magic_immunity:
                 continue
@@ -130,9 +198,9 @@ class FiregateDamageSkill(Skill):
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
+        points = {point.cell for point in blast_points(battle)}
         ranked = sorted(self.patterns(battle, actor),
-                        key=lambda cells: self.ai_payload_value(
-                            battle, actor, {"cells": positions_to_dict(cells)}), reverse=True)
+                        key=lambda cells: self.pattern_value(battle, actor, cells, points), reverse=True)
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
                  "cells": positions_to_dict(cells)} for cells in ranked[:4]]
 
@@ -142,13 +210,9 @@ class FiregateDamageSkill(Skill):
     def execute(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        battle.queue_area_damage_effect(
-            actor=actor, display_name=self.name, cells=cells, attack_power=0,
-            raw_damage=4, tags={"skill", self.code})
-        battle.queue_skill_effect_action(
-            actor=actor, display_name=f"{self.name}·爆炸点", effect_code="firegate_place_points",
-            payload={"cells": positions_to_dict(cells)}, target_cells=[],
-            effect_resolver=_place_blast_points)
+        targets = self.declared_recipient_ids(battle, actor, cells)
+        _queue_firegate_damage(battle, actor, self.name, self.code, cells, targets, 4,
+                               details={'firegate_place_points': True})
 
 
 class FiregateHeavyBomb(FiregateDamageSkill):
@@ -189,19 +253,30 @@ class FiregateBombWhip(FiregateDamageSkill):
     def on_action_chained(self, battle: Battle, declared_action: QueuedAction,
                           reaction: QueuedAction) -> None:
         if (declared_action.payload.get("origin_skill_code") != self.code
-                and declared_action.payload.get("skill_code") != self.code):
-            return
-        if reaction.action_type != "reaction_skill":
+                or reaction.action_type != "reaction_skill"):
             return
         reactor = battle.units.get(reaction.actor_id)
         if reactor is None:
             return
         code = str(reaction.payload.get("action_code") or reaction.payload.get("skill_code") or "")
         used = reactor.skill_map().get(code)
-        if used is None or used.timing not in {"passive", "reaction"}:
+        if not getattr(used, 'ai_reaction_shield', False):
             return
-        if not any(isinstance(status, FiregatePassiveLock) and status.skill_code == code
-                   for status in reactor.statuses):
+        reaction.payload['firegate_shields_before'] = {
+            unit.unit_id: unit.total_shields() for unit_id in declared_action.target_unit_ids
+            if (unit := battle.units.get(unit_id)) is not None
+        }
+
+    def on_chain_reaction_resolved(self, battle: Battle, declared_action: QueuedAction,
+                                   reaction: QueuedAction) -> None:
+        previous = reaction.payload.pop('firegate_shields_before', None)
+        if not previous or not any(unit.total_shields() > amount for unit_id, amount in previous.items()
+                                   if (unit := battle.units.get(unit_id)) is not None):
+            return
+        reactor = battle.units.get(reaction.actor_id)
+        code = str(reaction.payload.get("action_code") or reaction.payload.get("skill_code") or "")
+        if reactor is not None and not any(isinstance(status, FiregatePassiveLock) and status.skill_code == code
+                                            for status in reactor.statuses):
             reactor.add_status(FiregatePassiveLock(code))
 
 
@@ -217,11 +292,7 @@ class FiregateDivineFire(FiregateDamageSkill):
                      for cells in remote_rectangle_patterns(battle, actor, width, height)}.values())
 
 
-class FiregateChainBlast(Skill):
-    ai_payload_value_owned = True
-    ai_enemy_impact_requirement = False
-    target_cells_are_geometry_only = True
-
+class FiregateChainBlast(FiregateAreaSkill):
     def __init__(self) -> None:
         super().__init__("firegate_chain_blast", "六武冢的连锁爆破",
                          "每本人轮一次；全部爆炸点各自固定4伤，然后移除全部点。",
@@ -241,38 +312,41 @@ class FiregateChainBlast(Skill):
                                      payload: dict[str, Any]) -> list[Unit]:
         return battle.effect_units_at_cells(self.get_target_cells_for_payload(battle, actor, payload))
 
+    def queued_payload_metadata(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> dict[str, Any]:
+        return {'firegate_point_ids': [point.point_id for point in blast_points(battle)]}
+
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
-        value = 0.0
+        hits: dict[Unit, int] = {}
         for point in blast_points(battle):
             for unit in _observable_units(battle, actor, [point.cell]):
-                if unit.magic_immunity:
-                    continue
-                magnitude = min(4.0, unit.current_hp) * 25.0
-                value += magnitude if unit.player_id != actor.player_id else -magnitude * 1.5
+                hits[unit] = hits.get(unit, 0) + 1
+        value = 0.0
+        for unit, count in hits.items():
+            if unit.magic_immunity:
+                continue
+            unshielded = max(0, count - unit.total_shields())
+            magnitude = min(unshielded * 4.0, unit.current_hp) * 25.0
+            value += magnitude if unit.player_id != actor.player_id else -magnitude * 1.5
         return value - 20.0 if value > 0 else -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
+        ids = payload.get('firegate_point_ids')
         points = blast_points(battle)
-        for index, point in enumerate(points):
-            battle.queue_area_damage_effect(
-                actor=actor, display_name=self.name, cells=[point.cell],
-                attack_power=0, raw_damage=4, tags={"skill", self.code},
-                segment_index=index + 1, segment_count=len(points))
-        battle.queue_skill_effect_action(
-            actor=actor, display_name=f"{self.name}·移除爆炸点", effect_code="firegate_remove_points",
-            payload={"point_ids": [point.point_id for point in points]},
-            target_cells=[], effect_resolver=_remove_blast_points)
+        if ids is not None:
+            selected = set(ids)
+            points = [point for point in points if point.point_id in selected]
+        if points:
+            segments = [(point.cell.to_dict(), self.declared_recipient_ids(battle, actor, [point.cell]))
+                        for point in points]
+            _queue_firegate_chain_segment(battle, actor, self.name, segments, 0,
+                                          [point.point_id for point in points])
 
 
-class FiregateFocusBlast(Skill):
-    ai_payload_value_owned = True
-    ai_enemy_impact_requirement = False
-    target_cells_are_geometry_only = True
-
+class FiregateFocusBlast(FiregateAreaSkill):
     def __init__(self) -> None:
         super().__init__("firegate_focus_blast", "六武冢的集中爆破",
                          "范4选一格，以其周围3×3爆炸点数量造成固定伤害，然后移除相关点。",
@@ -323,6 +397,10 @@ class FiregateFocusBlast(Skill):
                                      payload: dict[str, Any]) -> list[Unit]:
         return battle.effect_units_at_cells(self.get_target_cells_for_payload(battle, actor, payload))
 
+    def queued_payload_metadata(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> dict[str, Any]:
+        point = self.selected(battle, actor, payload)
+        return {'firegate_point_ids': [blast.point_id for blast in self.nearby_points(battle, point)]}
+
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         ranked = sorted(self.cells(battle, actor), key=lambda cell: self.ai_payload_value(
@@ -345,7 +423,7 @@ class FiregateFocusBlast(Skill):
             return -1000.0
         value = -12.0
         for unit in _observable_units(battle, actor, [cell]):
-            if unit.magic_immunity:
+            if unit.magic_immunity or unit.total_shields() > 0:
                 continue
             magnitude = min(float(count), unit.current_hp) * 28.0
             value += magnitude if unit.player_id != actor.player_id else -magnitude * 1.5
@@ -357,15 +435,13 @@ class FiregateFocusBlast(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cell = self.selected(battle, actor, payload)
         points = self.nearby_points(battle, cell)
+        if 'firegate_point_ids' in payload:
+            selected = set(payload['firegate_point_ids'])
+            points = [point for point in points if point.point_id in selected]
         if points:
-            battle.queue_area_damage_effect(actor=actor, display_name=self.name,
-                                            cells=[cell], attack_power=0,
-                                            raw_damage=float(len(points)),
-                                            tags={"skill", self.code})
-        battle.queue_skill_effect_action(
-            actor=actor, display_name=f"{self.name}·移除爆炸点", effect_code="firegate_remove_points",
-            payload={"point_ids": [point.point_id for point in points]},
-            target_cells=[], effect_resolver=_remove_blast_points)
+            targets = self.declared_recipient_ids(battle, actor, [cell])
+            _queue_firegate_damage(battle, actor, self.name, self.code, [cell], targets, float(len(points)),
+                                   details={'point_ids': [point.point_id for point in points]})
 
 
 class FiregateClanTrait(ClanGuardTraitBase):
@@ -394,3 +470,11 @@ class FiregateClanTrait(ClanGuardTraitBase):
             if gained:
                 battle.log_public_event(f"{owner.name} 在紫炎的霞城中自然回魔+{gained:g}。",
                                         source=owner, target=owner)
+
+    def on_unit_moved(self, battle: Battle, ctx: MoveContext) -> None:
+        if present(self.owner):
+            self.owner.clamp_mana()
+
+    def on_unit_destroyed(self, battle: Battle, unit: Unit) -> None:
+        if present(self.owner):
+            self.owner.clamp_mana()

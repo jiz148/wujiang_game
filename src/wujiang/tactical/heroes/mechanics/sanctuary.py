@@ -25,6 +25,7 @@ from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_c
 
 class VitalityBlastSkill(HellSlashSkill):
     length = 5
+    ai_ignore_destroyed_position_delta = True
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.r18_effect_score(self)

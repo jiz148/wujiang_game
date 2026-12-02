@@ -52,6 +52,8 @@ class BattleExecutionMixin:
                 if reaction_skill is not None and reaction_skill.requires_choice_replay_when_used:
                     return True
             queued = self.pending_chain.queued_action
+            if queued.action_type == "skill_effect" and queued.effect_resolver is not None:
+                return bool(queued.payload.get("requires_choice_replay"))
             if queued.action_type != "skill":
                 return False
             skill_payload = queued.payload
@@ -217,6 +219,12 @@ class BattleExecutionMixin:
         human chooses; only the committed pass advances the live random stream.
         """
         from wujiang.tactical.engine.core import DamageChoiceRequired
+        from wujiang.tactical.prediction import reaction_probe_active, require_non_probe_execution
+
+        if reaction_probe_active():
+            if len(outcomes) == 1:
+                return outcomes[0]
+            require_non_probe_execution()
 
         result = sample()
         if (len(outcomes) < 2 or not getattr(self, "_damage_choice_active", False)

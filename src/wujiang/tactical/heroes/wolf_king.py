@@ -220,5 +220,5 @@ class WolfKingAIPolicy(HeroAIPolicy):
         if any(isinstance(unit, SummonedWolf) and unit.mount_owner_id == actor.unit_id
                and _present(unit) and unit.position == destination
                for unit in battle.player_units(actor.player_id)):
-            return score + 22.0
+            return score + 85.0
         return score

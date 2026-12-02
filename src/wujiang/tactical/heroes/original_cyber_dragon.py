@@ -34,6 +34,7 @@ class OriginalCyberDragonRebalance(Trait):
     def __init__(self) -> None:
         super().__init__("原始电子龙重配",
                          "仅本人轮初可重配攻守速范魔共12点及1至6格正交连通身体。")
+        self.initial_placement_done = False
 
     @staticmethod
     def body_endpoints(battle: Battle, owner: Unit) -> list[Position]:
@@ -211,8 +212,9 @@ class OriginalCyberDragonRebalance(Trait):
         if (owner is None or not owner.alive or owner.banished or owner.position is None
                 or battle.current_turn_slot_unit_id() != owner.unit_id):
             return
+        options = ["keep", "configure"] if self.initial_placement_done else ["configure"]
         choice = battle.optional_position_choice(
-            owner, ["keep", "configure"], action_name="原始电子龙：轮初重配",
+            owner, options, action_name="原始电子龙：轮初重配",
             kind="required_option_selection",
             choice_context={"original_cyber_rebalance": owner.unit_id, "stage": "start",
                             "option_labels": {"keep": "保持当前配置", "configure": "重配能力与身体"}},
@@ -231,6 +233,7 @@ class OriginalCyberDragonRebalance(Trait):
         owner.clamp_mana()
         owner.position = anchor
         owner.set_footprint_cells(cells)
+        self.initial_placement_done = True
         battle.sync_linked_units()
         battle.log_public_event(
             f"{owner.name} 重配：攻{allocation[0]}守{allocation[1]}速{allocation[2]}范{allocation[3]}魔{allocation[4]}，身体{len(cells)}格。",

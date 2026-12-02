@@ -1,5 +1,25 @@
 # wujiang_game Project Map
 
+- 2026-12-02 通用即时连锁检查。开窗前由 `engine/battle_reactions.py` 对当前段逐个判定实际受体，普通反应、援护和对应 AI 查询 `QueuedAction.reaction_target_unit_ids`。声明的原始目标及格用于正式结算与预览，纯布置不提前开窗。延迟触发、已确认伤害及明确响应敌方行动本身的技能走原有专属入口。规则见《通用规则》，静态核对后待合批测试。
+
+- 2026-12-02 落点与连锁。通用声明记录纯几何格，普通连锁、船体支援和对应AI使用实际受体。轮初位置快照运行于单位刷新之前。R020、R102、R371、R372 修主动放置的范。R389 的1×5壕沟与5×5毒气允许棋盘边界裁切，壕沟按实际经过与轮初豁免结算。R079 修心眼AI。R170与R315两处源表无伤改动已同步。见《武将实现经验与修复记录》。
+
+- 2026-12-02 R097英雄王EA无伤：`heroes/hero_king_ea.py` 显式非伤害，下一本人回合由 `Battle.erase_units_permanently` 直接抹除单位；第97行源表、`heroes/excel_roster_data.py`、`heroes/kits/excel_r097.py` 同步“没有伤害”。
+
+- 2026-12-01 R236 骑士开场坐骑：`heroes/giant_knight_completion.py` 的 `GiantRockHorseSkill.on_enter_battle` 自动召唤2×3岩石巨马并绑定乘骑；`heroes/kits/excel_r236.py` 把入场预留体型设为2×3，本体仍2×2。旧Q005=b被新用户裁决覆盖；原技能用于马毁后的隔轮重召。规则与设计记录已同步，动态测试待合批。
+
+- 2026-12-01 回合归属与友伤：`heroes/hell_horns.py` 的 R148 金角炽热仅本人轮初触发，周围敌我双方均承伤；`sand_king_r297.py`、`rattlesnake.py`、`shiki.py`、`garcia_servant.py`、`goblin_r276.py`、`time_walker.py`、`red_dragon.py`、`hisoka_completion.py` 与 `commander_knight.py` 统一按各词条主语的本人轮次触发。规则见 `docs/通用规则.md`，新裁决见 `docs/武将设计思想.json` 与问题清单设计表。相关旧测试预期已调整，动态测试待合批。
+
+- R170 天地的光藓。首个合法攻技声明即扣受击额度并减守，已核对同声明多段、后续友方单体与范围支援。独立守7世界树按9格合法落位，保留光藓的单格及已有减守。藤蔓沿受体和实际树格对齐的可行直线拉近。超变硬零魔，标准AI在无威胁时保留冷却。累计58.442秒及30单位整次176.24毫秒见 `reports/hero-rule-audit/current/reports/excel_r170.md`。
+
+- R169 神圣魔导王。召出的魔导兽本轮可行动、在召唤者自有冰墙上可合法落地，留兽只在该召唤者本人轮开始。真武将登乘资格排除同名分身和召唤物。冰墙和次元魔爆使用声明受体，冰墙后续造格依实际占用。专属瞬移按指定落格复用同一合法性条件，30单位整次选招及正式结算已作同输入对照。累计59.875秒实测和未乘骑冰墙瞬移的裁决SEM-R169-01见 `reports/hero-rule-audit/current/reports/excel_r169.md`。
+
+- R168 月下的灵使。`heroes/moon_spirit.py` 重定向真实回避后的原普攻，避免先命中原格新入者再追踪。奥义按声明支付计数并依原格逐段排队，受体离位后停止剩余伤害。飞翼标准AI保留不能移动且扩大范围也无敌可达的大招。累计57.077秒，双光墙在同一次普攻上使计数0→2，唯一待裁决 `SEM-R168-01`。已验签现场见 `reports/hero-rule-audit/current/heroes/excel_r168.json`。
+
+- R167 箭王单将验收。箭雨按棋盘边缘裁切，子连锁只检查仍在原区域内的原受体，覆盖多格时增加攻值并对同一受体只结算一次。场地依施术者本人轮持续，期间每个实际敌将轮末独立造成同类技能伤；减速到受体下一本人轮末。绳索回位在对象内提供速度3的合法连锁落点及标准AI估值，非法坐标在付费前拒绝。束缚击冻结两个原受体的格位，各自防御，目标预览只显示可见后挡。证据在 `reports/hero-rule-audit/current/reports/excel_r167.md`。
+
+- R166 单将验收使用 `docs/hero-audit-cases.json` 与 `tools/audit_hero_case.py --hero excel_r166`。电风原区及原受体冻结在声明中，轮初自动电风走真实防御连锁。房间的连锁视角在输出层按敌方隐身可见性过滤公开声明、嵌套原受体和反应选项；不要移除正式引擎的隐藏受体或实际连锁。R166 两个房间用例分别核验隐藏受伤和隐身者能实际付费保护；离线 AI、规则与压力样本按已审入口续用，直接检查旧房间视角的证据须定向重测。
+
 - 2026-11-28 Copy/checkpoint batch2: MercuryFormSwitchSkill owns missing-trait availability, ActionError instead of StopIteration; R022 cannot borrow source traits/state. Original2 saved33unit failure boundaries verified, original whole tasks unchanged. component_providers.readonly_runtime_children + owned_checkpoint.StoredRuntimeProof admit reviewed stored dict values/list/tuple/single children, Mimic.borrowed annotated; full graph/code/metadata checks, unknown callbacks reject. Unconditional capture rolled back, final16-query admission+existing low-hit budget retained.31electronic+copier full-AI paired witnesses equal, final3932→960ms(-75.6%) scoped only to high-repeat storage dependency; no four-board/100–200ms acceptance.148 focused pass. New settlement_contracts_20261128_runtime pins only4 reviewed checkpoint owners;168other unmatched common keys still reject (first BattleComponent.on_chain_reaction_resolved), original area reuse counter regression preserved. No broad certificate refresh/server/runDB/frozen/native change. Read reports/ai-copy-checkpoint-20261128/report.md, summary.json, unreviewed-contracts.json and analysis first-wave-progress next; merge new old-source evidence before separate-source gap repair.
 
 - 2026-11-28 Shared opt batch1 FINAL: later user authorized starting known fixes now. Component-list cache, Python class-result cache AND native raw-MRO trial ALL REVERTED; final native trial electronic +12.16%, hell -0.63%, mixed -5.81%, rawmicro +18.55% is unstable, no accepted AI speedup. direct_queries.py and prediction_prepare.c byte-identical to pretrial baselines; rejected sources/96 trial tests archived only. Kept R271 kit entry footprint1x2 for automatic royal horse: fixes root cause of5 R032 fixture failures actually arising from background R271. Existing registry/placement API reused; no scoring, mount or summon rule changes.13 fixture/commander +95 shared/analyzer tests passed, each suite12s cap; original5 frozen jobs NOT replayed/marked successful.2 copied Mercury owner-trait dependency errors remain. Future automatic-entry bodies must declare complete entry footprint. SummaryDamageRule8127 counter alone cannot prove direct cache failure: preparation_batch/complete_graph_key fastpath enumerate-only, inspect actual direct fallback. Reports/ai-common-opt-20261128/report.md + first-wave-progress.json hold final status; first-wave ledger/progress/frozen source/native/server untouched. Old continuation remains pinned old code, no implicit --refresh or new long run. Next merge new observations, trace actual direct fallback and copied-owner dependency.

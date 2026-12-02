@@ -1,4 +1,4 @@
-"""R297 fixed 2×2 body and end-of-friendly-turn piercing drain."""
+"""R297 fixed 2×2 body and end-of-owner-turn piercing drain."""
 
 import sys
 import unittest
@@ -54,7 +54,7 @@ class R297ConfirmedRules(unittest.TestCase):
         self.assertTrue(any(trait.name == "沙王周围吸魔" for trait in king.traits))
         self.assertTrue(any(row["code"] == "excel_r297" for row in list_heroes()))
 
-    def test_own_and_allied_turn_end_drain_only_nearby_enemy_hero(self):
+    def test_only_own_turn_end_drains_nearby_enemy_hero(self):
         battle, king, ally, enemies = self.board()
         near, far = enemies
         battle.perform_action({"type": "end_turn"})
@@ -65,8 +65,8 @@ class R297ConfirmedRules(unittest.TestCase):
         self.assertTrue(any("等待玩家 2 的连锁响应" in line for line in battle.logs))
         battle.perform_action({"type": "end_turn"})
         self.settle(battle)
-        self.assertEqual(near.current_mana, 0)
-        self.assertEqual(king.current_mana, 2)
+        self.assertEqual(near.current_mana, 1)
+        self.assertEqual(king.current_mana, 1)
 
     def test_piercing_drain_consumes_shield_but_magic_immunity_stops_it(self):
         battle, king, ally, enemies = self.board()

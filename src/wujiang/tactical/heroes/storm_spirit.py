@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any, Mapping
 
 from wujiang.tactical.prediction import expected_numeric
@@ -163,6 +162,9 @@ class StormSpiritTrait(Trait):
         super().__init__("风暴之灵", "双方武将轮始回魔3加近域破坏累计；合格施法重置普攻并强化下一次2×2普攻。")
         self.destroyed_nearby = 0
         self.enhanced_attack_pending = False
+
+    def modify_stat(self, stat_name: str, value: float) -> float:
+        return 15.0 if stat_name == "mana" else value
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
@@ -598,7 +600,7 @@ class StormSpiritKit(HeroKit):
         return None
 
     def base_stats(self, source_stats: Stats) -> Stats:
-        return replace(source_stats, mana=15.0)
+        return source_stats
 
 
 STORM_SPIRIT_KIT = register_hero_kit(StormSpiritKit())

@@ -353,7 +353,7 @@ class SkySacrificeWall(MultiTargetChainShieldSkill):
     def selectable_targets(self, battle: Battle, actor: Unit, queued_action: QueuedAction,
                            *, ignore_existing_shields: bool = False) -> list[Unit]:
         eligible = {unit.unit_id: unit for unit in self.ally_targets(battle, actor)}
-        return [eligible[unit_id] for unit_id in queued_action.target_unit_ids
+        return [eligible[unit_id] for unit_id in queued_action.reaction_target_unit_ids
                 if unit_id in eligible and battle.target_can_chain_against(eligible[unit_id], queued_action)]
 
     def affordable_target_limit(self, battle: Battle, actor: Unit,

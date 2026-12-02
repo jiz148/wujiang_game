@@ -4,7 +4,7 @@ from __future__ import annotations
 import random
 from typing import Any, Iterable, Optional
 
-from wujiang.tactical.engine.core import ActionError, Battle, Position, Unit
+from wujiang.tactical.engine.core import ActionError, Battle, Position, QueuedAction, Unit
 from wujiang.tactical.heroes.ai_policy import object_owned_optional_choice, optional_choice_actor
 from wujiang.tactical.rooms.ai_reaction_candidates import object_owned_lightweight_reactions
 from wujiang.tactical.rooms.tendency.log import record_decision
@@ -131,7 +131,12 @@ def choose_turn_bundle_action(
         situation = build_situation(battle, unit, snapshot)
         weights = weights_for(situation)
         intent, sampled = pick_intent(weights, rng)
-        payload = _payload_for_intent(battle, unit, snapshot, situation, intent)
+        setup_codes = {skill.code for skill in unit.action_skills()
+                       if getattr(skill, "tendency_before_intent", False)}
+        payload = (_first_skill(battle, unit, snapshot, (), timing="active", allowed_codes=setup_codes)
+                   if setup_codes else None)
+        if payload is None:
+            payload = _payload_for_intent(battle, unit, snapshot, situation, intent)
         if payload is None:
             payload = {"type": "end_turn", "unit_id": unit.unit_id}
         others_ready = any(other.unit_id != unit.unit_id for other in ready)
@@ -204,7 +209,7 @@ def choose_chain_reaction(
             if queued.payload.get("ignore_shield"):
                 continue
             selected_ids = set(battle.payload_target_unit_ids(payload))
-            if not selected_ids.intersection(queued.target_unit_ids):
+            if not selected_ids.intersection(queued.reaction_target_unit_ids):
                 continue
             score = max(score, 70)
         source_code = code.rsplit("__", 1)[-1]
@@ -218,6 +223,8 @@ def choose_chain_reaction(
 
 
 def _incoming_hits(battle: Battle, reactor: Unit, queued: Any) -> bool:
+    if isinstance(queued, QueuedAction):
+        return battle.reaction_proxy_target(reactor, queued) is not None
     targets = {str(unit_id) for unit_id in (getattr(queued, "target_unit_ids", None) or [])}
     if str(getattr(reactor, "unit_id", "")) in targets:
         return True
@@ -278,10 +285,10 @@ def _reaction_payload(
                    "action_code": code, "cells": [{"x": cell.x, "y": cell.y} for cell in chosen]}
         return payload if _reaction_payload_legal(battle, reactor, queued, payload) else None
     listed = [str(unit_id) for unit_id in (preview.get("target_unit_ids") or [])]
-    affected_ids = {str(item) for item in (getattr(queued, "target_unit_ids", None) or [])}
+    affected_ids = set(getattr(queued, "reaction_target_unit_ids", getattr(queued, "target_unit_ids", ())))
     mounted = battle.mounted_unit_for(reactor)
     if getattr(reactor, "allows_multiple_riders", False) or (mounted is not None and mounted.allows_multiple_riders):
-        affected_ids.update(unit.unit_id for unit in battle.effect_units_at_cells(getattr(queued, "target_cells", None) or []))
+        affected_ids.update(unit.unit_id for unit in battle.effect_units_at_cells(queued.reaction_target_cells))
     covers_ally = any(unit_id in affected_ids for unit_id in listed)
     if not code or not (threatened or covers_ally):
         return None
@@ -462,11 +469,13 @@ def _first_skill(
     *,
     timing: str,
     modes: set[str] | None = None,
+    allowed_codes: set[str] | None = None,
 ) -> Optional[dict[str, Any]]:
     actions = [
         action
         for action in snapshot.get("actions", [])
         if action.get("kind") == "skill" and action.get("available") and str(action.get("timing") or "") == timing
+        and (allowed_codes is None or action.get("code") in allowed_codes)
     ]
     ordered = sorted(actions, key=lambda action: _skill_rank(action, preferred))
     ordered.sort(key=lambda action: getattr(

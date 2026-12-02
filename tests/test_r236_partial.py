@@ -20,9 +20,10 @@ class R236ConfirmedRules(unittest.TestCase):
         with mock.patch("wujiang.tactical.heroes.registry.opening_player_for_units", return_value=1):
             battle = create_battle(["excel_r236", "elite_soldier"], ["excel_r031"])
         actor = next(unit for unit in battle.player_units(1) if unit.hero_code == "excel_r236")
-        ally = next(unit for unit in battle.player_units(1) if unit is not actor)
+        ally = next(unit for unit in battle.player_units(1) if unit.hero_code == "elite_soldier")
         enemy = next(iter(battle.player_units(2)))
         actor.position, ally.position, enemy.position = Position(3, 3), Position(2, 3), Position(5, 3)
+        battle.mounted_unit_for(actor).position = actor.position
         ally.max_health = ally.current_hp = 20
         enemy.max_health = enemy.current_hp = 20
         battle.configure_turn_order([actor.unit_id, enemy.unit_id, ally.unit_id])
@@ -48,7 +49,7 @@ class R236ConfirmedRules(unittest.TestCase):
         self.assertTrue(any(item["code"] == "excel_r236" for item in list_heroes()))
         battle, actor, _, _ = self.board()
         self.assertEqual(4, len(battle.unit_cells(actor)))
-        self.assertEqual(12, len(actor.get_skill("ancient_magnitude").preview(battle, actor)["cells"]))
+        self.assertEqual(14, len(actor.get_skill("ancient_magnitude").preview(battle, actor)["cells"]))
 
     def test_one_public_die_shared_by_ally_and_enemy(self):
         battle, actor, ally, enemy = self.board()
@@ -87,13 +88,8 @@ class R236ConfirmedRules(unittest.TestCase):
         actor.position = Position(6, 6)
         ally.position = Position(1, 1)
         enemy.position = Position(7, 9)
-        mount = create_hero("elite_soldier", 1)
-        mount.is_summon = True
-        mount.summoner_id = actor.unit_id
+        mount = battle.mounted_unit_for(actor)
         mount.position = actor.position
-        mount.set_footprint_offsets([(dx, dy) for dy in range(3) for dx in range(2)])
-        battle.units[mount.unit_id] = mount
-        actor.mounted_on_unit_id = mount.unit_id
         preview = actor.get_skill("ancient_magnitude").preview(battle, actor)
         self.assertIn(enemy.unit_id, preview["target_unit_ids"])
         self.assertEqual(14, len(preview["cells"]))

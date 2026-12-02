@@ -14,6 +14,8 @@ from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import HealContext
 from wujiang.tactical.engine.core import HeroUnit
 from wujiang.tactical.engine.core import Skill
+from wujiang.tactical.engine.core import Unit
+from wujiang.tactical.engine.core import is_army_soldier
 from wujiang.tactical.heroes.common import StatModifierStatus
 from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.hell_slash import HellSlashSkill
@@ -33,6 +35,18 @@ class BeetleSpearSkill(HellSlashSkill):
             target_mode="cell",
         )
 
+    def ai_displaced_unit_position_value(self, battle: Battle, unit: Unit) -> float:
+        """Value immediate attack relations around a unit displaced by this skill."""
+        reach = unit.targeting_range()
+        outgoing = incoming = 0
+        for opponent in battle.effect_units(battle.enemy_units(unit.player_id)):
+            distance = battle.distance_between_units(unit, opponent)
+            if distance <= reach and battle.attack_target_allowed(unit, opponent)[0]:
+                outgoing += 1
+            if distance <= opponent.targeting_range() and battle.attack_target_allowed(opponent, unit)[0]:
+                incoming += 1
+        return 30.0 * (outgoing - incoming)
+
 
 class BeetleFullForceStatus(StatModifierStatus):
     def __init__(self) -> None:
@@ -42,6 +56,20 @@ class BeetleFullForceStatus(StatModifierStatus):
 class BeetleFullForceSkill(Skill):
     def ai_self_buff_score(self, context: AISkillScoreContext) -> float:
         return context.shared.r19_preparation_score(context)
+
+    def ai_preparation_risk_movers(self, battle: Battle, actor: HeroUnit) -> frozenset[str]:
+        order = battle.turn_order_unit_ids
+        start = battle.turn_slot_index + 1
+        for unit_id in (*order[start:], *order[:start]):
+            enemy = battle.units.get(unit_id)
+            if (enemy is not None and enemy.player_id != actor.player_id
+                    and enemy.alive and not enemy.banished and enemy.position is not None
+                    and not enemy.cannot_attack and not getattr(enemy, "_bp_general_benched", False)
+                    and not getattr(enemy, "equipped_to_id", None)
+                    and (not enemy.is_summon or enemy.supplies_hero_turn_slot)
+                    and not is_army_soldier(enemy)):
+                return frozenset((unit_id,))
+        return frozenset()
 
     def __init__(self) -> None:
         super().__init__("beetle_full_force", "全力攻击", "开关技能：仅回合开始使用；攻 +2、速 +2、守 -3。", max_uses_per_turn=1, target_mode="self")

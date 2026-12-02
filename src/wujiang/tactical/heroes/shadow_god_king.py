@@ -62,8 +62,8 @@ class ShadowGuardSkill(Skill):
         if not ok:
             return ok, reason
         if (queued_action.action_type not in {"attack", "skill", "skill_effect"}
-                or (actor.unit_id not in queued_action.target_unit_ids
-                    and actor not in battle.effect_units_at_cells(queued_action.target_cells))):
+                or (actor.unit_id not in queued_action.reaction_target_unit_ids
+                    and actor not in battle.effect_units_at_cells(queued_action.reaction_target_cells))):
             return False, "仅能在本人将受该动作伤害时使用。"
         if not battle.attack_would_deal_damage(queued_action):
             return False, "当前动作不会造成实际伤害。"

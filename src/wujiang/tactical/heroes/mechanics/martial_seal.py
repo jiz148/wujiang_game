@@ -52,7 +52,6 @@ class MartialGodSealSkill(Skill):
         if existing is not None:
             target.remove_status(existing, battle)
         target.add_status(MartialGodSealStatus())
-        target.gain_mana(2)
         battle.heal(HealContext(source=actor, target=target, amount=0.5, action_name="魔界武神之印"))
         battle.log(f"{target.name} 获得【魔界武神之印】，全能力 +2。")
 

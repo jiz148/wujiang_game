@@ -96,7 +96,7 @@ def durable_bytes(path, raw):
 
 def source_files(root):
     files = {p for p in (root / 'src').rglob('*') if p.suffix in ('.py', '.json', '.c')}
-    files.update((root / 'data').glob('*.xlsx'))
+    files.update(path for path in (root / 'data').glob('*.xlsx') if not path.name.startswith('~$'))
     files.update(root / name for name in ('run.py', 'start_windows_server.bat', 'start_windows_server_legacy.bat'))
     files.update((root / 'tools').glob('*.py'))
     files.update(p for p in (root / 'tests').rglob('*.py'))
@@ -374,7 +374,7 @@ def process_rss(process):
     return 0
 
 
-def start_child(source, request, directory, group):
+def start_child(source, request, directory, group, *, working_directory=None, environment=None):
     directory.mkdir(parents=True, exist_ok=True)
     atomic_json(directory / 'request.json', request)
     log = (directory / 'worker.log').open('wb')
@@ -382,7 +382,8 @@ def start_child(source, request, directory, group):
     entry = ([str(Path(__file__).with_name('ai_stress_debug.py'))] if request.get('debug_freeze')
              else ['-m', 'wujiang.tools.ai_stress_worker'])
     process = subprocess.Popen([sys.executable, *entry, str(directory / 'request.json')],
-        cwd=source, env=worker_environment(source), stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
+        cwd=working_directory or source, env=worker_environment(source) | (environment or {}),
+        stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
     assigned = group.assign(process)
     child = dict(process=process, log=log, directory=directory, started=time.monotonic(), progress_mtime=0,
                  peak_rss=0, job_object=assigned, request=request,

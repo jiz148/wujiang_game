@@ -384,13 +384,8 @@ class BattleTurnMixin:
 
 
     def clone_can_act_this_turn(self, unit: Unit) -> bool:
-        if not unit.is_clone:
-            return True
-        root_id = self.unit_turn_slot_id(unit)
-        return not any(other.is_clone and other.unit_id != unit.unit_id
-                       and self.unit_turn_slot_id(other) == root_id
-                       and getattr(other, "_clone_action_turn", None) == self.turn_number
-                       for other in [*self.all_units(), *self.destroyed_units])
+        # Each clone has its own movement allowance in the owner's turn.
+        return True
 
 
     def destroy_clone_for_skill_effect(self, target: Unit, *, source: Unit | None, action_name: str) -> bool:
@@ -432,9 +427,58 @@ class BattleTurnMixin:
         self.active_turn_unit_id = self.turn_order_unit_ids[self.turn_slot_index]
 
 
+    def _hero_for_action_slot(self, slot_id: str | None) -> Optional[Unit]:
+        from wujiang.tactical.engine.core import is_army_soldier
+
+        hero = self.units.get(slot_id) if slot_id else None
+        if (hero is None or not hero.alive or ("arena" in getattr(self, "special_mode_codes", ()) and hero.banished)
+                or getattr(hero, "_bp_general_benched", False)
+                or (hero.is_summon and not hero.supplies_hero_turn_slot) or is_army_soldier(hero)
+                or getattr(hero, "equipped_to_id", None)):
+            return None
+        return hero
+
+
+    def projected_action_slots(self, limit: int) -> list[tuple[str, bool]]:
+        """Read the current slot and the following real slots, without starting a turn."""
+        from wujiang.tactical.engine.core import parse_army_slot
+
+        current = self.current_turn_slot_unit_id()
+        if current is None or self.winner is not None or limit <= 0:
+            return []
+        end_limit = self.turn_timeout_limit
+        if end_limit > 0:
+            limit = min(limit, max(0, end_limit - self.completed_turns))
+        if limit == 0:
+            return []
+        slots = [(current, bool(getattr(self, "_exclusive_turn_unit_id", None)))]
+        pending = getattr(self, "_pending_exclusive_turn_unit_id", None)
+        if pending is not None and len(slots) < limit:
+            # The engine inserts this slot before advancing the regular cursor.
+            slots.append((pending, True))
+        order = self.turn_order_unit_ids
+        if not order:
+            return slots
+        destroyed = {unit.unit_id for unit in self.destroyed_units}
+        unseen = getattr(self, "_ai_has_unseen_enemies", False)
+        round_cap = int(getattr(self, "chess_round_cap", 0) or 0)
+        for step in range(1, len(order) * limit + 1):
+            if len(slots) >= limit:
+                break
+            rounds, index = divmod(self.turn_slot_index + step, len(order))
+            if round_cap and self.round_number + rounds > round_cap:
+                break
+            slot_id = order[index]
+            # An unseen controller still consumes a slot. Dead bodies visible
+            # in the retained battle ledger do not start a hero action slot.
+            hidden_slot = unseen and slot_id not in self.units and slot_id not in destroyed
+            if parse_army_slot(slot_id) is not None or hidden_slot or self._hero_for_action_slot(slot_id) is not None:
+                slots.append((slot_id, False))
+        return slots
+
+
     def start_current_turn(self) -> None:
         from wujiang.tactical.engine.core import (
-            is_army_soldier,
             living_army_units,
             parse_army_slot,
             resolve_army_phase,
@@ -472,8 +516,11 @@ class BattleTurnMixin:
             if army_player_id is not None:
                 self.active_turn_unit_id = hero_id
                 self.active_player = army_player_id
+                army_units = living_army_units(self, army_player_id)
+                for effect in list(self.field_effects):
+                    effect.on_turn_position_snapshot(self, army_units)
                 if self.completed_turns > 0 and self.has_command_hero_slots():
-                    if living_army_units(self, army_player_id):
+                    if army_units:
                         resolve_army_phase(self, army_player_id)
                     if self.winner is not None:
                         return
@@ -482,11 +529,8 @@ class BattleTurnMixin:
                 self.log(f"第 {self.round_number} 轮，玩家 {army_player_id} 的军队回合开始。")
                 self.check_win_condition()
                 return
-            hero = self.units.get(hero_id) if hero_id else None
-            if (hero is None or not hero.alive or ("arena" in getattr(self, "special_mode_codes", ()) and hero.banished)
-                    or getattr(hero, "_bp_general_benched", False)
-                    or (hero.is_summon and not hero.supplies_hero_turn_slot) or is_army_soldier(hero)
-                    or getattr(hero, "equipped_to_id", None)):
+            hero = self._hero_for_action_slot(hero_id)
+            if hero is None:
                 self.advance_turn_slot_index()
                 attempts += 1
                 continue
@@ -495,6 +539,8 @@ class BattleTurnMixin:
             self._turn_control_completed_players = set()
             self.pending_respawn_unit_ids = []
             bundle_units = self.turn_bundle_units(hero, include_banished=True)
+            for effect in list(self.field_effects):
+                effect.on_turn_position_snapshot(self, bundle_units)
             for unit in bundle_units:
                 unit.refresh_for_turn(self)
             # A turn-start component may replace its own body while preserving
@@ -600,6 +646,11 @@ class BattleTurnMixin:
         from wujiang.tactical.engine.core import (
             parse_army_slot,
         )
+        # Responses to turn-end effects can grant shields after the first cleanup.
+        # They still belong to the turn that is ending.
+        for unit in self.all_units():
+            if unit.total_shields() > 0 or unit.protection_shields > 0:
+                unit.clear_end_of_turn_shields()
         self._resolving_turn_end_player_id = None
         if parse_army_slot(self.current_turn_slot_unit_id()) is None:
             self.advance_hell_rebirths(ending_player)

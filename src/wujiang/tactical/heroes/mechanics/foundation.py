@@ -271,19 +271,3 @@ class LargePierceSkill(PierceSkill):
                 patterns.append(pattern)
         return patterns
 
-    def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
-        cells = self.chosen_cells(battle, actor, payload)
-        for unit in battle.units_at_cells(cells):
-            battle.resolve_damage(
-                DamageContext(
-                    source=actor,
-                    target=unit,
-                    attack_power=actor.stat("attack"),
-                    is_skill=True,
-                    action_name=self.name,
-                    area_cell_hits=battle.unit_hit_count_for_cells(unit, cells),
-                    tags={"skill", "attack", "pierce"},
-                )
-            )
-
-

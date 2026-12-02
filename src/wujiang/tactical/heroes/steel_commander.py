@@ -102,7 +102,8 @@ class SteelGunnerSkill(WindowChargeSkill):
         cell = Position(int(payload["x"]), int(payload["y"]))
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
         nearest = min((battle.unit_distance_to_cell(unit, cell) for unit in enemies), default=7)
-        return 65.0 - 4.0 * min(7, nearest)
+        # Keep a distance preference past the normal engagement window.
+        return 65.0 - 4.0 * min(7, nearest) + 1.0 / (1 + nearest)
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -136,13 +137,13 @@ class TrenchField(_SteelRegion):
     """Dynamic movement restriction and a single public 1/3 steel guard."""
 
     def __init__(self, source_id: str, cells: list[Position], *, duration: int | None) -> None:
-        super().__init__("壕沟", "非钢铁单位在本人轮进入/经过后当轮不能攻技；钢铁单位受伤时1/3无伤且回魔1。",
+        super().__init__("壕沟", "非钢铁单位在本人轮进入或经过后当轮不能攻技，轮初已在这片壕沟的单位豁免；钢铁单位有1/3机会免伤并回1魔。",
                          source_id, cells, duration=duration)
         self._exempt_at_turn_start: set[str] = set()
         self._blocked_this_turn: set[str] = set()
 
-    def on_turn_start(self, battle: Battle, active_unit: Unit | None) -> None:
-        self._exempt_at_turn_start = {unit.unit_id for unit in battle.current_turn_bundle_units()
+    def on_turn_position_snapshot(self, battle: Battle, units: list[Unit]) -> None:
+        self._exempt_at_turn_start = {unit.unit_id for unit in units
                                       if not _steel(unit) and self.contains(battle, unit)}
         self._blocked_this_turn.clear()
 
@@ -190,7 +191,8 @@ class TrenchField(_SteelRegion):
 
 def _resolve_gas_damage(battle: Battle, actor: Unit, queued: Any) -> None:
     target = battle.units.get(str(queued.payload.get("target_unit_id") or ""))
-    if not _present(target):
+    if (not _present(target) or _steel(target)
+            or not any(cell in queued.target_cells for cell in battle.unit_cells(target))):
         return
     battle.resolve_damage(DamageContext(
         source=actor, target=target, attack_power=0,
@@ -218,8 +220,8 @@ class ChemicalGasField(_SteelRegion):
             if not _steel(unit) and self.contains(battle, unit):
                 battle.queue_skill_effect_action(
                     actor=source, display_name="化学毒气", effect_code="chemical_gas",
-                    payload={"target_unit_id": unit.unit_id},
-                    target_units=[unit], include_cell_units=False,
+                    payload={"target_unit_id": unit.unit_id, "target_must_occupy_declared_cell": True},
+                    target_units=[unit], target_cells=self.affected_cells(battle), include_cell_units=False,
                     hostile=unit.player_id != source.player_id,
                     effect_resolver=_resolve_gas_damage,
                 )
@@ -239,7 +241,7 @@ class SteelRegionSkill(WindowChargeSkill):
     def __init__(self, code: str, name: str, *, size: tuple[int, int],
                  region_type: type[_SteelRegion], source_limit: int,
                  window_uses: int) -> None:
-        super().__init__(code, name, f"范内选择完整{size[0]}×{size[1]}可见区域。",
+        super().__init__(code, name, f"选择{size[0]}×{size[1]}可见区域，至少一格在范内，越界部分不结算。",
                          window_rounds=2, window_uses=window_uses,
                          target_mode="cell")
         self.region_size = size
@@ -263,12 +265,12 @@ class SteelRegionSkill(WindowChargeSkill):
         if not ok:
             return ok, reason
         if not self.patterns(battle, actor):
-            return False, "范内没有完整合法落区。"
+            return False, "没有至少一格在范内的合法区域。"
         if payload and ("cells" in payload or "x" in payload):
             try:
                 self.chosen_cells(battle, actor, payload)
             except (ActionError, KeyError, TypeError, ValueError):
-                return False, "请选择完整合法落区。"
+                return False, "请选择合法区域在棋盘内的全部格子。"
         return True, ""
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -279,12 +281,6 @@ class SteelRegionSkill(WindowChargeSkill):
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
         return self.chosen_cells(battle, actor, payload)
-
-    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Unit]:
-        # A gas field immediately changes speed and a trench immediately grants
-        # protection; affected enemies must still receive their chain window.
-        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -331,12 +327,23 @@ class TrenchSkill(SteelRegionSkill):
     def __init__(self) -> None:
         super().__init__("trench", "壕沟", size=(1, 5),
                          region_type=TrenchField, source_limit=2, window_uses=2)
-        self.description = "每2本人轮最多2次；范内选1×5壕沟，同源最多2片，再施放替换最早者。"
+        self.description = (
+            "每2本人轮最多2次。选1×5壕沟，至少一格在范内，越界部分不结算。"
+            "布置时没有即时受体。同源最多2片，再施放替换最早者。"
+        )
 
 
 class ChemicalGasSkill(SteelRegionSkill):
     def __init__(self) -> None:
         super().__init__("chemical_gas", "化学毒气", size=(5, 5),
                          region_type=ChemicalGasField, source_limit=1, window_uses=1)
-        self.description = "每2本人轮一次；范内选5×5毒气区，同源最多1片，再施放替换旧区。"
+        self.description = (
+            "每2本人轮一次。选5×5毒气区，至少一格在范内，越界部分不结算。"
+            "同源最多1片，再施放替换旧区。"
+        )
+
+    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Unit]:
+        return [unit for unit in battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))
+                if not _steel(unit)]
 

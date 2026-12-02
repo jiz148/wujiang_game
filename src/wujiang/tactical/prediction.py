@@ -24,7 +24,30 @@ from wujiang.platform.ai_scoring_policy import RULES_VERSION, rules_enabled, pre
 _session = ContextVar("full_ai_prediction_session", default=None)
 _frame = ContextVar("full_ai_probability_frame", default=None)
 _observer = ContextVar("full_ai_prediction_observer", default=None)
+_reaction_probe = ContextVar("deterministic_reaction_probe", default=False)
 _PREDICTION_RNG_STATE = _random.Random(0).getstate()
+
+
+class UncertainReactionImpact(BaseException):
+    """Abort a tentative resolution before sampling or presenting a choice."""
+
+
+@contextmanager
+def deterministic_reaction_probe():
+    token = _reaction_probe.set(True)
+    try:
+        yield
+    finally:
+        _reaction_probe.reset(token)
+
+
+def require_non_probe_execution():
+    if _reaction_probe.get():
+        raise UncertainReactionImpact
+
+
+def reaction_probe_active():
+    return _reaction_probe.get()
 
 
 def forecasting_active():
@@ -193,15 +216,19 @@ class _RandomAdapter:
 
     def __getattr__(self, name):
         value = getattr(self.original, name)
+        if callable(value):
+            require_non_probe_execution()
         if forecasting_active() and callable(value):
             note("unsupported_probability_errors")
             raise RuntimeError("Unsupported prediction distribution: " + name)
         return value
 
     def getstate(self):
+        require_non_probe_execution()
         return _PREDICTION_RNG_STATE if forecasting_active() else self.original.getstate()
 
     def setstate(self, state):
+        require_non_probe_execution()
         if forecasting_active():
             if state != _PREDICTION_RNG_STATE:
                 raise RuntimeError("Prediction attempted to restore a live RNG state")
@@ -209,12 +236,16 @@ class _RandomAdapter:
         self.original.setstate(state)
 
     def random(self):
+        require_non_probe_execution()
         if direct_scoring():
             note("unhandled_direct_random_calls")
             raise RuntimeError("Direct AI scoring needs an explicit expected contribution for this random event")
         return _Uniform() if forecasting_active() else self.original.random()
 
     def choice(self, values):
+        if reaction_probe_active() and len(values) == 1:
+            return values[0]
+        require_non_probe_execution()
         if not forecasting_active():
             return self.original.choice(values)
         if not values:
@@ -228,6 +259,7 @@ class _RandomAdapter:
         return values[_choose(("choice", len(values)), probabilities)]
 
     def randrange(self, start, stop=None, step=1):
+        require_non_probe_execution()
         if not forecasting_active():
             return self.original.randrange(start, stop, step)
         values = range(start) if stop is None else range(start, stop, step)
@@ -236,11 +268,13 @@ class _RandomAdapter:
         return self.choice(values)
 
     def randint(self, left, right):
+        require_non_probe_execution()
         if not forecasting_active():
             return self.original.randint(left, right)
         return self.randrange(left, right + 1)
 
     def shuffle(self, values):
+        require_non_probe_execution()
         if not forecasting_active():
             return self.original.shuffle(values)
         for index in range(len(values) - 1, 0, -1):

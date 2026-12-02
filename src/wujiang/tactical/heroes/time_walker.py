@@ -176,7 +176,7 @@ class TimeRewindSkill(Skill):
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
         if (owner is None or not owner.alive or owner.banished
-                or active_unit.player_id != owner.player_id):
+                or active_unit is not owner):
             return
         self.turn_number = battle.turn_number
         self.moments = {

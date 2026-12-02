@@ -6,13 +6,15 @@ from contextlib import contextmanager
 from copy import deepcopy
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, MoveContext, Position, QueuedAction, Skill, StatusEffect, Unit,
+    ActionError, Battle, MoveContext, Position, QueuedAction, Skill, StatusEffect, Unit, battle_state_rollback,
 )
 from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.ai_policy import AIReactionCandidateContext, AIReactionScoreContext
 from wujiang.tactical.heroes.mechanics.mimic import MimicSkill
 from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
+from wujiang.tactical.prediction import expected_local
 from wujiang.tactical.skill_damage_catalog import skill_declares_damage
 
 
@@ -69,8 +71,8 @@ class MirrorReactionSkill(MimicSkill):
             return None
         if skill_declares_damage(effective):
             return source, effective
-        affected = {unit_id for unit_id in queued_action.target_unit_ids if unit_id in battle.units}
-        affected.update(unit.unit_id for unit in battle.effect_units_at_cells(queued_action.target_cells))
+        affected = {unit_id for unit_id in queued_action.reaction_target_unit_ids if unit_id in battle.units}
+        affected.update(unit.unit_id for unit in battle.effect_units_at_cells(queued_action.reaction_target_cells))
         if any(battle.queued_action_would_damage_unit(queued_action, battle.units[unit_id])
                for unit_id in affected):
             return source, effective
@@ -155,8 +157,11 @@ class MirrorReactionSkill(MimicSkill):
                                          payload: dict[str, Any]) -> dict[str, Any]:
         source_action = battle.pending_chain.queued_action
         source, copied, declared = self.declared_copy(battle, actor, source_action, payload)
+        return {"mirror_source_id": source.unit_id, **self._copy_action_metadata(copied, declared)}
+
+    @staticmethod
+    def _copy_action_metadata(copied: Skill, declared: QueuedAction) -> dict[str, Any]:
         return {
-            "mirror_source_id": source.unit_id,
             "mirror_skill_code": copied.code,
             "mirror_copy_speed": declared.speed,
             "mirror_copy_target_ids": list(declared.target_unit_ids),
@@ -185,15 +190,13 @@ class MirrorReactionSkill(MimicSkill):
             copied.on_owner_action_declared(battle, action_type,
                                             dict(payload.get("copied_payload") or {}))
 
-    def react(self, battle: Battle, actor: Unit, payload: dict[str, Any],
-              queued_action: QueuedAction) -> None:
+    def _copied_followup(self, battle: Battle, actor: Unit, copied: Skill,
+                          payload: dict[str, Any]) -> QueuedAction:
         copied_payload = dict(payload["copied_payload"])
         copied_payload.update(skill_code=self.code, mirror_skill_code=payload["mirror_skill_code"],
                               copied_payload=dict(payload["copied_payload"]),
                               resources_prepaid=True, queued_resolution=True)
-        copied = self.borrowed.get(str(payload["mirror_skill_code"])) or actor.get_skill(
-            str(payload["mirror_skill_code"]))
-        declared = QueuedAction(
+        return QueuedAction(
             action_type="skill", actor_id=actor.unit_id,
             display_name=f"镜面反应·{copied.name}", speed=int(payload["mirror_copy_speed"]),
             payload=copied_payload,
@@ -204,6 +207,12 @@ class MirrorReactionSkill(MimicSkill):
             hostile=any(battle.units[unit_id].player_id != actor.player_id
                         for unit_id in payload["mirror_copy_target_ids"] if unit_id in battle.units),
         )
+
+    def react(self, battle: Battle, actor: Unit, payload: dict[str, Any],
+              queued_action: QueuedAction) -> None:
+        copied = self.borrowed.get(str(payload["mirror_skill_code"])) or actor.get_skill(
+            str(payload["mirror_skill_code"]))
+        declared = self._copied_followup(battle, actor, copied, payload)
         battle.queue_before_reaction_source(declared)
         battle.log_public_event(f"{actor.name} 镜反【{copied.name}】，先开放新的连锁。", source=actor)
 
@@ -290,7 +299,7 @@ class MirrorReactionSkill(MimicSkill):
 
     def ai_reaction_score(self, context: AIReactionScoreContext) -> float:
         try:
-            _, copied, declared = self.declared_copy(
+            source, copied, declared = self.declared_copy(
                 context.battle, context.actor, context.queued_action, context.payload)
         except (ActionError, KeyError, TypeError, ValueError):
             return -1000.0
@@ -305,8 +314,31 @@ class MirrorReactionSkill(MimicSkill):
         with self.copying(context.actor, copied, for_declaration=True):
             context.prepare_copied_skill(copied)
             value = context.score_as(copied.code, context.payload["copied_payload"])
-        return max(exact_impact, value - 45.0 * sum(
+        score = max(exact_impact, value - 45.0 * sum(
             target.player_id == context.actor.player_id for target in targets))
+        if source in targets and not context.queued_action.payload.get("after_death_effect"):
+            danger = context.remaining_loss(context.actor)
+            if danger > 0:
+                score += danger * self._copy_interrupts_source(context.battle, context.actor, copied, declared,
+                                                               context.queued_action)
+        return score
+
+    def _copy_interrupts_source(self, battle: Battle, actor: Unit, copied: Skill,
+                                declared: QueuedAction, original: QueuedAction) -> float:
+        @expected_local(battle)
+        def prevented() -> float:
+            with isolated_ids(), battle_state_rollback(battle), battle.suppress_logs():
+                probe = self._copied_followup(battle, actor, copied, self._copy_action_metadata(copied, declared))
+                try:
+                    if battle.create_reaction_window(probe) is not None:
+                        return 0.0
+                    battle.resolve_queued_action(probe)
+                    return float(not battle.queued_action_source_is_available(
+                        battle.units.get(original.actor_id), original))
+                except (ActionError, KeyError, TypeError, ValueError):
+                    return 0.0
+
+        return prevented()
 
 
 def _mirror_step(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
@@ -428,6 +460,11 @@ class MirrorMovementSkill(Skill):
         except ActionError:
             return -1000.0
         if target is actor or target.magic_immunity or actor.cannot_move:
+            return -1000.0
+        # Permanent terrain can make every possible first step of the pull fail.
+        if not any(all((cell.x, cell.y) not in battle.blocked_cells and battle.in_bounds(cell)
+                       for cell in battle.unit_cells_at(target, destination))
+                   for destination in battle.neighbors(target.position)):
             return -1000.0
         return 32.0 if target.player_id != actor.player_id else 14.0
 

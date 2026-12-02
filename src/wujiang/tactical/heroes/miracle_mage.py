@@ -171,6 +171,9 @@ class WavelengthConversionSkill(MiracleTargetSkill):
 
 
 class PurificationSkill(MiracleTargetSkill):
+    # The first cast can consume a shield without changing any traits.
+    ai_nonhostile_throttle_exempt = True
+
     def __init__(self) -> None:
         super().__init__("miracle_purification", "净化",
                          "费1魔；无视魔免；命中单位的现有特性变为仅有飞行。",
@@ -252,11 +255,17 @@ class FlyingKingMagicSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
-        return battle.effect_units_at_cells(self.chosen(battle, actor, payload))
+        targets = battle.effect_units_at_cells(self.chosen(battle, actor, payload))
+        if "declared_flying_king_targets" not in payload:
+            return targets
+        declared = set(payload["declared_flying_king_targets"])
+        return [target for target in targets if target.unit_id in declared]
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
-        return {"declared_flying_king_cells": positions_to_dict(self.chosen(battle, actor, payload))}
+        cells = self.chosen(battle, actor, payload)
+        return {"declared_flying_king_cells": positions_to_dict(cells),
+                "declared_flying_king_targets": [unit.unit_id for unit in battle.effect_units_at_cells(cells)]}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -289,7 +298,7 @@ class FlyingKingMagicSkill(Skill):
         return value if value > 0 else -1000.0
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        for target in battle.effect_units_at_cells(self.chosen(battle, actor, payload)):
+        for target in self.get_target_units_for_payload(battle, actor, payload):
             if any(isinstance(trait, FlyingTrait) for trait in target.traits):
                 continue
             ctx = battle.validate_target(actor, target, action_name=self.name, is_skill=True,

@@ -51,7 +51,11 @@ class HellSlashSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        for unit in battle.effect_units_at_cells(cells):
+        units = battle.effect_units_at_cells(cells)
+        if battle.is_declared_resolution(actor, payload, {"skill"}):
+            declared = set(battle.resolving_action.target_unit_ids)
+            units = [unit for unit in units if unit.unit_id in declared]
+        for unit in units:
             battle.resolve_damage(
                 DamageContext(
                     source=actor,

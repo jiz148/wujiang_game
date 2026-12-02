@@ -3,6 +3,7 @@
 from wujiang.tactical.heroes.hero_kit import FragmentMappedHeroKit, register_hero_kit
 from wujiang.tactical.heroes.mechanics.spartacus import (
     EarthShatterSkill,
+    SpartacusAttackPolicy,
     SpartacusMovedByAllyTrait,
     SpartacusSkillSwapTrait,
 )
@@ -11,6 +12,7 @@ from wujiang.tactical.heroes.mechanics.spartacus import (
 def install(r) -> None:
     register_hero_kit(FragmentMappedHeroKit(
         "excel_r196",
+        ai_policy=SpartacusAttackPolicy(),
         skills={
             "天崩地裂": EarthShatterSkill,
         },

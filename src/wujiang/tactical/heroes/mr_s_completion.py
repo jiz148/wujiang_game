@@ -37,6 +37,14 @@ class MrSCoincidenceSkill(WatanukiHypnosisSkill):
         # The order itself cannot be chained; the ordered action has its own window.
         return "after"
 
+    def _control_value(self, battle: Battle, actor: Unit,
+                       target: Unit, inner: dict[str, Any]) -> float:
+        if inner["type"] == "attack":
+            attacked = battle.units.get(str(inner.get("target_unit_id") or ""))
+            if attacked is not None and battle.effect_recipient(attacked).player_id == target.player_id:
+                return 35.0
+        return super()._control_value(battle, actor, target, inner)
+
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         try:
             target, inner = self.selected(battle, actor, payload)
@@ -84,6 +92,12 @@ class MrSSubstituteSkill(Skill):
         owner = self.owner
         if owner is None or ctx.target is not owner or ctx.raw_damage < owner.current_hp:
             return
+        if owner.cannot_use_skills or any(
+            effect.blocks_skill_use(battle, owner, self)[0]
+            for effect in battle.field_effects
+            if not owner.direct_effects_blocked() or getattr(effect, "ignores_direct_effect_immunity", False)
+        ):
+            return
         candidates = self.candidates(battle, owner)
         if not candidates:
             return
@@ -104,11 +118,11 @@ class MrSSubstituteSkill(Skill):
         battle.log_public_event(f"{owner.name} 的替身使{victim.name}代替破坏。",
                                 source=owner, target=victim)
         battle.cleanup_dead_units()
-        owner.current_hp = owner.max_health
-        owner.current_mana = owner.max_mana()
         for status in list(owner.statuses):
             if status.duration is not None:
                 owner.remove_status(status, battle)
+        owner.current_hp = owner.max_health
+        owner.current_mana = owner.max_mana()
 
     def ai_optional_choice_score(self, battle: Battle, actor: Unit,
                                  prompt: dict[str, Any], choice: str) -> float | None:
@@ -220,11 +234,14 @@ class MrSGuidanceSkill(Skill):
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         ranked = []
         for target in self.targets(battle, actor):
-            for cell in self.landings(battle, actor, target):
+            landings = self.landings(battle, actor, target)
+            if not landings:
+                continue
+            for cell, score in zip(landings, self._scores_for_landings(battle, actor, target, landings)):
                 payload = {"type": "skill", "unit_id": actor.unit_id,
                            "skill_code": self.code, "target_unit_id": target.unit_id,
                            "x": cell.x, "y": cell.y}
-                ranked.append((self.ai_payload_value(battle, actor, payload), payload))
+                ranked.append((score, payload))
         return [payload for _, payload in sorted(ranked, key=lambda item: item[0], reverse=True)[:24]]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
@@ -241,14 +258,25 @@ class MrSGuidanceSkill(Skill):
             return -1000.0
         if cell not in self.landings(battle, actor, target):
             return -1000.0
+        return self._scores_for_landings(battle, actor, target, [cell])[0]
+
+    @staticmethod
+    def _scores_for_landings(battle: Battle, actor: Unit, target: Unit,
+                             landings: list[Position]) -> list[float]:
         opponents = [unit for unit in battle.all_units() if _present(unit)
                      and unit.player_id != target.player_id]
         before = min((battle.distance_between_units(target, unit) for unit in opponents), default=9)
-        after = min((battle.unit_distance_to_cell(unit, cell) for unit in opponents), default=9)
-        change = after - before
-        if target.player_id == actor.player_id:
-            return 12.0 + (change * 14.0 if target.current_hp < target.max_health / 2 else -change * 10.0)
-        return 12.0 + (change * 14.0 if target.current_hp >= target.max_health / 2 else -change * 8.0)
+        allied = target.player_id == actor.player_id
+        wounded = target.current_hp < target.max_health / 2
+        if allied:
+            distance_weight = 14.0 if wounded else -10.0
+        else:
+            distance_weight = -8.0 if wounded else 14.0
+        scores = []
+        for cell in landings:
+            after = min((battle.unit_distance_to_cell(unit, cell) for unit in opponents), default=9)
+            scores.append(12.0 + (after - before) * distance_weight)
+        return scores
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -329,7 +357,7 @@ class MrSStoryBreakSkill(Skill):
         names = {skill.name for unit in battle.all_units()
                  if _present(unit) and (unit.player_id == actor.player_id
                                         or battle.unit_can_be_selected(unit, actor=actor)[0])
-                 for skill in unit.skills if skill.timing == "active"}
+                 for skill in unit.action_skills() if skill.timing == "active"}
         return [("attack", "普通攻击"), ("skill", "全部技能"), ("move", "普通移动"),
                 *((f"skill:{name}", f"特定技能：{name}") for name in sorted(names))]
 
@@ -373,8 +401,8 @@ class MrSStoryBreakSkill(Skill):
             return 15.0 + 5.0 * (sum(len(unit.skills) for unit in enemies)
                                   - sum(len(unit.skills) for unit in allies))
         name = command.partition(":")[2]
-        return 12.0 + 12.0 * (sum(skill.name == name for unit in enemies for skill in unit.skills)
-                              - sum(skill.name == name for unit in allies for skill in unit.skills))
+        return 12.0 + 12.0 * (sum(skill.name == name for unit in enemies for skill in unit.action_skills())
+                              - sum(skill.name == name for unit in allies for skill in unit.action_skills()))
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)

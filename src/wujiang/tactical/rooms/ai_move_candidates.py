@@ -119,11 +119,30 @@ class MoveCandidateBuilder:
         cells = self.services.preview_positions(action.get("preview", {}).get("cells"))
         if getattr(battle, "fast_ai_simulation", False):
             cells = self.fast_move_shortlist(battle, actor, cells, role)
+        root = battle.units.get(battle.controlling_hero_id(actor)) if actor.is_clone else actor
+        enemies_for_owner = living_hostile_combatants(battle, actor.player_id)
+        owner_needs_range = bool(root is not None and root.position is not None
+                                 and not root.cannot_attack and all(
+                                     battle.distance_between_units(root, enemy) > root.targeting_range()
+                                     for enemy in enemies_for_owner) and enemies_for_owner)
+        has_clones = not actor.is_clone and any(
+            unit.is_clone and battle.controlling_hero_id(unit) == actor.unit_id
+            and unit.alive and unit.position is not None
+            for unit in battle.player_units(actor.player_id))
+        owner_distance = (min((battle.distance_between_units(actor, enemy)
+                               for enemy in enemies_for_owner), default=0)
+                          if owner_needs_range and has_clones else 0)
         for cell in cells:
             payload = {"type": "move", "unit_id": actor.unit_id, "x": cell.x, "y": cell.y}
             if not self.services.payload_is_legal(battle, payload):
                 continue
             score = self.services.score_move_destination(battle, actor, cell, role, profile) - current_score - 1.0
+            if owner_needs_range and actor.is_clone and root is not None and root.can_take_turn_actions(battle):
+                score -= 18.0
+            elif owner_needs_range and has_clones and actor.position is not None:
+                after = min((self.services.distance_to_position(battle, enemy, cell)
+                             for enemy in enemies_for_owner), default=0)
+                score += max(0, owner_distance - after) * 12.0
             if move_policy is not None:
                 score += move_policy.move_candidate_score_bonus(battle, actor, cell)
             try:

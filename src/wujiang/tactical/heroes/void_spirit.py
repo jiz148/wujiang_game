@@ -117,19 +117,23 @@ class ShadeRemnant(SpiritRemnant):
 
 
 class DarkRemnantSkill(Skill):
+    target_cells_are_geometry_only = True
     ai_payload_value_owned = True
     ai_complete_direction_payloads = True
 
     def __init__(self) -> None:
         super().__init__("spirit_dark_remnant", _SHADE,
-                         "3本人轮一次；放朝向残阴，持续3轮，每本人轮末伤害并牵引朝向首敌。",
+                         "3本人轮一次；在范内放置有朝向的残阴，持续3轮，每本人轮末伤害并牵引朝向首敌。",
                          cooldown_turns=3, target_mode="cell", direction_mode="required")
 
     def cells(self, battle: Battle, actor: Unit) -> list[Position]:
-        return [cell for y in range(battle.height) for x in range(battle.width)
-                if (cell := Position(x, y)) != actor.position
+        return [cell for cell in battle.cells_within_distance(actor, actor.targeting_range())
+                if self.cell_available(battle, actor, cell)]
+
+    def cell_available(self, battle: Battle, actor: Unit, cell: Position) -> bool:
+        return (cell != actor.position
                 and battle.can_place_unit(actor, cell, ignore=actor, mover=actor)
-                and not any(remnant.cell == cell for remnant in remnants_for(battle, actor, _SHADE))]
+                and not any(remnant.cell == cell for remnant in remnants_for(battle, actor, _SHADE)))
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -145,8 +149,13 @@ class DarkRemnantSkill(Skill):
         return True, ""
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        battle.add_field_effect(ShadeRemnant(actor, payload_position(payload), payload_direction(payload)),
-                                source=actor)
+        cell, direction = payload_position(payload), payload_direction(payload)
+        if (direction not in _DIRECTIONS or not self.cell_available(battle, actor, cell)
+                or (not battle.is_declared_resolution(actor, payload, {"skill", "reaction_skill"})
+                    and battle.unit_distance_to_cell(actor, cell) > actor.targeting_range())):
+            battle.log_public_event("残阴放置格已经失效。", source=actor)
+            return
+        battle.add_field_effect(ShadeRemnant(actor, cell, direction), source=actor)
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         return {"cells": positions_to_dict(self.cells(battle, actor)),

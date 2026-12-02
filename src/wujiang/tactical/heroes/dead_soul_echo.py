@@ -18,7 +18,7 @@ class SpiritAxeSkill(Skill):
     target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
-        super().__init__("spirit_axe", "精神斧", "每本人轮一次；选弧形方向，立即对该方向敌方单位造成半破魔伤害。",
+        super().__init__("spirit_axe", "精神斧", "每本人轮一次；选弧形方向，立即对该方向单位造成半破魔伤害。",
                          max_uses_per_turn=1, target_mode="self")
 
     def cells(self, battle: Battle, actor: Unit, code: str) -> list[Position]:
@@ -27,8 +27,7 @@ class SpiritAxeSkill(Skill):
         return [cell for cell in arc_direction_cells(actor.position, code) if battle.in_bounds(cell)]
 
     def targets(self, battle: Battle, actor: Unit, code: str) -> list[Unit]:
-        return [unit for unit in battle.effect_units_at_cells(self.cells(battle, actor, code), ignore=actor)
-                if unit.player_id != actor.player_id]
+        return battle.effect_units_at_cells(self.cells(battle, actor, code), ignore=actor)
 
     def options(self, battle: Battle, actor: Unit) -> list[dict[str, str]]:
         return [{"code": code, "label": f"朝{label}弧形攻击"}
@@ -37,7 +36,7 @@ class SpiritAxeSkill(Skill):
     def _chosen_code(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> str:
         code = str(payload.get("option_code") or "")
         if code not in {entry["code"] for entry in self.options(battle, actor)}:
-            raise ActionError("精神斧需要选择能命中敌方单位的弧形方向。")
+            raise ActionError("精神斧需要选择能命中单位的弧形方向。")
         return code
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -72,8 +71,11 @@ class SpiritAxeSkill(Skill):
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
         cells = self.get_target_cells_for_payload(battle, actor, payload)
-        return [unit for unit in battle.effect_units_at_cells(cells, ignore=actor)
-                if unit.player_id != actor.player_id]
+        units = battle.effect_units_at_cells(cells, ignore=actor)
+        if battle.is_declared_resolution(actor, payload, {"skill"}):
+            declared = set(battle.resolving_action.target_unit_ids)
+            units = [unit for unit in units if unit.unit_id in declared]
+        return units
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
@@ -95,7 +97,8 @@ class SpiritAxeSkill(Skill):
     def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,
                                   payload: dict[str, Any], targets: list[Unit] | None = None,
                                   shared: Any = None, action: dict[str, Any] | None = None) -> bool:
-        return bool(self.get_target_units_for_payload(battle, actor, payload))
+        recipients = targets if targets is not None else self.get_target_units_for_payload(battle, actor, payload)
+        return any(target.player_id != actor.player_id for target in recipients)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
@@ -116,7 +119,8 @@ class SpiritAxeSkill(Skill):
                     is_skill=True, action_name=self.name, half_ignore_shield=True,
                     area_cell_hits=battle.unit_hit_count_for_cells(recipient, cells),
                     tags={"skill", self.code}))
-                score += ctx.actual_damage * 100.0 + (16.0 if ctx.shield_consumed else 0.0)
+                impact = ctx.actual_damage * 100.0 + (16.0 if ctx.shield_consumed else 0.0)
+                score += impact if recipient.player_id != source.player_id else -1.3 * impact
         return score - 14.0 if score > 0 else -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
@@ -206,18 +210,17 @@ class ForbiddenMagusSinSkill(Skill):
                 for unit in battle.enemy_units(actor.player_id)) else 0.0
         else:
             enemies = [unit for unit in battle.enemy_units(actor.player_id) if unit.position is not None]
-            if actor.position is None or not enemies:
+            if actor.position is None or actor.cannot_move or actor.cannot_normal_move or not enemies:
                 benefit = 0.0
             else:
+                from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
+
                 before = min(battle.distance_between_units(actor, unit) for unit in enemies)
-                distance = max(1, actor.normal_move_distance())
-                legal = (Position(actor.position.x + dx, actor.position.y + dy)
-                         for dx in range(-distance, distance + 1)
-                         for dy in range(-distance, distance + 1)
-                         if abs(dx) + abs(dy) <= distance and (dx or dy))
-                best = min((min(cell.distance_to(unit.position) for unit in enemies)
-                            for cell in legal if battle.in_bounds(cell)
-                            and battle.can_place_unit(actor, cell, ignore=actor, mover=actor)),
+                with ai_probe_rollback(battle):
+                    actor.add_status(SacrificedAbility(stat), source=actor)
+                    destinations = battle.reachable_positions(
+                        actor, max_distance=actor.normal_move_distance(), use_movement_cost=True)
+                best = min((min(cell.distance_to(unit.position) for unit in enemies) for cell in destinations),
                            default=before)
                 benefit = 20.0 + 15.0 * min(3, before - best) if best < before else 0.0
         return benefit - _STAT_COST[stat]
@@ -293,14 +296,22 @@ class HungrySoulRewindSkill(Skill):
                 or (prompt.get("choice_context") or {}).get("skill_code") != self.code
                 or choice != "use"):
             return None
-        weights = {"attack": 27.0, "defense": 30.0, "speed": 18.0, "attack_range": 19.0}
-        return sum((float(getattr(actor.base_stats, stat)) - actor.stat(stat)) * weight
-                   for stat, weight in weights.items()) - 5.0
+        from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
 
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
+        weights = {"attack": 27.0, "defense": 30.0, "speed": 18.0, "attack_range": 19.0}
+        current = {stat: actor.stat(stat) for stat in weights}
+        with ai_probe_rollback(battle):
+            self._rewind_abilities(battle, actor)
+            return sum((actor.stat(stat) - current[stat]) * weight for stat, weight in weights.items()) - 5.0
+
+    @staticmethod
+    def _rewind_abilities(battle: Battle, actor: Unit) -> None:
         for status in list(actor.statuses):
             if isinstance(status, RewoundAbilities):
                 actor.remove_status(status, battle)
         actor.add_status(RewoundAbilities(), source=actor)
+
+    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
+        self._rewind_abilities(battle, actor)
         battle.log_public_event(f"{actor.name} 在敌方轮末回溯攻守速范；当前魔保持 {actor.current_mana:g}。",
                                 source=actor)

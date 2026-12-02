@@ -326,8 +326,11 @@ class ShieldZeroElectromagneticShock(DeclaredAreaSkillMixin, Skill):
 
     def __init__(self) -> None:
         super().__init__("zero_em_shock", "电磁震荡",
-                         "大招：当前范内选完整2×2，破魔命中者两本人轮无法移动或使用主动技能。",
+                         "大招：当前范内选完整2×2；破魔，没有伤害；命中者自己的两个回合内无法移动或使用主动技能。",
                          max_uses_per_battle=1, target_mode="cell")
+
+    def directly_damages_on_use(self) -> bool:
+        return False
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         return [cells for cells in remote_rectangle_patterns(battle, actor, 2, 2)

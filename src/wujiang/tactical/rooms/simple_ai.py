@@ -94,8 +94,8 @@ def choose_chain_reaction(
             if queued.payload.get("ignore_shield"):
                 continue
             preview = option.get("preview") or {}
-            affected = set(queued.target_unit_ids)
-            affected.update(unit.unit_id for unit in battle.effect_units_at_cells(queued.target_cells))
+            affected = set(queued.reaction_target_unit_ids)
+            affected.update(unit.unit_id for unit in battle.effect_units_at_cells(queued.reaction_target_cells))
             target_id = next((str(item) for item in preview.get("target_unit_ids", [])
                               if str(item) in affected), None)
             if target_id is None:
@@ -108,8 +108,8 @@ def choose_chain_reaction(
             or getattr(reactor, "simple_ship_cover_reaction", False)):
         queued = battle.pending_chain.queued_action if battle.pending_chain is not None else None
         if queued is not None and not queued.payload.get("ignore_shield"):
-            affected_ids = set(queued.target_unit_ids)
-            affected_ids.update(unit.unit_id for unit in battle.effect_units_at_cells(queued.target_cells))
+            affected_ids = set(queued.reaction_target_unit_ids)
+            affected_ids.update(unit.unit_id for unit in battle.effect_units_at_cells(queued.reaction_target_cells))
             for option in options:
                 code = str(option.get("action_code") or "")
                 if code.rsplit("__", 1)[-1] not in {"protection", "light_wall"}:
@@ -126,8 +126,8 @@ def choose_chain_reaction(
                     return payload
     queued = battle.pending_chain.queued_action if battle.pending_chain is not None else None
     if queued is not None and not queued.payload.get("ignore_shield"):
-        affected_ids = set(queued.target_unit_ids)
-        affected_ids.update(unit.unit_id for unit in battle.effect_units_at_cells(queued.target_cells))
+        affected_ids = set(queued.reaction_target_unit_ids)
+        affected_ids.update(unit.unit_id for unit in battle.effect_units_at_cells(queued.reaction_target_cells))
         for option in options:
             code = str(option.get("action_code") or "")
             skill = next((item for item in reactor.skills if item.code == code), None)
@@ -360,18 +360,18 @@ def _skill_from_preview(battle: Battle, actor: Unit, action: dict[str, Any]) -> 
                         "cells": [{"x": cell.x, "y": cell.y} for cell in chosen_pattern]}
             return None
         cells = _positions(preview.get("cells"))
-        if source_code not in {"flying_dragon_ship", "departure_signal"}:
-            cells = cells[:8]
         if not cells or actor.position is None:
             return None
-        enemies = _enemies(battle, actor.player_id)
-        chosen = min(
-            cells,
-            key=lambda cell: min(
-                (cell.distance_to(enemy.position) for enemy in enemies if enemy.position is not None),
-                default=0,
-            ),
-        )
+        enemy_positions = [enemy.position for enemy in _enemies(battle, actor.player_id)
+                           if battle.unit_can_be_selected(enemy, actor=actor)[0]]
+        if source_code in {"flying_dragon_ship", "departure_signal"}:
+            chosen = min(cells, key=lambda cell: min(
+                (cell.distance_to(position) for position in enemy_positions), default=0))
+        else:
+            # Preview order describes the grid, not the tactical value of its cells.
+            focus = min(enemy_positions, key=actor.position.distance_to, default=actor.position)
+            chosen = min(cells, key=lambda cell: (
+                cell.distance_to(focus), cell.distance_to(actor.position)))
         return {
             "type": "skill",
             "unit_id": actor.unit_id,

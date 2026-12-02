@@ -219,6 +219,7 @@ class FlyingDart(AbstractHero):
     race = "灵体"
     level = 1
     base_stats = Stats(attack=0, defense=999, speed=6, attack_range=2, mana=0)
+    stat_minimums = {"attack": 0.0}
     raw_skill_text = "附身（无视魔免；破魔；无法被回避）"
     raw_trait_text = "魔免；可穿人；守无限；可被击破"
 

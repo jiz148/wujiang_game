@@ -20,7 +20,7 @@ def _single_ally_recipient(battle: Battle, actor: Unit, queued: QueuedAction) ->
     payload = queued.payload
     target = battle.units.get(str(payload.get("target_unit_id") or ""))
     if (target is None or target.player_id != actor.player_id
-            or target.unit_id not in queued.target_unit_ids
+            or target.unit_id not in queued.reaction_target_unit_ids
             or len(queued.target_unit_ids) != 1 or target.position is None
             or not target.alive or target.banished):
         return None

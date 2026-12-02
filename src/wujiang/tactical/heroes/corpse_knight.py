@@ -97,7 +97,7 @@ class ZombieHorseSkill(Skill):
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        return 56.0 if self.can_use(battle, actor, payload)[0] else -1000.0
+        return 180.0 if self.can_use(battle, actor, payload)[0] else -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -274,17 +274,20 @@ class CorpseSoldierSkill(Skill):
 
     ai_enemy_impact_requirement = False
     ai_payload_value_owned = True
+    target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
         super().__init__("corpse_soldier", "腐尸兵",
-                         "选择已毁单位的原格，在空格召唤攻5守1速2范1的腐尸兵。",
+                         "选择范内已毁单位留下的空格，召唤攻5守1速2范1的腐尸兵。",
                          target_mode="cell")
 
     def destinations(self, battle: Battle, actor: Unit) -> list[Position]:
         probe = CorpseSoldier(actor.player_id, actor.unit_id)
         cells = {unit.last_position for unit in battle.destroyed_units
                  if not unit.alive and unit.last_position is not None}
-        return sorted((cell for cell in cells if battle.can_place_unit(probe, cell)),
+        return sorted((cell for cell in cells
+                       if battle.unit_distance_to_cell(actor, cell) <= actor.targeting_range()
+                       and battle.can_place_unit(probe, cell)),
                       key=lambda cell: (cell.y, cell.x))
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -501,16 +504,17 @@ class CorpseCardEffect(BattleFieldEffect):
 class CorpseCardSkill(Skill):
     ai_enemy_impact_requirement = False
     ai_payload_value_owned = True
+    target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
         super().__init__("corpse_card", "腐尸牌",
-                         "本场一次；在空格放置腐尸牌，每个敌方单位回合结束时在空格召唤腐尸兵。",
+                         "本场一次；在范内空格放置腐尸牌，每个敌方单位回合结束时在空格召唤腐尸兵。",
                          max_uses_per_battle=1, target_mode="cell")
 
     def destinations(self, battle: Battle, actor: Unit) -> list[Position]:
         probe = CorpseSoldier(actor.player_id, actor.unit_id)
-        return [Position(x, y) for y in range(battle.height) for x in range(battle.width)
-                if battle.can_place_unit(probe, Position(x, y))]
+        return [cell for cell in battle.cells_within_distance(actor, actor.targeting_range())
+                if battle.can_place_unit(probe, cell)]
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -518,9 +522,9 @@ class CorpseCardSkill(Skill):
         if not ok:
             return ok, reason
         if not self.destinations(battle, actor):
-            return False, "场上没有可放置腐尸牌的空格。"
+            return False, "范内没有可放置腐尸牌的空格。"
         if payload and payload.get("x") is not None and payload_position(payload) not in self.destinations(battle, actor):
-            return False, "腐尸牌必须放在空格。"
+            return False, "腐尸牌必须放在范内空格。"
         return True, ""
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
@@ -548,7 +552,8 @@ class CorpseCardSkill(Skill):
         nearest = min((cell.distance_to(enemy_cell)
                        for enemy in battle.enemy_units(actor.player_id) if _present(enemy)
                        for enemy_cell in battle.unit_cells(enemy)), default=9)
-        return 53.0 + (18.0 if nearest in (2, 3) else 9.0 if nearest == 1 else 0.0)
+        bonus = 18.0 if nearest in (2, 3) else 9.0 if nearest == 1 else 0.0
+        return 53.0 + bonus - 0.5 * nearest - 0.1 * battle.unit_distance_to_cell(actor, cell)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         cell = payload_position(payload)

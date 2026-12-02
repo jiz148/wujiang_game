@@ -89,7 +89,11 @@ class MagicShieldSkill(LightWallSkill):
         super().__init__()
         self.code = "magic_shield"
         self.name = "魔盾"
-        self.description = "被动技能：与光墙相同，连锁速度 2；可保护当前受影响的己方目标，每个目标费 1 魔并获得 1 层只持续本次连锁的临时护盾。"
+        self.description = "被动技能：连锁速度 2；费 1 魔，给一名当前受影响的己方目标加 1 层只持续本次连锁的临时护盾。"
+
+    def affordable_target_limit(self, battle: Battle, actor: HeroUnit,
+                                queued_action: Any = None) -> int:
+        return min(1, super().affordable_target_limit(battle, actor, queued_action))
 
 
 class BloodSupportScoring:

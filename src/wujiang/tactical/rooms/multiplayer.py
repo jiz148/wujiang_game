@@ -663,6 +663,19 @@ def _instant_units_for_viewer(battle: Battle, viewer_player_id: int) -> list[Uni
     return battle.instant_action_units_for_player(viewer_player_id)
 
 
+def _chain_view_without_hidden_units(value: Any, hidden_unit_ids: set[str]) -> Any:
+    """Copy the chain view without exposing hidden actors or frozen recipients."""
+    if isinstance(value, str) and value in hidden_unit_ids:
+        return None
+    if isinstance(value, list):
+        return [_chain_view_without_hidden_units(item, hidden_unit_ids) for item in value
+                if not isinstance(item, str) or item not in hidden_unit_ids]
+    if isinstance(value, dict):
+        return {key: _chain_view_without_hidden_units(item, hidden_unit_ids)
+                for key, item in value.items() if key not in hidden_unit_ids}
+    return value
+
+
 def battle_state_for_viewer(
     battle: Battle,
     viewer_player_id: Optional[int],
@@ -696,6 +709,8 @@ def battle_state_for_viewer(
     }
     if hidden_unit_ids:
         state["units"] = [unit for unit in state["units"] if unit["id"] not in hidden_unit_ids]
+        if state.get("pending_chain") is not None:
+            state["pending_chain"] = _chain_view_without_hidden_units(state["pending_chain"], hidden_unit_ids)
         filtered_events: list[dict[str, Any]] = []
         for event in state.get("visual_events", []):
             actor_id = str(event.get("actor_id") or "")

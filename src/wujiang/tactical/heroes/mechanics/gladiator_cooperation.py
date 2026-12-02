@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 from wujiang.tactical.engine.core import ActionError
 from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import MoveContext
+from wujiang.tactical.engine.core import QueuedAction
 from wujiang.tactical.engine.core import Skill
 from wujiang.tactical.engine.core import StatusEffect
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.engine.core import Unit
+from wujiang.tactical.heroes.common import CurseStatus
 from wujiang.tactical.heroes.common import StatModifierStatus
 from wujiang.tactical.heroes.ai_policy import AIReactionScoreContext
 from wujiang.tactical.heroes.mechanics.gladiator_core import gladiator_swap
@@ -42,20 +45,20 @@ class GladiatorMovedByAllyTrait(Trait):
                 existing.duration = 1
             battle.log_public_event(f"{owner.name} 受友方位移，魔能力值+1，本轮可移动两次。", source=source, target=owner)
         else:
+            duration = 2 if battle.unit_belongs_to_current_turn(owner) else 1
             existing = owner.get_status("剑斗协同增益")
             if existing is None:
-                owner.add_status(GladiatorCooperationStatus())
-                owner.current_mana = round(owner.current_mana + 1.0, 2)
+                owner.add_status(GladiatorCooperationStatus(duration))
             else:
-                existing.duration = 2
-            battle.log_public_event(f"{owner.name} 受友方位移，攻和魔能力值各+1。", source=source, target=owner)
+                existing.duration = duration
+            battle.log_public_event(f"{owner.name} 受友方位移，攻和魔上限各+1。", source=source, target=owner)
 
 
 class GladiatorCooperationStatus(StatModifierStatus):
-    def __init__(self) -> None:
+    def __init__(self, duration: int) -> None:
         super().__init__("剑斗协同增益", attack_delta=1, mana_delta=1,
                          description="攻+1、魔上限+1。",
-                         duration=2, tick_scope="owner_turn_end")
+                         duration=duration, tick_scope="owner_turn_end")
 
     def on_removed(self, battle: Battle) -> None:
         if self.owner is not None:
@@ -84,20 +87,20 @@ class AndrewMovedByAllyTrait(Trait):
         source = battle.units.get(source_id or "")
         if source is None or source.unit_id == owner.unit_id or source.player_id != owner.player_id:
             return
+        duration = 2 if battle.unit_belongs_to_current_turn(owner) else 1
         existing = owner.get_status("安德鲁协同增益")
         if existing is None:
-            owner.add_status(AndrewCooperationStatus())
-            owner.current_mana = round(owner.current_mana + 1.0, 2)
+            owner.add_status(AndrewCooperationStatus(duration))
         else:
-            existing.duration = 2
-        battle.log_public_event(f"{owner.name} 受友方位移，守和魔能力值各+1。", source=source, target=owner)
+            existing.duration = duration
+        battle.log_public_event(f"{owner.name} 受友方位移，守和魔上限各+1。", source=source, target=owner)
 
 
 class AndrewCooperationStatus(StatModifierStatus):
-    def __init__(self) -> None:
+    def __init__(self, duration: int) -> None:
         super().__init__("安德鲁协同增益", defense_delta=1, mana_delta=1,
                          description="守+1、魔上限+1。",
-                         duration=2, tick_scope="owner_turn_end")
+                         duration=duration, tick_scope="owner_turn_end")
 
     def on_removed(self, battle: Battle) -> None:
         if self.owner is not None:
@@ -164,11 +167,36 @@ class GladiatorRoarStatus(StatModifierStatus):
 
 class GladiatorRoarSkill(Skill):
     ai_reaction_simulation_bonus = 8.0
-
     ai_reaction_score_phase = "after_hidden_source"
+    ai_ignore_destroyed_position_delta = True
+    ai_local_position_scoring = True
 
     def ai_reaction_score(self, context: AIReactionScoreContext) -> float:
         return context.simulated_reaction(self, 8.0)
+
+    def prepare_ai_reaction_followup(
+        self, battle: Battle, actor: Unit, queued: QueuedAction
+    ) -> Callable[[], None] | None:
+        if queued.action_type != "skill" or queued.payload.get("skill_code") != "curse":
+            return None
+        recipients: dict[str, Unit] = {}
+        for unit_id in [actor.unit_id, *queued.target_unit_ids]:
+            unit = battle.units.get(unit_id)
+            if unit is not None:
+                recipient = battle.effect_recipient(unit)
+                recipients[recipient.unit_id] = recipient
+        existing = tuple(status for unit in recipients.values() for status in unit.statuses
+                         if isinstance(status, CurseStatus))
+
+        def forecast_new_curse() -> None:
+            # Forecast one actual curse tick without advancing other turn effects.
+            for unit in recipients.values():
+                if unit.alive and unit.position is not None:
+                    for status in tuple(unit.statuses):
+                        if isinstance(status, CurseStatus) and all(status is not old for old in existing):
+                            status.on_owner_turn_start(battle)
+
+        return forecast_new_curse
 
     def __init__(self) -> None:
         super().__init__("gladiator_roar", "咆哮", "敌方回合一次连锁；没有伤害；守+1至该敌英雄回合末，11×11内友方单体受体改向本人。",
@@ -184,7 +212,7 @@ class GladiatorRoarSkill(Skill):
         candidate = battle.units.get(str(queued_action.payload.get("target_unit_id") or ""))
         if (candidate is None or candidate.player_id != actor.player_id or candidate.position is None
                 or candidate.banished or not candidate.alive
-                or candidate.unit_id not in queued_action.target_unit_ids):
+                or candidate.unit_id not in queued_action.reaction_target_unit_ids):
             return False, "咆哮只保护明确选择的己方单位。"
         if (not battle.unit_cells(actor) or min(cell.distance_to(other) for cell in battle.unit_cells(actor)
                                              for other in battle.unit_cells(candidate)) > 5):
@@ -219,15 +247,25 @@ class GladiatorRoarSkill(Skill):
 
 class BattleRotationSkill(Skill):
     requires_damage_choice = True
+    is_displacement_skill = True
+    ai_local_position_scoring = True
 
     def __init__(self) -> None:
         super().__init__("battle_rotation", "战斗轮转", "每次实际损血后可与一名在场己方单位交换位置。",
                          timing="passive", target_mode="ally")
 
     def allies(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.player_units(actor.player_id)
-                if unit.unit_id != actor.unit_id and unit.position is not None and not unit.banished
-                and gladiator_swap_destinations(battle, actor, unit) is not None]
+        actor_recipient = battle.effect_recipient(actor)
+        recipients: dict[str, Unit] = {}
+        for unit in battle.player_units(actor.player_id):
+            recipient = battle.effect_recipient(unit)
+            if (recipient.unit_id == actor_recipient.unit_id or recipient.player_id != actor.player_id
+                    or recipient.position is None or recipient.banished
+                    or getattr(recipient, "attached_to_unit_id", None)):
+                continue
+            recipients[recipient.unit_id] = recipient
+        return [recipient for recipient in recipients.values()
+                if gladiator_swap_destinations(battle, actor, recipient) is not None]
 
     def can_react_to(self, battle: Battle, actor: Unit, queued_action: Any) -> tuple[bool, str]:
         return False, "战斗轮转在实际损血后选择。"

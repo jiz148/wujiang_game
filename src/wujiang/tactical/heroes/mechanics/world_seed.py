@@ -361,6 +361,7 @@ class JudgmentStoneSkill(Skill):
 
 
 class WorldSeedSkill(Skill):
+    target_cells_are_geometry_only = True
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.shared.world_seed_score(context)
 
@@ -370,7 +371,7 @@ class WorldSeedSkill(Skill):
     EDGE_NAMES = {"north": "上", "east": "右", "south": "下", "west": "左"}
 
     def __init__(self) -> None:
-        super().__init__("world_seed", "世界之种", "大招：一场一次；选择三边树根编号，再选种子左上格，召唤完整世界之种和三根。", max_uses_per_battle=1, target_mode="cell")
+        super().__init__("world_seed", "世界之种", "大招：一场一次；选择三边树根编号和种子左上格。种子本体至少一格在范内，种子和三根均须完整落位。", max_uses_per_battle=1, target_mode="cell")
 
     def _edges(self, payload: dict[str, Any]) -> list[str]:
         raw = str(payload["choice_code"]).split(",") if payload.get("choice_code") else payload.get("root_edges", payload.get("edges", ["north", "east", "south"]))
@@ -417,6 +418,12 @@ class WorldSeedSkill(Skill):
         return all(battle.in_bounds(cell) and (cell.x, cell.y) not in battle.blocked_cells and not battle.units_at(cell)
                    for cell in self.layout_cells(anchor, edges, numbers))
 
+    @staticmethod
+    def seed_in_range(anchor: Position, origins: list[Position], reach: int) -> bool:
+        return any(max(anchor.x - origin.x, origin.x - (anchor.x + 4),
+                       anchor.y - origin.y, origin.y - (anchor.y + 4)) <= reach
+                   for origin in origins)
+
     def can_use(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any] | None = None) -> tuple[bool, str]:
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
@@ -425,7 +432,10 @@ class WorldSeedSkill(Skill):
             return True, ""
         try:
             edges = self._edges(payload)
-            if not self.legal_layout(battle, self.anchor(payload), edges, self._numbers(payload, edges)):
+            anchor = self.anchor(payload)
+            if not self.seed_in_range(anchor, battle.unit_cells(actor), actor.targeting_range()):
+                return False, "世界之种本体须至少一格在范内。"
+            if not self.legal_layout(battle, anchor, edges, self._numbers(payload, edges)):
                 return False, "世界之种及三条树根需要完整、未占用的落点。"
         except (ActionError, TypeError, ValueError, KeyError) as exc:
             return False, str(exc)
@@ -435,12 +445,17 @@ class WorldSeedSkill(Skill):
         choices, destinations = [], []
         anchors: set[Position] = set()
         layouts: dict[frozenset[str], list[Position]] = {}
+        origins = battle.unit_cells(actor)
+        reach = actor.targeting_range()
+        reachable_anchors = [anchor for y in range(max(0, battle.height - 4))
+                             for x in range(max(0, battle.width - 4))
+                             if self.seed_in_range(anchor := Position(x, y), origins, reach)]
         for edges_tuple in permutations(self.EDGE_DEFS, 3):
             edges = list(edges_tuple)
             key = frozenset(edges)
             if key not in layouts:
-                layouts[key] = [Position(x, y) for y in range(max(0, battle.height - 4)) for x in range(max(0, battle.width - 4))
-                                if self.legal_layout(battle, Position(x, y), edges, [1, 2, 3])]
+                layouts[key] = [anchor for anchor in reachable_anchors
+                                if self.legal_layout(battle, anchor, edges, [1, 2, 3])]
             legal = layouts[key]
             if not legal:
                 continue
@@ -463,6 +478,9 @@ class WorldSeedSkill(Skill):
         anchor = self.anchor(payload)
         edges = self._edges(payload)
         numbers = self._numbers(payload, edges)
+        if (not battle.is_declared_resolution(actor, payload, {"skill", "reaction_skill"})
+                and not self.seed_in_range(anchor, battle.unit_cells(actor), actor.targeting_range())):
+            raise ActionError("世界之种本体须至少一格在范内。")
         if not self.legal_layout(battle, anchor, edges, numbers):
             raise ActionError("世界之种及三条树根需要完整、未占用的落点。")
         seed = WorldSeedSummon(actor.player_id, actor.unit_id)

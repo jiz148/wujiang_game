@@ -190,6 +190,9 @@ class BattlePresentationMixin:
         amount = round(max(0.0, float(actual_damage)), 4)
         if amount <= 0:
             return
+        probe_damage_ids = getattr(self, "_reaction_probe_damage_ids", None)
+        if probe_damage_ids is not None:
+            probe_damage_ids.add(ctx.target.unit_id)
         source = self._summary_root_unit(ctx.source)
         target = self._summary_root_unit(ctx.target)
         source_stat = self._combat_stat_for(source)

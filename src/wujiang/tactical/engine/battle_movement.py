@@ -447,12 +447,20 @@ class BattleMovementMixin:
             raise ActionError("单位不在战场上。")
         if getattr(unit, "attached_to_unit_id", None):
             raise ActionError("附着期间不能独立移动。")
+        action = self.resolving_action
+        if (via_skill and action is not None and action.actor_id != unit.unit_id
+                and action.action_type in {"skill", "reaction_skill", "skill_effect"}
+                and not action.payload.get("from_field_effect") and unit.magic_immunity):
+            reason = f"{unit.name} 的魔免阻挡了技能位移。"
+            self.log_public_event(reason, target=unit)
+            return MoveContext(unit=unit, start=unit.position, end=unit.position, path=[unit.position],
+                               via_skill=True, forced=forced, triggered_by_reaction=triggered_by_reaction,
+                               tags=tags or set(), cancelled=True, reason=reason)
         if unit.direct_effects_blocked() and (forced or (via_skill and self.resolving_action is not None and self.resolving_action.actor_id != unit.unit_id)):
             raise ActionError(f"{unit.name} 不受外部位移效果影响。")
         if (unit.skill_non_damage_effects_blocked() and via_skill
                 and (self.resolving_action is None or self.resolving_action.actor_id != unit.unit_id)):
             raise ActionError(f"{unit.name} 不受技能位移效果影响。")
-        action = self.resolving_action
         if (forced and unit.basic_attack_non_damage_effects_blocked() and action is not None
                 and action.actor_id != unit.unit_id
                 and action.payload.get("origin_action_type", action.action_type) in {"attack", "basic_attack"}):

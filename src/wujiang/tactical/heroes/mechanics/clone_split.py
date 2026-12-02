@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
+
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import ActionError
 from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import HeroUnit
@@ -71,13 +74,22 @@ def maybe_swap_new_clones(battle: Battle, actor: HeroUnit, clones: list[Unit],
     if (not clones and not allow_existing_without_new) or actor.position is None:
         return False
     original = actual_position or actor.position
+
+    def can_exchange_into(unit: Unit, position: Position) -> bool:
+        return all(permits(battle, unit, position)
+                   for component in unit.iter_components()
+                   if not isinstance(component, StatusEffect)
+                   if (permits := getattr(component, "allows_unit_position", None)) is not None)
+
     candidates = sorted((unit for unit in battle.all_units()
                          if unit is not actor and unit.player_id == actor.player_id
                          and unit.name == actor.name and unit.alive and not unit.banished
                          and unit.position is not None
                          and (unit.is_clone or getattr(unit, "counts_as_clone_for_swap", False))
                          and battle.can_place_unit(actor, unit.position, ignore=unit, mover=actor)
-                         and battle.can_place_unit(unit, original, ignore=actor, mover=unit)),
+                         and battle.can_place_unit(unit, original, ignore=actor, mover=unit)
+                         and can_exchange_into(actor, unit.position)
+                         and can_exchange_into(unit, original)),
                         key=lambda unit: unit.unit_id)
     if not candidates:
         return False
@@ -115,13 +127,7 @@ class StandardCloneSummon(AbstractHero):
         self.level = source.level
         self.raw_skill_text = source.raw_skill_text
         self.raw_trait_text = source.raw_trait_text
-        self.base_stats = Stats(
-            attack=source.stat("attack"),
-            defense=source.stat("defense"),
-            speed=source.stat("speed"),
-            attack_range=source.targeting_range(),
-            mana=source.max_mana(),
-        )
+        self.base_stats = self._snapshot_stats(source, player_id)
         self.base_footprint_offsets = list(source.base_footprint_offsets)
         self.footprint_offsets = list(source.footprint_offsets)
         super().__init__(player_id, is_summon=True, is_clone=True)
@@ -133,6 +139,20 @@ class StandardCloneSummon(AbstractHero):
         self.mana_points = source.mana_points
         self.cannot_attack = True
         self.cannot_use_skills = True
+
+    @staticmethod
+    def _snapshot_stats(source: HeroUnit, player_id: int) -> Stats:
+        omit_statuses = frozenset()
+        if source.statuses:
+            from wujiang.tactical.rooms.synergy_effects import SynergyField
+
+            omit_statuses = SynergyField.stat_bonuses_reapplied_on_entry(source, player_id)
+        # Preserve other current modifiers. Reissued synergies belong to the
+        # clone's own live statuses so their normal eligibility runs once.
+        stat = (partial(source._stat_without_query_cache, omit_statuses=omit_statuses)
+                if omit_statuses else source.stat)
+        return Stats(attack=source.stat("attack"), defense=stat("defense"), speed=stat("speed"),
+                     attack_range=source.targeting_range(omit_statuses=omit_statuses), mana=source.max_mana())
 
     def build_skills(self) -> list[Skill]:
         return []
@@ -162,7 +182,7 @@ class SplitSkill(Skill):
         preview = context.action.get("preview", {}) or {}
         candidate_cells = context.positions(preview.get("cells"))
         required = int((preview.get("selection") or {}).get("required_cells") or self.clone_count)
-        probe = self._clone_probe(actor)
+        probe = self._placement_probe(actor)
         selected: list[Position] = []
         occupied: set[tuple[int, int]] = set()
         enemies = self.ai_clone_placement_enemies(battle, actor)
@@ -203,10 +223,14 @@ class SplitSkill(Skill):
     def _clone_probe(self, actor: HeroUnit) -> StandardCloneSummon:
         return StandardCloneSummon(actor.player_id, actor)
 
+    def _placement_probe(self, actor: HeroUnit) -> StandardCloneSummon:
+        with isolated_ids():
+            return self._clone_probe(actor)
+
     def legal_destinations(self, battle: Battle, actor: HeroUnit) -> list[Position]:
         if actor.position is None:
             return []
-        probe = self._clone_probe(actor)
+        probe = self._placement_probe(actor)
         return [
             Position(x, y)
             for x in range(battle.width)
@@ -222,7 +246,7 @@ class SplitSkill(Skill):
         selected: list[Position] = []
         seen: set[tuple[int, int]] = set()
         legal_keys = {(cell.x, cell.y) for cell in self.legal_destinations(battle, actor)}
-        probe = self._clone_probe(actor)
+        probe = self._placement_probe(actor)
         occupied: set[tuple[int, int]] = set()
         for raw in raw_cells:
             if not isinstance(raw, dict) or raw.get("x") is None or raw.get("y") is None:
@@ -250,7 +274,8 @@ class SplitSkill(Skill):
         if actor.position is None:
             raise ActionError("单位不在战场上。")
         destinations = battle.payload_positions(payload, "declared_clone_cells") or self.selected_destinations(battle, actor, payload)
-        if any(not battle.can_place_unit(self._clone_probe(actor), cell) for cell in destinations):
+        probe = self._placement_probe(actor)
+        if any(not battle.can_place_unit(probe, cell) for cell in destinations):
             battle.log(f"{actor.name} 的分身落点被占用，未能召唤。")
             return
         clones: list[StandardCloneSummon] = []

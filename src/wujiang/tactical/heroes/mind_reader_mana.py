@@ -101,7 +101,7 @@ class ManaMindReadSkill(Skill):
     def protected_allies(self, battle: Battle, actor: Unit, queued: QueuedAction) -> list[Unit]:
         if queued.source_player_id == actor.player_id or queued.action_type not in {"attack", "skill", "skill_effect"}:
             return []
-        return [battle.units[unit_id] for unit_id in dict.fromkeys(queued.target_unit_ids)
+        return [battle.units[unit_id] for unit_id in dict.fromkeys(queued.reaction_target_unit_ids)
                 if unit_id in battle.units and battle.units[unit_id].player_id == actor.player_id
                 and battle.units[unit_id].alive and not battle.units[unit_id].banished]
 
@@ -537,5 +537,8 @@ class ManaDamageSourceImmunity(Trait):
 
 class ManaNineMana(Trait):
     def __init__(self) -> None:
-        super().__init__("魔上限9", "此单位初始魔和魔上限均为9。")
+        super().__init__("魔上限9", "此单位魔上限为9；初始魔仍为基础魔能力值。")
+
+    def modify_stat(self, stat_name: str, value: float) -> float:
+        return 9.0 if stat_name == "mana" else value
 

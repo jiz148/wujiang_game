@@ -165,6 +165,14 @@ export function cellDirectionSelection(action) {
   return action?.preview?.selection?.mode === "cell_direction" ? action.preview.selection : null;
 }
 
+export function cellDirectionOptions(action, cell) {
+  const selection = cellDirectionSelection(action);
+  if (selection?.directions_by_cell && cell) {
+    return selection.directions_by_cell[positionKey(cell)] || [];
+  }
+  return selection?.directions || [];
+}
+
 export function directionOnlySelection(action) {
   return action?.preview?.selection?.mode === "direction_only" ? action.preview.selection : null;
 }
@@ -1159,7 +1167,7 @@ export function canCompleteTargetSelection() {
     const cell = stagedCellDirectionCell(action);
     const direction = stagedCellDirection(action);
     return Boolean(cell && direction && positionsToSet(action.preview?.cells || []).has(positionKey(cell))
-      && (cellDirectionSelection(action).directions || []).some((entry) =>
+      && cellDirectionOptions(action, cell).some((entry) =>
         Number(entry.dx) === direction.dx && Number(entry.dy) === direction.dy));
   }
   if (directionOnlySelection(action)) {

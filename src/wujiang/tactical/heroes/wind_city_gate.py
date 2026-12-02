@@ -145,7 +145,7 @@ class WindGateAssistedStatus(StatModifierStatus):
         self.applied_turn = applied_turn
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
-        if (self.owner is not None and ended_player_id == self.owner.player_id
+        if (self.owner is not None and battle.current_turn_unit() is self.owner
                 and battle.turn_number > self.applied_turn):
             self.owner.remove_status(self, battle)
 

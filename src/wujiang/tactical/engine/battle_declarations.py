@@ -145,6 +145,7 @@ class BattleDeclarationMixin:
             for key in ("attack_cost", "attack_power_override", "attack_bonus"):
                 queued_payload.pop(key, None)
             queued_payload.pop("attack_cells", None)
+            queued_payload.pop("restrict_area_attack_to_declared_targets", None)
             queued_payload.pop("single_hit_per_recipient", None)
             queued_payload.pop("allow_empty_attack_cell", None)
             queued_payload.pop("nuclear_rush_landing", None)
@@ -199,8 +200,12 @@ class BattleDeclarationMixin:
                     impact = Position(int(raw_impact["x"]), int(raw_impact["y"]))
                 from wujiang.tactical.engine.siege import is_siege_structure, structure_hit_by_impact
 
+                declared_area_targets = (queued_payload.get("declared_area_target_ids")
+                                         if queued_payload.get("restrict_area_attack_to_declared_targets") else None)
                 target_units = []
                 for unit in self.effect_units_at_cells(area_cells):
+                    if declared_area_targets is not None and unit.unit_id not in declared_area_targets:
+                        continue
                     if (
                         not affects_allies
                         and unit.player_id == actor.player_id
@@ -215,7 +220,9 @@ class BattleDeclarationMixin:
                     # The spreading effect explicitly targets enemies; the declared primary may be allied.
                     target_units = [unit for unit in target_units
                                     if unit.player_id != actor.player_id or unit.unit_id == primary.unit_id]
-                if not target_units and not queued_payload.get("allow_empty_attack_cell"):
+                if not target_units and (
+                    declared_area_targets is not None or not queued_payload.get("allow_empty_attack_cell")
+                ):
                     raise ActionError("攻击区域内没有有效目标。")
                 if separate:
                     target_units.sort(key=lambda unit: (unit.unit_id != primary.unit_id, unit.position.y, unit.position.x, unit.unit_id))
@@ -301,6 +308,9 @@ class BattleDeclarationMixin:
             if wrapped is not None:
                 return wrapped
             queued_payload.update(skill.queued_payload_metadata(self, actor, payload))
+            queued_payload.pop("target_cells_are_geometry_only", None)
+            if skill.target_cells_are_geometry_only:
+                queued_payload["target_cells_are_geometry_only"] = True
             queued_payload["target_mounted_rider_directly"] = any(
                 component.can_skill_target_mounted_rider_directly(self, actor, skill)
                 for component in actor.iter_components()
@@ -401,6 +411,10 @@ class BattleDeclarationMixin:
             Position(int(cell["x"]), int(cell["y"]))
             for cell in payload.get("source_target_cells", [])
         ]
+        live_source = getattr(self, "_reaction_trait_suppression_action", None)
+        checked_recipients = None
+        if live_source is not None and live_source.actor_id == payload["source_actor_id"]:
+            checked_recipients = live_source.immediate_reaction_recipient_ids
         return QueuedAction(
             action_type=payload.get("source_action_type", "attack"),
             actor_id=payload["source_actor_id"],
@@ -412,6 +426,7 @@ class BattleDeclarationMixin:
             source_player_id=payload.get("source_player_id"),
             hostile=bool(payload.get("source_hostile", True)),
             reaction_source_id=queued_action.reaction_source_id,
+            immediate_reaction_recipient_ids=checked_recipients,
         )
 
 

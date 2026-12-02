@@ -20,8 +20,9 @@ class DragonBreathDeclarationTests(unittest.TestCase):
         target = next(iter(battle.player_units(2)))
         leaver = create_hero("elite_soldier", 2)
         entrant = create_hero("elite_soldier", 2)
-        actor.position, target.position = Position(1, 2), Position(3, 2)
-        battle.add_unit(leaver, Position(3, 3))
+        contact_x = max(3, 1 + actor.footprint_width)
+        actor.position, target.position = Position(1, 2), Position(contact_x, 2)
+        battle.add_unit(leaver, Position(contact_x, 3))
         battle.add_unit(entrant, Position(7, 7))
         for unit in (target, leaver, entrant):
             unit.max_health = unit.current_hp = 10
@@ -32,10 +33,10 @@ class DragonBreathDeclarationTests(unittest.TestCase):
         return battle, actor, target, leaver, entrant
 
     def test_near_and_remote_breath_only_hit_declared_units_still_in_area(self):
-        for hero_code, skill_code, mode in (
-            ("excel_r292", "dragon_breath", "free"),
-            ("excel_r149", "remote_dragon_breath", None),
-        ):
+        spec = getattr(self, "audit_spec", None)
+        cases = [(spec["hero"], spec["skill"], "free" if spec["hero"] == "excel_r292" else None)] if spec else [
+            ("excel_r292", "dragon_breath", "free"), ("excel_r149", "remote_dragon_breath", None)]
+        for hero_code, skill_code, mode in cases:
             with self.subTest(hero=hero_code):
                 battle, actor, target, leaver, entrant = self.board(hero_code)
                 skill = actor.get_skill(skill_code)
@@ -52,8 +53,9 @@ class DragonBreathDeclarationTests(unittest.TestCase):
                 queued = battle.pending_chain.queued_action
                 self.assertEqual({target.unit_id, leaver.unit_id},
                                  set(queued.payload["declared_breath_target_ids"]))
+                entrance = leaver.position
                 leaver.position = Position(8, 8)
-                entrant.position = Position(3, 3)
+                entrant.position = entrance
                 for _ in range(30):
                     if battle.pending_chain is None:
                         break

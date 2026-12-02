@@ -23,12 +23,7 @@ def _aura_cells(battle: Battle, owner: Unit, radius: int) -> list[Position]:
 
 class PhoenixManaReserve(Trait):
     def __init__(self) -> None:
-        super().__init__("魔上限15", "初始魔与魔上限均为15。")
-
-    def bind(self, owner: Unit) -> "PhoenixManaReserve":
-        super().bind(owner)
-        owner.current_mana = 15.0
-        return self
+        super().__init__("魔上限15", "魔上限为15；初始魔仍为基础魔能力值。")
 
     def modify_stat(self, stat_name: str, value: float) -> float:
         return 15.0 if stat_name == "mana" else value
@@ -146,7 +141,7 @@ class PhoenixRebirthSkill(Skill):
             return -100.0
         enemies = [unit for unit in battle.effect_units_at_cells(_aura_cells(battle, actor, 7), ignore=actor)
                    if unit.player_id != actor.player_id]
-        return (28.0 + min(3, len(enemies)) * 30.0 if enemies else -30.0) - (25.0 if actor.current_mana < 3 else 0.0)
+        return (105.0 + min(3, len(enemies)) * 35.0 if enemies else -30.0) - (25.0 if actor.current_mana < 3 else 0.0)
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)

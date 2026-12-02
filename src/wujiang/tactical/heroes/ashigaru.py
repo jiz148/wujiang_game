@@ -27,7 +27,6 @@ class AshigaruSixClonesSkill(BirdSixClonesSkill):
 class AshigaruGatherSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
-    is_displacement_skill = True
     target_cells_are_geometry_only = True
     requires_direct_unit_target_line = False
 
@@ -42,7 +41,7 @@ class AshigaruGatherSkill(Skill):
         surrounding = {cell for body in battle.unit_cells(actor) for cell in battle.neighbors(body)}
         result = []
         for unit in battle.all_units():
-            if unit is actor or not present(unit) or not named_clan(unit):
+            if unit is actor or not named_clan(unit) or not battle.unit_can_be_selected(unit, actor=actor)[0]:
                 continue
             cells = sorted((cell for cell in surrounding
                             if cell != unit.position and battle.can_place_unit(unit, cell, mover=unit)),
@@ -112,15 +111,21 @@ class AshigaruGatherSkill(Skill):
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
         return {"declared_gather_placements": [
-            {"id": unit.unit_id, "x": cell.x, "y": cell.y}
+            {"id": unit.unit_id, "x": cell.x, "y": cell.y,
+             "source_cells": [source.to_dict() for source in battle.unit_cells(unit)]}
             for unit, cell in self.placements(battle, actor, payload)]}
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         declared = payload.get("declared_gather_placements") or payload.get("placements") or []
         for item in declared:
             target = battle.units.get(str(item.get("id") or ""))
+            if target is None or not battle.unit_can_be_selected(target, actor=actor)[0]:
+                continue
+            sources = battle.payload_positions(item, "source_cells")
+            if sources and set(sources).isdisjoint(battle.unit_cells(target)):
+                continue
             cell = Position(int(item["x"]), int(item["y"]))
-            if not present(target) or not battle.can_place_unit(target, cell, mover=target):
+            if not battle.can_place_unit(target, cell, mover=target):
                 continue
             checked = battle.validate_target(actor, target, action_name=self.name,
                                              is_skill=True, is_hostile=target.player_id != actor.player_id,
@@ -136,12 +141,26 @@ class AshigaruGatherSkill(Skill):
 
     def _value(self, battle: Battle, actor: Unit, unit: Unit, cell: Position) -> float:
         if unit.player_id != actor.player_id:
-            return -100.0
+            return self._enemy_placement_value(battle, actor, unit, cell)
         if unit.is_clone:
             return -15.0
         before = battle.distance_between_units(actor, unit)
         after = min((cell.distance_to(body) for body in battle.unit_cells(actor)), default=before)
         return 10.0 + max(0, before - after) * 8.0 + unit.level * 3.0
+
+    def _enemy_placement_value(self, battle: Battle, actor: Unit, target: Unit, cell: Position) -> float:
+        attack = {"attack_variant": "default"}
+        if (actor.cannot_attack or target.is_clone or target.magic_immunity or target.physical_immunity
+                or target.skill_non_damage_effects_blocked() or target.total_shields() > 0 or target.dodge_charges > 0
+                or not battle.basic_attack_resource_allowed(actor, attack)[0]
+                or battle.attack_target_allowed(actor, target, payload=attack)[0]):
+            return -100.0
+        in_range = any(origin.distance_to(landing) <= actor.targeting_range()
+                       and battle.cells_are_straight_aligned(origin, landing)
+                       for origin in battle.unit_cells(actor) for landing in battle.unit_cells_at(target, cell))
+        power = battle.basic_attack_preview_power(actor, attack)
+        damage = battle.damage_rule.calculate_damage(power, target.stat("defense"))
+        return 64.0 + target.level * 8.0 if in_range and damage >= target.current_hp else -100.0
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:

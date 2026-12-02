@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from wujiang.tactical.engine.core import ActionError, Position
+from wujiang.tactical.heroes.common import PassiveEvasionSkill
 from wujiang.tactical.heroes.registry import create_hero
 from wujiang.tactical.rooms.ai import build_skill_candidates, difficulty_profile
 from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
@@ -27,6 +28,11 @@ class R097EA(unittest.TestCase):
     def test_declared_area_erases_current_occupants_next_owner_turn(self):
         battle, actor, enemy, reserve = self.board()
         skill = actor.get_skill("hero_king_ea")
+        if "evasion" not in enemy.skill_map():
+            enemy.skills.append(PassiveEvasionSkill().bind(enemy))
+        enemy.current_mana = 2
+        self.assertFalse(skill.directly_damages_on_use())
+        self.assertIn("没有伤害", skill.description)
         cells = next(cells for cells in skill.patterns(battle, actor)
                      if enemy.position in cells
                      and actor.position not in cells
@@ -41,16 +47,21 @@ class R097EA(unittest.TestCase):
                         tendency_skill(battle, actor, action)):
             self.assertIsNotNone(payload)
             self.assertTrue(skill.can_use(battle, actor, payload)[0])
-        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
-                               "skill_code": skill.code,
-                               "cells": [cell.to_dict() for cell in cells]})
+        cast = {"type": "skill", "unit_id": actor.unit_id, "skill_code": skill.code,
+                "cells": [cell.to_dict() for cell in cells]}
+        self.assertFalse(battle.build_queued_action(cast).target_unit_ids)
+        battle.perform_action(cast)
+        self.assertIsNone(battle.pending_chain)
         partial.R097ConfirmedRules.settle(battle)
         field = next(effect for effect in battle.field_effects if effect.name == "EA消失区域")
         self.assertFalse(field.active)
         self.assertTrue(enemy.alive)
+        self.assertEqual(enemy.current_hp, enemy.max_health)
         battle.perform_action({"type": "end_turn"})
         self.assertTrue(enemy.alive)
         battle.perform_action({"type": "end_turn"})
+        self.assertIsNotNone(battle.pending_chain)
+        partial.R097ConfirmedRules.settle(battle)
         self.assertTrue(field.active)
         self.assertFalse(enemy.alive)
         self.assertNotIn(enemy.unit_id, battle.units)

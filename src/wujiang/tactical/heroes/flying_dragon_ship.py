@@ -567,7 +567,7 @@ class AddManaSkill(RecoverManaSkill):
         cost = actor.get_skill(str(payload.get("skill_code") or self.code)).mana_cost_for_payload(
             battle, actor, payload)
         room = max(0.0, target.max_mana() - target.current_mana + (cost if target is actor else 0))
-        gain = min(1.0, room)
+        gain = 1.0 if target.allow_unbounded_mana else min(1.0, room)
         return gain * 48.0 - cost * 18.0 if gain > (cost if target is actor else 0) else -1000.0
 
     def __init__(self) -> None:

@@ -32,13 +32,15 @@ class NizoBurstStatus(StatusEffect):
 
 
 class NizoJusticeStatus(StatusEffect):
+    extra_attack_actions = 2
+
     def __init__(self, turn_number: int) -> None:
         super().__init__("六武冢的正义执行", "本实际回合普攻次数+2；普攻被实际回避后最多恢复一次普通移动。")
         self.turn_number = turn_number
         self.extra_move_actions = 0
 
     def modify_attack_actions_per_turn(self, value: int) -> int:
-        return value + 2
+        return value + self.extra_attack_actions
 
     def modify_normal_move_actions_per_turn(self, value: int) -> int:
         return value + self.extra_move_actions
@@ -117,8 +119,8 @@ class NizoJusticeSkill(NizoWeatherSkill):
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         if actor.has_status("六武冢的正义执行"):
             return -100.0
-        remaining = actor.attack_actions_per_turn() - actor.attacks_used
-        if remaining <= 0:
+        remaining = actor.attack_actions_per_turn() + NizoJusticeStatus.extra_attack_actions - actor.attacks_used
+        if actor.cannot_attack or remaining <= 0:
             return -30.0
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
         nearest = min((battle.distance_between_units(actor, enemy) for enemy in enemies), default=99)

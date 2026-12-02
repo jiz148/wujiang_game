@@ -14,10 +14,15 @@ from wujiang.tactical.heroes.common import (
 from wujiang.tactical.heroes.hot_blood_trident import FlameChargeSkill
 from wujiang.tactical.heroes.mechanics.dragon_breath import RemoteDragonBreathSkill
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
+from wujiang.tactical.heroes.mechanics.sunny_weather import SunnyWeatherEffect
 
 
 def _present(unit: Unit | None) -> bool:
     return bool(unit is not None and unit.alive and not unit.banished and unit.position is not None)
+
+
+def _is_fire_attribute(unit: Unit) -> bool:
+    return unit.attribute in {"火", "炎"}
 
 
 class BlazeBreathSkill(RemoteDragonBreathSkill):
@@ -55,6 +60,9 @@ class BlazeBreathSkill(RemoteDragonBreathSkill):
             cells = self.chosen_cells(battle, actor, payload)
         except (ActionError, KeyError, TypeError, ValueError):
             return -1000.0
+        base_power = actor.stat("attack")
+        sunny_bonus = sum(field.attack_power_delta(battle, actor)
+                          for field in battle.field_effects if isinstance(field, SunnyWeatherEffect))
         score = -18.0
         for unit in battle.effect_units_at_cells(cells, ignore=actor):
             if unit.magic_immunity:
@@ -62,8 +70,10 @@ class BlazeBreathSkill(RemoteDragonBreathSkill):
             if unit.total_shields() > 0:
                 value = 22.0
             else:
-                power = actor.stat("attack") + max(
+                power = base_power + max(
                     0, battle.unit_hit_count_for_cells(unit, cells) - 1)
+                if power > 0:
+                    power = max(0.0, power + sunny_bonus)
                 value = min(unit.current_hp, battle.damage_rule.calculate_damage(
                     power, unit.stat("defense"))) * (125.0 if not unit.is_summon else 65.0)
             score += value if unit.player_id != actor.player_id else -1.5 * value
@@ -79,6 +89,8 @@ class BlazeBreathSkill(RemoteDragonBreathSkill):
 
 
 class BlazingChargeSkill(FlameChargeSkill):
+    resolves_from_current_position = True
+
     def __init__(self) -> None:
         super().__init__()
         self.code = "blazing_charge"
@@ -99,7 +111,7 @@ class BlazingChargeSkill(FlameChargeSkill):
 def _resolve_vortex_damage(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
     target = battle.units.get(str(queued.payload.get("vortex_target_id") or ""))
     area = {Position(**cell) for cell in queued.payload.get("vortex_area", [])}
-    if not _present(target) or target.attribute == "炎":
+    if not _present(target) or _is_fire_attribute(target):
         return
     if not any(cell in area for cell in battle.unit_cells(target)):
         return
@@ -148,7 +160,7 @@ class FireVortexField(BattleFieldEffect):
         source = battle.units.get(self.source_id)
         if source is not None:
             for unit in battle.current_turn_bundle_units():
-                if (_present(unit) and unit.attribute != "炎"
+                if (_present(unit) and not _is_fire_attribute(unit)
                         and any(cell in self.area for cell in battle.unit_cells(unit))):
                     battle.queue_skill_effect_action(
                         actor=source, display_name="火焰漩涡", effect_code="fire_vortex",
@@ -175,8 +187,7 @@ class FireVortexSkill(Skill):
         )
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
-        return [cells for cells in remote_rectangle_patterns(
-            battle, actor, 6, 6, attack_range=3) if len(cells) == 36]
+        return [cells for cells in remote_rectangle_patterns(battle, actor, 6, 6) if len(cells) == 36]
 
     def chosen_cells(self, battle: Battle, actor: Unit,
                      payload: dict[str, Any]) -> list[Position]:
@@ -237,7 +248,7 @@ class FireVortexSkill(Skill):
             return -1000.0
         score = -18.0
         for unit in battle.effect_units_at_cells(cells):
-            if unit.attribute == "炎":
+            if _is_fire_attribute(unit):
                 continue
             value = 54.0 if not unit.is_summon else 30.0
             score += value if unit.player_id != actor.player_id else -1.5 * value

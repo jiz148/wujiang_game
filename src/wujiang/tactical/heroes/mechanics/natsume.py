@@ -210,9 +210,9 @@ class NatsumeWindWallSkill(Skill):
                             committed: bool = False) -> list[HeroUnit]:
         if queued_action.action_type not in {"attack", "skill", "skill_effect"}:
             return []
-        threatened = battle.effect_units_at_cells(queued_action.target_cells)
+        threatened = battle.effect_units_at_cells(queued_action.reaction_target_cells)
         if not threatened:
-            threatened = battle.effect_units([battle.units[uid] for uid in queued_action.target_unit_ids if uid in battle.units])
+            threatened = [battle.units[uid] for uid in queued_action.reaction_target_unit_ids if uid in battle.units]
         result = []
         for unit in threatened:
             if (unit.player_id != actor.player_id or not battle.unit_can_be_selected(unit, actor=actor)[0]

@@ -55,18 +55,21 @@ class SpearClanGuardTrait(ClanGuardTraitBase):
                 and battle is not None and clan_neighbors(battle, owner) else value)
 
 
+def _rush_recipients(battle: Battle, actor: Unit, queued: QueuedAction) -> list[Unit]:
+    declared = set(queued.target_unit_ids)
+    return [target for target in battle.effect_units_at_cells(queued.target_cells)
+            if target.unit_id in declared and target.player_id != actor.player_id and present(target)]
+
+
 def _resolve_rush_hit(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
     if not present(actor):
         return
-    cells = battle.payload_positions(queued.payload, "attack_cells")
-    for target in battle.effect_units_at_cells(cells):
-        if target.player_id == actor.player_id or not present(target):
-            continue
+    for target in _rush_recipients(battle, actor, queued):
         battle.resolve_attack_damage(
             actor, target, action_name="六武冢的速攻",
             tags={"spear_rush", "area_attack"},
             payload={"queued_resolution": True, "reaction_attack": True,
-                     "attack_cells": positions_to_dict(cells),
+                     "attack_cells": positions_to_dict(queued.target_cells),
                      "area_attack": True, "single_hit_per_recipient": True})
 
 
@@ -86,10 +89,10 @@ class SpearRushSkill(Skill):
             actor, max_distance=6)
 
     def aim(self, battle: Battle, actor: Unit,
-            payload: dict[str, Any]) -> tuple[Position, list[Position]]:
+            payload: dict[str, Any], *, landings: list[Position] | None = None) -> tuple[Position, list[Position]]:
         landing = payload_position(payload)
         direction = payload_direction(payload)
-        if landing not in self.landings(battle, actor):
+        if landing not in (self.landings(battle, actor) if landings is None else landings):
             raise ActionError("速攻落格不在六格合法位移内。")
         cells = _spear_cells(battle, landing, direction)
         if not cells:
@@ -101,25 +104,32 @@ class SpearRushSkill(Skill):
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if not self.landings(battle, actor):
+        landings = self.landings(battle, actor)
+        if not landings:
             return False, "速攻没有合法落格。"
         if payload is not None and ("x" in payload or "direction" in payload):
             try:
-                self.aim(battle, actor, payload)
+                self.aim(battle, actor, payload, landings=landings)
             except (ActionError, KeyError, TypeError, ValueError) as exc:
                 return False, str(exc)
         return True, ""
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         landings = self.landings(battle, actor)
+        directions = [{"dx": dx, "dy": dy, "label": f"{dx:+d},{dy:+d}"} for dx, dy in ALL_DIRECTIONS]
+        allowed_directions = {
+            f"{landing.x},{landing.y}": [direction for direction in directions if battle.in_bounds(
+                landing.offset(direction["dx"], direction["dy"]))]
+            for landing in landings
+        }
         return {"cells": positions_to_dict(landings), "target_unit_ids": [],
                 "secondary_cells": positions_to_dict(sorted({cell for landing in landings
                                                               for direction in ALL_DIRECTIONS
                                                               for cell in _spear_cells(battle, landing, direction)},
                                                              key=lambda cell: (cell.y, cell.x))),
                 "requires_target": True,
-                "selection": {"mode": "cell_direction", "directions": [
-                    {"dx": dx, "dy": dy, "label": f"{dx:+d},{dy:+d}"} for dx, dy in ALL_DIRECTIONS]}}
+                "selection": {"mode": "cell_direction", "directions": directions,
+                              "directions_by_cell": allowed_directions}}
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
@@ -129,6 +139,12 @@ class SpearRushSkill(Skill):
                                      payload: dict[str, Any]) -> list[Unit]:
         return []
 
+    def committed_effect_covers_target(self, battle: Battle, actor: Unit, queued_action: QueuedAction,
+                                       target: Unit) -> bool | None:
+        if queued_action.payload.get("effect_code") != "spear_rush_hit":
+            return None
+        return not target.physical_immunity and target in _rush_recipients(battle, actor, queued_action)
+
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
@@ -137,7 +153,18 @@ class SpearRushSkill(Skill):
                 if _spear_cells(battle, landing, (dx, dy))]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
-        return self.ai_payload_candidates(context.battle, context.actor, context.action)
+        battle, actor = context.battle, context.actor
+        payloads = self.ai_payload_candidates(battle, actor, context.action)
+        if len(payloads) > 64:
+            # The standard candidate builder trims the raw list to 64 before scoring.
+            # Rank legal lines first so a useful six-step landing can reach that scoring pass.
+            def value(payload: dict[str, Any]) -> float:
+                landing = payload_position(payload)
+                cells = _spear_cells(battle, landing, payload_direction(payload))
+                return self._line_value(battle, actor, landing, cells)
+
+            payloads.sort(key=value, reverse=True)
+        return payloads
 
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
@@ -145,14 +172,16 @@ class SpearRushSkill(Skill):
             landing, cells = self.aim(battle, actor, payload)
         except (ActionError, KeyError, TypeError, ValueError):
             return -1000.0
+        return self._line_value(battle, actor, landing, cells)
+
+    @staticmethod
+    def _line_value(battle: Battle, actor: Unit, landing: Position, cells: list[Position]) -> float:
         value = -35.0
         for target in battle.effect_units_at_cells(cells):
-            if target.player_id == actor.player_id or not present(target):
+            if target.player_id == actor.player_id or not present(target) or target.physical_immunity:
                 continue
             damage = battle.damage_rule.calculate_damage(actor.stat("attack"), target.stat("defense"))
-            if target.physical_immunity or target.total_shields():
-                damage = 0.0
-            value += min(target.current_hp, damage * 4.0) * 220.0
+            value += min(target.current_hp, damage * max(0, 4 - target.total_shields())) * 220.0
         if actor.position is not None:
             value -= min(12.0, landing.distance_to(actor.position) * 2.0)
         return value if value > 0 else -1000.0
@@ -195,7 +224,15 @@ class SpearDanceSkill(Skill):
     def __init__(self) -> None:
         super().__init__("spear_dance", "收枪舞步",
                          "每本人轮一次；主动或连锁移动最多3格，普攻次数+1至下一本人轮结束。",
-                         max_uses_per_turn=1, timing="instant", target_mode="cell")
+                         max_uses_per_turn=1, target_mode="cell")
+
+    @property
+    def reaction_timing(self) -> str:
+        return "passive"
+
+    @property
+    def reaction_chain_speed(self) -> int:
+        return 2
 
     def landings(self, battle: Battle, actor: Unit) -> list[Position]:
         return [] if actor.cannot_move or actor.position is None else battle.reachable_positions(
@@ -236,10 +273,13 @@ class SpearDanceSkill(Skill):
             landing = payload_position(payload)
         except (KeyError, TypeError, ValueError):
             return -1000.0
-        if landing not in self.landings(battle, actor) or actor.attacks_used >= actor.attack_actions_per_turn():
+        extra_attack = not actor.has_status("收枪舞步加攻")
+        if (landing not in self.landings(battle, actor) or actor.cannot_attack
+                or actor.attacks_used >= actor.attack_actions_per_turn() + extra_attack):
             return -1000.0
-        close_enemy = any(present(target) and landing.distance_to(target.position) <= 2
-                          for target in battle.enemy_units(actor.player_id))
+        cells = [cell for direction in ALL_DIRECTIONS for cell in _spear_cells(battle, landing, direction)]
+        close_enemy = any(target.player_id != actor.player_id and present(target) and not target.physical_immunity
+                          for target in battle.effect_units_at_cells(cells))
         return 155.0 if close_enemy else -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
@@ -270,6 +310,8 @@ class SpearDanceSkill(Skill):
             return ok, reason
         if queued_action.source_player_id == actor.player_id or not self.landings(battle, actor):
             return False, "只能在敌方行动连锁中移动。"
+        if actor.unit_id not in queued_action.reaction_target_unit_ids:
+            return False, "只能在自身受敌方动作影响时连锁。"
         return True, ""
 
     def can_react_with_payload(self, battle: Battle, actor: Unit,
@@ -298,7 +340,7 @@ class SpearDanceSkill(Skill):
             self, battle: Battle, actor: Unit,
             queued_action: QueuedAction) -> list[tuple[float, dict[str, Any]]]:
         if (not self.can_react_to(battle, actor, queued_action)[0]
-                or actor.unit_id not in queued_action.target_unit_ids):
+                or actor.unit_id not in queued_action.reaction_target_unit_ids):
             return []
         source = battle.units.get(queued_action.actor_id)
         scored = []
