@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextvars import copy_context
+from functools import cache
 from typing import Any, Callable, Protocol
 from typing import Any, Callable, Iterable, Optional
 from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
@@ -43,16 +45,30 @@ class AISkillEntryScoring:
 
     def alexander_expected_swap_value(self, battle: Battle, actor: Unit) -> float:
         """Price the mandatory post-attack swap before spending an attack."""
-        from wujiang.tactical.heroes.mechanics.gladiator_core import gladiator_swap, gladiator_swap_destinations
+        from wujiang.tactical.heroes.mechanics.alexander import AlexanderAfterAttackSwapTrait
+        from wujiang.tactical.heroes.mechanics.gladiator_core import gladiator_swap
+        from wujiang.tactical.rooms.ai_decisions import (
+            _coarse_position_value, _directly_related_positions, _position_reach,
+        )
 
-        allies = [unit for unit in battle.player_units(actor.player_id)
-                  if unit.unit_id != actor.unit_id and unit.alive and not unit.banished
-                  and gladiator_swap_destinations(battle, actor, unit, via_skill=False) is not None]
+        allies = AlexanderAfterAttackSwapTrait.legal_allies(battle, actor)
         if not allies:
             return 0.0
         units = list(battle.player_units(actor.player_id))
-        before_positions = {unit.unit_id: self.services.reviewed_r17_position_value(battle, actor, unit) for unit in units}
+        originals = {unit.unit_id: unit for unit in units}
+        original_geometry = _position_reach(battle, battle.all_units())
+        original_context = copy_context()
+        before_immunity = {unit.unit_id: unit.magic_immunity for unit in units}
         before_magic = {unit.unit_id: self.services.alexander_magic_coverage_value(battle, actor, unit) for unit in units}
+
+        @cache
+        def original_position(unit_id: str) -> float:
+            return original_context.run(self.services.reviewed_r17_position_value, battle, actor, originals[unit_id])
+
+        @cache
+        def original_coarse_position(unit_id: str) -> float:
+            return _coarse_position_value(original_geometry, unit_id)
+
         best = -1000.0
         for ally in allies:
             with ai_probe_rollback(battle):
@@ -60,10 +76,30 @@ class AISkillEntryScoring:
                 if not gladiator_swap(battle, actor, ally, skill_code="alexander_attack_swap", via_skill=False):
                     continue
                 value = self.services.r23_action_delta(actor, before_state)
-                value += sum((self.services.reviewed_r17_position_value(battle, actor, unit) - before_positions[unit.unit_id]) * 0.65
-                             + self.services.alexander_magic_coverage_value(battle, actor, unit) - before_magic[unit.unit_id]
+                geometry = _position_reach(battle, battle.all_units())
+                affected = {actor.unit_id, ally.unit_id}
+                affected.update(unit_id for unit_id in original_geometry.keys() | geometry.keys()
+                                if original_geometry.get(unit_id) != geometry.get(unit_id))
+                affected.update(
+                    unit_id for unit_id, (unit, hp, mana, shields, dodges, alive, _) in before_state.items()
+                    if (hp, mana, shields, dodges, alive) != (
+                        unit.current_hp, unit.current_mana, unit.total_shields(), unit.dodge_charges, unit.alive)
+                )
+                affected.update(unit.unit_id for unit in units if unit.magic_immunity != before_immunity[unit.unit_id])
+                scope = (_directly_related_positions(original_geometry, affected)
+                         | _directly_related_positions(geometry, affected))
+                after_positions = {
+                    unit.unit_id: self.services.reviewed_r17_position_value(battle, actor, unit)
+                    for unit in units if unit.unit_id in scope
+                }
+                value += sum(self.services.alexander_magic_coverage_value(battle, actor, unit) - before_magic[unit.unit_id]
                              for unit in units)
-                best = max(best, value)
+
+            value += 0.65 * sum(position - original_position(unit_id)
+                                for unit_id, position in after_positions.items())
+            value += 0.65 * sum(_coarse_position_value(geometry, unit_id) - original_coarse_position(unit_id)
+                                for unit_id in originals if unit_id not in scope)
+            best = max(best, value)
         return max(-100.0, min(100.0, best)) if best > -1000.0 else 0.0
 
 
@@ -76,8 +112,23 @@ class AISkillEntryScoring:
                    and battle.distance_between_units(enemy, ally) <= enemy.normal_move_distance() + enemy.targeting_range()]
         if not threats:
             return 0.0
-        return min(48.0, max(min(ally.current_hp, self.services.estimate_damage(battle, ally, enemy.stat("attack"))) * 80.0
-                               for enemy in threats))
+        ally_cells = set(battle.unit_cells(ally))
+        value = 0.0
+        for enemy in threats:
+            damage = self.services.estimate_damage(battle, ally, enemy.stat("attack"))
+            pressure = min(48.0, min(ally.current_hp, damage) * 80.0)
+            if actor.hero_code == "excel_r194" and damage >= ally.current_hp:
+                # The ordinary HP utility is capped by remaining HP. For a
+                # payable Pierce on the current grid, also value the saved unit.
+                for code in ("pierce", "chess_synergy_pierce"):
+                    skill = enemy.skill_map().get(code)
+                    if (skill is not None and skill.cooldown_remaining == 0
+                            and enemy.can_pay_mana(skill.mana_cost)
+                            and any(not ally_cells.isdisjoint(line) for line in skill.patterns(battle, enemy))):
+                        pressure += 90.0
+                        break
+            value = max(value, pressure)
+        return value
 
 
 

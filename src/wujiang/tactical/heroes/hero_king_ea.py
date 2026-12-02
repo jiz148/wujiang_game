@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, BattleFieldEffect, Position, Skill, Unit,
+    ActionError, Battle, BattleFieldEffect, Position, QueuedAction, Skill, Unit,
 )
 from wujiang.tactical.heroes.common import (
     match_payload_pattern, pattern_selection_preview, pattern_signature,
@@ -14,11 +14,19 @@ from wujiang.tactical.heroes.common import (
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
 
 
+def _resolve_ea_erasure(battle: Battle, actor: Unit, action: QueuedAction) -> None:
+    field = next((effect for effect in battle.field_effects
+                  if isinstance(effect, HeroKingEAField)
+                  and effect.component_id == action.payload.get("ea_field_id")), None)
+    if field is not None and not field.active:
+        field.activate(battle, actor)
+
+
 class HeroKingEAField(BattleFieldEffect):
     """Keep the missing cells and erased bodies out of later interactions."""
 
     def __init__(self, source_id: str, cells: list[Position]) -> None:
-        super().__init__("EA消失区域", "下个施术者本人回合开始时，该区域及其中单位永久消失。")
+        super().__init__("EA消失区域", "没有伤害；下个施术者本人回合开始时，该区域及其中单位永久消失。")
         self.source_unit_id = source_id
         self.cells = tuple(cells)
         self.active = False
@@ -39,14 +47,25 @@ class HeroKingEAField(BattleFieldEffect):
     def on_turn_start(self, battle: Battle, active_unit: Unit | None) -> None:
         if self.active or active_unit is None or active_unit.unit_id != self.source_unit_id:
             return
+        battle.queue_skill_effect_action(
+            actor=active_unit, display_name="EA区域消失", effect_code="ea_erasure",
+            payload={"ea_field_id": self.component_id, "ignore_shield": True, "ignore_magic_immunity": True,
+                     "refresh_cell_targets": True},
+            target_units=self.occupants(battle), target_cells=list(self.cells),
+            include_cell_units=False, effect_resolver=_resolve_ea_erasure,
+        )
+
+    def occupants(self, battle: Battle) -> list[Unit]:
+        return [unit for unit in battle.all_units()
+                if unit.alive and not unit.banished and unit.position is not None
+                and set(battle.unit_cells(unit)).intersection(self.cells)]
+
+    def activate(self, battle: Battle, actor: Unit) -> None:
         self.active = True
-        victims = [unit for unit in battle.all_units()
-                   if unit.alive and not unit.banished and unit.position is not None
-                   and set(battle.unit_cells(unit)).intersection(self.cells)]
         battle.blocked_cells.update((cell.x, cell.y) for cell in self.cells)
         battle.log_public_event("EA区域永久消失，范围内单位彻底离开战场。",
-                                source=active_unit)
-        battle.erase_units_permanently(victims, source=active_unit)
+                                source=actor)
+        battle.erase_units_permanently(self.occupants(battle), source=actor)
 
     def on_unit_destruction_finalized(self, battle: Battle, destroyed_unit: Unit,
                                       source_unit_id: str | None) -> None:
@@ -63,11 +82,15 @@ class HeroKingEASkill(Skill):
     is_ultimate = True
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
         super().__init__("hero_king_ea", "EA",
-                         "本场一次；选6×6区域，下个本人回合开始时区域永久消失，其中单位被破坏且不可复活。",
+                         "本场一次；没有伤害；选6×6区域，下个本人回合开始时区域永久消失，其中单位被破坏且不可复活。",
                          max_uses_per_battle=1, target_mode="cell")
+
+    def directly_damages_on_use(self) -> bool:
+        return False
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         patterns = remote_rectangle_patterns(battle, actor, 6, 6)
@@ -105,10 +128,6 @@ class HeroKingEASkill(Skill):
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
         return self.chosen_cells(battle, actor, payload)
-
-    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Unit]:
-        return list(battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload)))
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:

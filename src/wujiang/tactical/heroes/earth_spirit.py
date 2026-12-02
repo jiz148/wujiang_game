@@ -41,15 +41,19 @@ class EarthPointTrait(SpiritPointTrait):
 class RockSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
-        super().__init__("spirit_rock", ROCK, "在合法指定格放置不阻挡移动的残岩。", target_mode="cell")
+        super().__init__("spirit_rock", ROCK, "在范内合法格放置不阻挡移动的残岩。", target_mode="cell")
+
+    def cell_available(self, battle: Battle, actor: Unit, cell: Position) -> bool:
+        return (cell != actor.position
+                and battle.can_place_unit(actor, cell, ignore=actor, mover=actor)
+                and _rock_at(battle, cell) is None)
 
     def cells(self, battle: Battle, actor: Unit) -> list[Position]:
-        return [cell for y in range(battle.height) for x in range(battle.width)
-                if (cell := Position(x, y)) != actor.position
-                and battle.can_place_unit(actor, cell, ignore=actor, mover=actor)
-                and _rock_at(battle, cell) is None]
+        return [cell for cell in battle.cells_within_distance(actor, actor.targeting_range())
+                if self.cell_available(battle, actor, cell)]
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -63,6 +67,11 @@ class RockSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cell = payload_position(payload)
+        if (not self.cell_available(battle, actor, cell)
+                or (not battle.is_declared_resolution(actor, payload, {"skill", "reaction_skill"})
+                    and battle.unit_distance_to_cell(actor, cell) > actor.targeting_range())):
+            battle.log_public_event("残岩放置格已经失效。", source=actor)
+            return
         battle.add_field_effect(SpiritRemnant(ROCK, actor.unit_id, cell), source=actor)
         battle.log_public_event(f"{actor.name} 在({cell.x},{cell.y})放置残岩。", source=actor)
 

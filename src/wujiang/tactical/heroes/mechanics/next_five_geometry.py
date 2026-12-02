@@ -52,11 +52,19 @@ def nearby_rectangle_patterns(
     height: int,
 ) -> list[list[Position]]:
     actor_cells = battle.unit_cells(actor)
+    if not actor_cells:
+        return []
     actor_keys = {position_key(cell) for cell in actor_cells}
     patterns: list[list[Position]] = []
     seen: set[tuple[tuple[int, int], ...]] = set()
-    for start_x in range(1 - width, battle.width):
-        for start_y in range(1 - height, battle.height):
+    # A qualifying rectangle must include a cell at most one step from
+    # the body. Keep edge-clipped origins and the original traversal order.
+    first_x = max(1 - width, min(cell.x for cell in actor_cells) - width)
+    last_x = min(battle.width - 1, max(cell.x for cell in actor_cells) + 1)
+    first_y = max(1 - height, min(cell.y for cell in actor_cells) - height)
+    last_y = min(battle.height - 1, max(cell.y for cell in actor_cells) + 1)
+    for start_x in range(first_x, last_x + 1):
+        for start_y in range(first_y, last_y + 1):
             cells: list[Position] = []
             touches_actor = False
             for dx in range(width):
@@ -67,7 +75,7 @@ def nearby_rectangle_patterns(
                     if position_key(cell) in actor_keys:
                         continue
                     cells.append(cell)
-                    if actor_cells and battle.unit_distance_to_cell(actor, cell) <= 1:
+                    if battle.unit_distance_to_cell(actor, cell) <= 1:
                         touches_actor = True
             if not cells or not touches_actor:
                 continue

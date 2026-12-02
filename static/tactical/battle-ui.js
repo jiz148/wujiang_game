@@ -1,6 +1,6 @@
 // Battle screen rendering: board, units, action panel and log.
 import { $ } from '../core/dom.js';
-import { directionOnlySelection, stagedDirectionOnly } from '../tactical/targeting.js';
+import { cellDirectionOptions, directionOnlySelection, stagedDirectionOnly } from '../tactical/targeting.js';
 import { applyBoardCamera, boardBasePixels, clampBoardZoom } from '../core/events.js';
 import { activeBundles, activeOccupantAt, allUnits, backstepFollowUpTargetIds, boardPieceZIndex, boardUnits, bundleFor, canInteract, currentRespawnPrompt, hasBattle, hasRoom, hoveredUnit, inspectBoardUnit, inspectedUnit, isAiTakeover, isChainMode, isDamageChoiceMode, isGameOver, isReplayMode, isRespawnMode, selectedUnit, stagedBackstepRetreatCell, stagedTarget, unitById, unitFootprintBounds, unitHasLargeFootprint, unitOccupiedCells, unitsAtCell, viewerPlayerId, viewerTeamId, visibleUnitAt } from '../core/net.js';
 import { render } from '../core/render.js';
@@ -381,7 +381,7 @@ function renderBoardAlert() {
   if (action && cellDirectionSelection(action)) {
     const cell = stagedCellDirectionCell(action);
     const direction = stagedCellDirection(action);
-    const buttons = (cellDirectionSelection(action).directions || []).map((entry) => {
+    const buttons = cellDirectionOptions(action, cell).map((entry) => {
       const selected = direction && direction.dx === Number(entry.dx) && direction.dy === Number(entry.dy);
       return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}" data-cell-direction-dx="${entry.dx}" data-cell-direction-dy="${entry.dy}">${entry.label || `${entry.dx},${entry.dy}`}</button>`;
     }).join("");

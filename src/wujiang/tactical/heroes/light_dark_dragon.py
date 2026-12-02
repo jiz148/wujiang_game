@@ -94,7 +94,7 @@ class DivineLightSkill(Skill):
         return False, "神光只能在其他单位施技的连锁窗口使用。"
 
     def _protected(self, battle: Battle, actor: Unit, queued: QueuedAction) -> list[Unit]:
-        return [battle.units[unit_id] for unit_id in dict.fromkeys(queued.target_unit_ids)
+        return [battle.units[unit_id] for unit_id in dict.fromkeys(queued.reaction_target_unit_ids)
                 if unit_id in battle.units and _present(battle.units[unit_id])
                 and battle.units[unit_id].player_id == actor.player_id]
 

@@ -9,9 +9,11 @@ from wujiang.tactical.engine.core import (
     Position, QueuedAction, Skill, Stats, StatusEffect, Trait, Unit,
 )
 from wujiang.tactical.heroes.base import AbstractHero
-from wujiang.tactical.heroes.common import payload_target_unit, positions_to_dict
+from wujiang.tactical.heroes.common import (
+    match_payload_pattern, pattern_selection_preview, payload_target_unit, positions_to_dict,
+)
 from wujiang.tactical.heroes.mechanics.guardian_spirit import SummonGuardianSkill
-from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
+from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS, square_around_cells
 
 
 def _present(unit: Unit | None) -> bool:
@@ -19,16 +21,13 @@ def _present(unit: Unit | None) -> bool:
 
 
 class SpiralStarStatus(StatusEffect):
-    provided_flags = ("magic_immunity", "physical_immunity")
+    provided_flags = ("physical_immunity",)
+
     def __init__(self) -> None:
         super().__init__("螺旋星", "魔免与物免；每个本人轮末直接失去1/4最大血量。")
-        self.previous_magic = False
 
-    def bind(self, owner: Unit) -> SpiralStarStatus:
-        super().bind(owner)
-        self.previous_magic = bool(getattr(owner, "_base_magic_immunity", False))
-        owner.magic_immunity = True
-        return self
+    def grants_magic_immunity_to(self, battle: Battle, unit: Unit) -> bool:
+        return unit is self.owner
 
     def grants_physical_immunity_to(self, battle: Battle, unit: Unit) -> bool:
         return unit is self.owner
@@ -41,17 +40,8 @@ class SpiralStarStatus(StatusEffect):
         owner.current_hp = max(0.0, owner.current_hp - spent)
         battle.log_public_event(f"{owner.name} 的螺旋星消耗了 {spent:g} 点生命。", source=owner, target=owner)
         if owner.current_hp <= 0:
+            owner.alive = False
             battle.cleanup_dead_units()
-
-    def on_removed(self, battle: Battle) -> None:
-        owner = self.owner
-        if owner is not None:
-            from wujiang.tactical.heroes.common import MagicImmunityStatus
-            owner.magic_immunity = self.previous_magic or any(
-                status is not self and (isinstance(status, MagicImmunityStatus)
-                                        or "magic_immunity" in getattr(status, "provided_flags", ()))
-                for status in owner.statuses)
-
 
 class SpiralStarSkill(Skill):
     ai_payload_value_owned = True
@@ -79,6 +69,9 @@ class SpiralStarSkill(Skill):
         if not self.can_use(battle, actor, payload)[0]:
             return -1000.0
         if actor.has_status("螺旋星"):
+            if actor.current_hp <= actor.max_health / 4:
+                # Any other ordinary action forfeits the last chance to prevent the self-cost.
+                return 1000.0
             return 36.0 if actor.current_hp <= actor.max_health * 0.4 else -15.0
         threats = [enemy for enemy in battle.enemy_units(actor.player_id)
                    if _present(enemy) and battle.distance_between_units(actor, enemy)
@@ -176,6 +169,10 @@ class DaoNebulaSkill(Skill):
                 "target_unit_ids": [target.unit_id for target in targets],
                 "secondary_cells": [], "requires_target": True}
 
+    def ignores_shield_for_payload(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> bool:
+        # Marking opens the piercing declaration's reaction window without spending a shield.
+        return True
+
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
         if target is None or target.player_id == actor.player_id or target.magic_immunity:
@@ -243,6 +240,52 @@ class DaoSwordAttackRenewal(Trait):
             actor.move_used = False
 
 
+class DaoSwordLineAttack(Trait):
+    def __init__(self) -> None:
+        super().__init__("剑两格普攻", "从普攻范内选起点，再选相邻格。到棋盘边缘时可截成一格。")
+
+    def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
+        body = battle.unit_cells(actor)
+        starts = sorted(square_around_cells(battle, body, radius=actor.targeting_range()),
+                        key=lambda cell: (cell.y, cell.x))
+        patterns = []
+        for start in starts:
+            if start in body or not any(battle.cells_are_straight_aligned(origin, start) for origin in body):
+                continue
+            clipped = False
+            for dx, dy in ALL_DIRECTIONS:
+                end = start.offset(dx, dy)
+                if not battle.in_bounds(end):
+                    clipped = True
+                elif end not in body:
+                    patterns.append([start, end])
+            if clipped:
+                patterns.append([start])
+        return patterns
+
+    def basic_attack_area_cells(self, battle: Battle, actor: Unit,
+                                payload: dict[str, Any] | None = None) -> list[Position] | None:
+        if actor is not self.owner or not payload or payload.get("counter") or payload.get("reaction_attack"):
+            return None
+        if "cells" not in payload and payload.get("type") != "attack":
+            return None
+        if "cells" not in payload:
+            raise ActionError("请选择剑的普攻起点和相邻格。")
+        return match_payload_pattern(payload, self.patterns(battle, actor), require_order=True)
+
+    def basic_attack_preview(self, battle: Battle, actor: Unit,
+                             payload: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        if actor is not self.owner or (payload or {}).get("counter") or (payload or {}).get("reaction_attack"):
+            return None
+        patterns = self.patterns(battle, actor)
+        preview = pattern_selection_preview(patterns, ordered=True)
+        recipients = battle.effect_units_at_cells([cell for pattern in patterns for cell in pattern], ignore=actor)
+        preview.update(target_unit_ids=[unit.unit_id for unit in recipients
+                                        if battle.unit_can_be_selected(unit, actor=actor)[0]],
+                       requires_target=True, secondary_cells=[])
+        return preview
+
+
 class DaoSword(AbstractHero):
     hero_code = "dao_sword"
     hero_name = "剑"
@@ -250,31 +293,31 @@ class DaoSword(AbstractHero):
     attribute = "风"
     race = "剑"
     level = 1
-    base_stats = Stats(attack=4, defense=999, speed=4, attack_range=2, mana=0)
+    base_stats = Stats(attack=4, defense=999, speed=4, attack_range=1, mana=0)
     raw_skill_text = ""
-    raw_trait_text = "攻击3次；普攻重置移动；与召唤者行动互斥。"
+    raw_trait_text = "范内选起点的连续两格普攻，棋边可截；攻击3次；普攻重置移动；与召唤者行动互斥。"
 
-    def __init__(self, player_id: int) -> None:
-        super().__init__(player_id, is_summon=True)
+    def __init__(self, player_id: int, *, unit_id: str | None = None) -> None:
+        super().__init__(player_id, unit_id=unit_id, is_summon=True)
         self.base_attack_actions_per_turn = 3
 
     def build_skills(self) -> list[Skill]:
         return []
 
     def build_traits(self) -> list[Trait]:
-        return [DaoSwordActionLock(), DaoSwordAttackRenewal()]
+        return [DaoSwordActionLock(), DaoSwordLineAttack(), DaoSwordAttackRenewal()]
 
 
 class DaoSwordSummonSkill(SummonGuardianSkill):
     def __init__(self) -> None:
         super().__init__("dao_sword_summon", "驭剑术", DaoSword)
-        self.description = "在周围合法空格召唤攻4、守无限、速4、范2的剑；剑每轮攻3次，攻后可再移动。"
+        self.description = "在周围合法空格召唤攻4、守无限、速4、范1的剑；每轮三次连续两格普攻，棋边可截，攻后可再移动。"
         self.max_uses_per_battle = None
 
     def available_cells(self, battle: Battle, actor: Unit) -> list[Position]:
         if not _present(actor):
             return []
-        probe = DaoSword(actor.player_id)
+        probe = DaoSword(actor.player_id, unit_id=f"{actor.unit_id}:sword-placement")
         return [cell for cell in square_around_cells(battle, battle.unit_cells(actor), radius=1)
                 if cell not in battle.unit_cells(actor)
                 and battle.can_place_unit(probe, cell, mover=probe)]

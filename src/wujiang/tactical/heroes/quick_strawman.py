@@ -45,15 +45,33 @@ class AutumnHarvestSkill(SelfBuffSkill):
                    and battle.unit_can_be_selected(unit, actor=actor)[0]]
         if not enemies:
             return -1000.0
-        nearest = min(battle.unit_distance_to_cell(actor, enemy.position) for enemy in enemies)
+        distances = [battle.distance_between_units(actor, enemy) for enemy in enemies]
+        nearest = min(distances)
         if nearest > actor.stat("speed") + 1:
             return -10.0
-        attack_window = any(battle.unit_distance_to_cell(actor, enemy.position) <= actor.targeting_range()
-                            and enemy.stat("defense") < actor.stat("attack") + 1 for enemy in enemies)
+        current_range = actor.targeting_range()
+        harvest_range = max(1, current_range - 2)
+        if (actor.cannot_move or actor.cannot_normal_move) and nearest > harvest_range:
+            return -10.0
+        attack_window = any(distance <= harvest_range and enemy.stat("defense") < actor.stat("attack") + 1
+                            for distance, enemy in zip(distances, enemies))
         return (24.0 if attack_window else 12.0) + max(0.0, 3.0 - nearest) * 6.0
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        return self.ai_payload_value(context.battle, context.actor, context.payload)
+        actor, battle = context.actor, context.battle
+        value = self.ai_payload_value(battle, actor, context.payload)
+        if value <= 0 or actor.attacks_used >= actor.attack_actions_per_turn():
+            return value
+        before = context.best_attack_score()
+        with context.probe_rollback():
+            self.apply_to_self(battle, actor)
+            actor.performed_active_skill = True
+            after = context.best_attack_score()
+        if after > before + 1.0:
+            return max(value, after + 1.0)
+        if before > after + 1.0:
+            return -10.0
+        return value
 
     def apply_to_self(self, battle: Battle, actor: Unit) -> None:
         actor.add_status(AutumnHarvestStatus(), source=actor)
@@ -62,8 +80,8 @@ class AutumnHarvestSkill(SelfBuffSkill):
 
 class CornBombLock(FlagStatus):
     def __init__(self, turns: int) -> None:
-        super().__init__("玉米炸弹禁移", "cannot_move", duration=turns,
-                         tick_scope="owner_turn_end", description=f"{turns}个本人进攻轮不能移动。")
+        super().__init__("玉米炸弹禁移", "cannot_normal_move", duration=turns,
+                         tick_scope="owner_turn_end", description=f"{turns}个本人进攻轮不能普通移动。")
 
 
 class CornBombSkill(Skill):
@@ -72,7 +90,7 @@ class CornBombSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("corn_bomb", "玉米炸弹",
-                         "每3本人轮一次；范内选择2×2，无伤破魔；命中者不能移动公开d6×2个本人轮。",
+                         "每3本人轮一次；范内选择2×2，无伤破魔；命中者不能普通移动公开d6×2个本人轮。",
                          cooldown_turns=3, target_mode="cell")
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
@@ -114,7 +132,7 @@ class CornBombSkill(Skill):
         return bool(target.alive and not target.magic_immunity
                     and not target.direct_effects_blocked()
                     and not target.skill_non_damage_effects_blocked()
-                    and not target.cannot_move
+                    and not (target.cannot_move or target.cannot_normal_move)
                     and (target.player_id == actor.player_id
                          or battle.unit_can_be_selected(target, actor=actor)[0]))
 
@@ -151,7 +169,10 @@ class CornBombSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.cells(battle, actor, payload)
-        targets = list(battle.effect_units_at_cells(cells))
+        targets = battle.effect_units_at_cells(cells)
+        if battle.is_declared_resolution(actor, payload, {"skill"}):
+            declared = set(battle.resolving_action.target_unit_ids)
+            targets = [target for target in targets if target.unit_id in declared]
         roll = battle.roll_die(6, action_name="玉米炸弹六面骰", beneficiary_player_id=actor.player_id)
         turns = roll * 2
         battle.log_public_event(f"{actor.name} 的【玉米炸弹】公开掷得{roll}，禁移持续{turns}轮。", source=actor)
@@ -171,8 +192,18 @@ class QuickStrawmanTurnTrait(Trait):
         super().__init__("受伤止轮", "本体受到实际生命伤害后，本次连锁树完成时结束当前行动武将的回合。")
 
     def on_battle_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        self._request_turn_end(battle, ctx)
+
+    def on_after_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        if not ctx.target.alive:
+            self._request_turn_end(battle, ctx)
+
+    def _request_turn_end(self, battle: Battle, ctx: DamageContext) -> None:
+        receipt = "quick_strawman_turn_stop"
         if (ctx.target is self.owner and ctx.actual_damage > 0
+                and receipt not in ctx.modifier_receipts
                 and getattr(battle, "_resolving_turn_end_player_id", None) is None):
+            ctx.modifier_receipts.add(receipt)
             battle.request_turn_end_after_resolution()
             battle.log_public_event("速攻稻草人受伤，当前回合将在本次连锁结算后结束。", target=self.owner)
 

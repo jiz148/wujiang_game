@@ -6,8 +6,8 @@ from typing import Any
 
 from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, DamageContext, Position, Skill, Stats, TargetContext,
-    Trait, Unit,
+    ActionError, Battle, DamageContext, HealContext, MoveContext, Position, QueuedAction,
+    Skill, Stats, StatusEffect, TargetContext, Trait, Unit,
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import (
@@ -22,7 +22,7 @@ def _present(unit: Unit | None) -> bool:
 
 
 class TreeMossDefenseTrait(Trait):
-    """Permanent defense wear from a declared hostile action."""
+    """Permanent defense wear from a declared attack or skill."""
 
     def __init__(self) -> None:
         super().__init__("光藓守衰减", "被宣告攻击或技能时守永久-1，最低1。")
@@ -59,6 +59,7 @@ class TreeMossTurnLimitTrait(Trait):
             return
         if self.first_declaration:
             self.blocked_declarations.add(declaration)
+            owner.add_status(TreeMossBlockedDeclaration(declaration, actor.unit_id), source=owner)
             battle.log_public_event(f"{owner.name} 本回合已承受一次攻击或技能，此次效果对其无效。",
                                     source=owner, target=owner)
             return
@@ -84,6 +85,28 @@ class TreeMossTurnLimitTrait(Trait):
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if ctx.target is self.owner and self._current_declaration_blocked(battle):
             ctx.cancelled = True
+
+    def on_before_heal(self, battle: Battle, ctx: HealContext) -> None:
+        if ctx.target is self.owner and self._current_declaration_blocked(battle):
+            ctx.cancelled = True
+
+    def on_before_move(self, battle: Battle, ctx: MoveContext) -> None:
+        if ctx.unit is self.owner and self._current_declaration_blocked(battle):
+            ctx.cancelled = True
+
+
+class TreeMossBlockedDeclaration(StatusEffect):
+    expire_after_followup_tree = True
+    is_skill_effect = False
+
+    def __init__(self, declaration_id: str, source_id: str) -> None:
+        super().__init__("光藓限次：本次无效", "本次已声明动作对光藓的效果无效。")
+        self.declaration_id = declaration_id
+        self.source_id = source_id
+
+    def blocks_declared_action_effect(self, battle: Battle, queued: QueuedAction) -> bool:
+        return (queued.actor_id == self.source_id
+                and str(queued.payload.get("declaration_id", id(queued.payload))) == self.declaration_id)
 
 
 class WorldTreeTrait(Trait):
@@ -140,7 +163,7 @@ class WorldTreeSkill(Skill):
         shapes = self.shapes(battle, actor)
         if not shapes:
             return False, "周围没有可召唤完整3×3世界树的空格。"
-        if payload is not None and "option_code" in payload and str(payload["option_code"]) not in shapes:
+        if payload and str(payload.get("option_code") or "") not in shapes:
             return False, "请选择合法的世界树召唤位置。"
         return True, ""
 
@@ -192,8 +215,11 @@ class TreeVineSkill(Skill):
     ai_payload_value_owned = True
 
     def __init__(self) -> None:
-        super().__init__("tree_vine", "藤蔓", "世界树限定；范10，每本人轮一次；破魔牵引一单位至树体周围。",
+        super().__init__("tree_vine", "藤蔓", "世界树限定；范10，每本人轮一次；破魔；没有伤害；牵引一单位至树体周围。",
                          max_uses_per_turn=1, target_mode="unit")
+
+    def directly_damages_on_use(self) -> bool:
+        return False
 
     def direct_unit_target_range(self, battle: Battle, actor: Unit,
                                  payload: dict[str, Any] | None = None) -> int:
@@ -238,13 +264,49 @@ class TreeVineSkill(Skill):
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
+    def pull_destination(self, battle: Battle, actor: Unit, target: Unit) -> Position | None:
+        start = target.position
+        if start is None or target.direct_effects_blocked() or target.skill_non_damage_effects_blocked():
+            return None
+        tree_cells = battle.unit_cells(actor)
+        directions = set()
+        for origin in battle.unit_cells(target):
+            for tree_cell in tree_cells:
+                dx, dy = tree_cell.x - origin.x, tree_cell.y - origin.y
+                distance = max(abs(dx), abs(dy))
+                if 0 < distance <= 10 and (dx == 0 or dy == 0 or abs(dx) == abs(dy)):
+                    directions.add((dx // distance, dy // distance))
+        current_distance = battle.distance_between_units(actor, target)
+        nearest = None
+        for position in battle.reachable_positions(target, max_distance=10, straight_only=True):
+            steps = start.distance_to(position)
+            direction = ((position.x - start.x) // steps, (position.y - start.y) // steps)
+            if direction not in directions:
+                continue
+            remaining = min(cell.distance_to(tree_cell) for cell in battle.unit_cells_at(target, position)
+                            for tree_cell in tree_cells)
+            if 1 <= remaining < current_distance:
+                rank = (remaining, steps, position.y, position.x)
+                if nearest is None or rank < nearest[0]:
+                    nearest = (rank, position)
+        return nearest[1] if nearest is not None else None
+
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
         if target not in self.targets(battle, actor):
             return -1000.0
+        target = battle.effect_recipient(target)
+        hostile = target.player_id != actor.player_id
+        if ((hostile and target.magic_immunity) or target.direct_effects_blocked()
+                or target.skill_non_damage_effects_blocked()):
+            return -1000.0
+        destination = self.pull_destination(battle, actor, target)
+        if destination is None:
+            return 10.0 if hostile and target.total_shields() else -1000.0
         distance = battle.distance_between_units(actor, target)
-        return (22.0 + 6.0 * min(5, max(0, distance - 1))) * (
-            1.0 if target.player_id != actor.player_id else -1.0)
+        remaining = min(cell.distance_to(tree_cell) for cell in battle.unit_cells_at(target, destination)
+                        for tree_cell in battle.unit_cells(actor))
+        return (22.0 + 6.0 * min(5, distance - remaining)) * (1.0 if hostile else -1.0)
 
     def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,
                                   payload: dict[str, Any], targets: list[Unit] | None = None,
@@ -263,26 +325,18 @@ class TreeVineSkill(Skill):
                                                   action_name=self.name, code=self.code)
         if recipient is None or not _present(recipient) or not _present(actor):
             return
-        assert actor.position is not None and recipient.position is not None
-        start = recipient.position
-        nearest_tree_cell = min(battle.unit_cells(actor), key=lambda cell: start.distance_to(cell))
-        dx = (nearest_tree_cell.x > start.x) - (nearest_tree_cell.x < start.x)
-        dy = (nearest_tree_cell.y > start.y) - (nearest_tree_cell.y < start.y)
-        distance = battle.distance_between_units(actor, recipient)
-        for steps in range(max(0, distance - 1), 0, -1):
-            cell = start.offset(dx * steps, dy * steps)
-            if not battle.in_bounds(cell) or not battle.can_place_unit(recipient, cell,
-                                                                       ignore=recipient, mover=recipient):
-                continue
+        destination = self.pull_destination(battle, actor, recipient)
+        if destination is not None:
             try:
-                battle.move_unit(recipient, cell, via_skill=True, forced=True,
-                                 straight_only=True, max_distance=steps,
-                                 tags={"tree_vine"})
+                move = battle.move_unit(recipient, destination, via_skill=True, forced=True,
+                                        straight_only=True, max_distance=10, tags={"tree_vine"})
             except ActionError:
-                continue
-            battle.log_public_event(f"{recipient.name} 被藤蔓拉向 {actor.name}。",
-                                    source=actor, target=recipient)
-            return
+                pass
+            else:
+                if not move.cancelled:
+                    battle.log_public_event(f"{recipient.name} 被藤蔓拉向 {actor.name}。",
+                                            source=actor, target=recipient)
+                    return
         battle.log_public_event(f"{recipient.name} 挡住了藤蔓牵引。", source=actor, target=recipient)
 
 
@@ -297,7 +351,7 @@ class WorldTreeSummon(AbstractHero):
     stat_minimums = {"attack": 0.0, "speed": 0.0}
     footprint_width = 3
     footprint_height = 3
-    raw_skill_text = "藤蔓（范10；一回合一次；破魔；将一个单位直线尽量移动到此单位周围）"
+    raw_skill_text = "藤蔓（范10；一回合一次；破魔；没有伤害；将一个单位直线尽量移动到此单位周围）"
     raw_trait_text = "不能普通移动或普攻；此单位周围所有己方单位魔免。"
 
     def __init__(self, player_id: int) -> None:
@@ -317,8 +371,23 @@ class SuperHardenSkill(HardenSkill):
         super().__init__()
         self.code = "super_harden"
         self.name = "超变硬"
-        self.description = "4本人轮一次；费1魔，守+2持续2本人轮。"
+        self.description = "4本人轮一次；不费魔，守+2持续2本人轮。"
+        self.mana_cost = 0
         self.cooldown_turns = 4
+
+    def ai_self_buff_score(self, context: Any) -> float:
+        battle, actor = context.battle, context.actor
+        if context.unit_danger(actor) > 0:
+            return super().ai_self_buff_score(context)
+        for enemy in context.shared.hostile_units(battle, actor):
+            if not enemy.cannot_use_skills:
+                movement = 0 if enemy.cannot_move or enemy.cannot_normal_move else enemy.normal_move_distance()
+                if battle.distance_between_units(actor, enemy) <= enemy.targeting_range() + 2 * movement:
+                    return super().ai_self_buff_score(context)
+        return -1000.0
+
+    def ai_priority_score(self, context: Any) -> float:
+        return self.ai_self_buff_score(context)
 
     def apply_to_self(self, battle: Battle, actor: Unit) -> None:
         actor.add_status(StatModifierStatus("变硬", defense_delta=2, duration=2,

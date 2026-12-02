@@ -46,10 +46,10 @@ def _resolve_sand_king_drain(battle: Battle, actor: Unit, queued: QueuedAction) 
 
 
 class SandKingDrainAura(Trait):
-    """The source-row 11×11 drain fires after every allied hero turn."""
+    """The source-row 11×11 drain fires after the owner's own turn."""
 
     def __init__(self) -> None:
-        super().__init__("沙王周围吸魔", "每个己方英雄回合结束，对身体周围11×11敌方武将逐个发动破魔吸魔。")
+        super().__init__("沙王周围吸魔", "每个沙王自己的回合结束，对身体周围11×11敌方武将逐个发动破魔吸魔。")
         self._processed_turn_by_target: dict[str, int] = {}
 
     def drain_target(self, battle: Battle, target: Unit, *, from_flow: bool = False) -> None:
@@ -82,7 +82,7 @@ class SandKingDrainAura(Trait):
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         owner = self.owner
         if (not _present(owner) or owner.innate_traits_suppressed()
-                or ended_player_id != owner.player_id):
+                or battle.current_turn_unit() is not owner):
             return
         for target in _aura_targets(battle, owner):
             battle.queue_skill_effect_action(

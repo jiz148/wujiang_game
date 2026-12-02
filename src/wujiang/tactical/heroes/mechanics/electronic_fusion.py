@@ -413,10 +413,8 @@ class ElectronicRepairSkill(Skill):
         for status in list(target.statuses):
             if status.duration is not None:
                 target.remove_status(status, battle)
-        target.alive = True
         target.banished = False
-        target.current_hp = target.max_health
-        target.current_mana = target.max_mana()
+        target.revive_with_resources(hp=target.max_health, mana="full")
         target.turn_ready = False
         target.can_act_on_entry_turn = True
         target.move_used = False

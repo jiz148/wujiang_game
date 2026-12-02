@@ -246,7 +246,7 @@ class RabbitEscapeSkill(Skill):
         ok, reason = super().can_react_to(battle, actor, queued_action)
         if not ok:
             return ok, reason
-        if queued_action.source_player_id == actor.player_id or actor.unit_id not in queued_action.target_unit_ids:
+        if queued_action.source_player_id == actor.player_id or actor.unit_id not in queued_action.reaction_target_unit_ids:
             return False, "只有本人受敌方动作影响时可脱兔。"
         if not self.destinations(battle, actor):
             return False, "没有可用兔洞旁落格。"

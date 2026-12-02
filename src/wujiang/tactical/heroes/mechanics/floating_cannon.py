@@ -387,7 +387,7 @@ class FloatingCannonCoverSkill(Skill):
 
     def _threatened_units(self, battle: Battle, actor: HeroUnit, queued_action: Any) -> list[HeroUnit]:
         result: list[HeroUnit] = []
-        for unit_id in queued_action.target_unit_ids:
+        for unit_id in queued_action.reaction_target_unit_ids:
             unit = battle.units.get(unit_id)
             if unit is not None:
                 recipient = battle.effect_recipient(unit)

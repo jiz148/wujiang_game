@@ -6,7 +6,7 @@ from typing import Any
 
 from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, HeroUnit, Position, Skill,
-    StatusEffect, TargetContext, Trait,
+    StatusEffect, TargetContext, Trait, Unit,
 )
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.common import FlagStatus, positions_to_dict
@@ -176,11 +176,12 @@ class CatTauntRoarSkill(Skill):
         return battle.payload_positions(payload, "declared_area_cells") or self.affected_cells(battle, actor)
 
     def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:
-        return {"declared_area_cells": positions_to_dict(self.affected_cells(battle, actor))}
+        cells = self.affected_cells(battle, actor)
+        return {"declared_area_cells": positions_to_dict(cells),
+                "declared_cat_taunt_ids": [unit.unit_id for unit in battle.effect_units_at_cells(cells, ignore=actor)]}
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
-        cells = self.chosen_cells(battle, actor, payload)
-        for target in list(battle.effect_units_at_cells(cells, ignore=actor)):
+        for target in self.get_target_units_for_payload(battle, actor, payload):
             ctx = battle.validate_target(
                 actor, target, action_name=self.name, is_skill=True,
                 is_hostile=target.player_id != actor.player_id,
@@ -231,8 +232,12 @@ class CatTauntRoarSkill(Skill):
             "requires_target": False,
         }
 
-    def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
-        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload), ignore=actor)  # type: ignore[return-value]
+    def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Unit]:
+        occupants = battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload), ignore=actor)
+        if "declared_cat_taunt_ids" not in payload:
+            return occupants
+        present = {unit.unit_id: unit for unit in occupants}
+        return [present[unit_id] for unit_id in payload["declared_cat_taunt_ids"] if unit_id in present]
 
     def get_target_cells_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Position]:
         return self.chosen_cells(battle, actor, payload)

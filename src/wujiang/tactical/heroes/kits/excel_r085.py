@@ -10,8 +10,7 @@ from wujiang.tactical.heroes.mind_reader_mana import (
 
 class ManaKit(FragmentMappedHeroKit):
     def base_stats(self, source_stats: Stats) -> Stats:
-        return Stats(source_stats.attack, source_stats.defense, source_stats.speed,
-                     source_stats.attack_range, 9)
+        return source_stats
 
 
 def install(r) -> None:

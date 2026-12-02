@@ -186,7 +186,9 @@ class AIMobilityEffectScoring:
 
 
     @position_probe_scope
-    def reviewed_r17_position_value(self, battle: Battle, actor: Unit, unit: Unit) -> float:
+    def reviewed_r17_position_value(
+        self, battle: Battle, actor: Unit, unit: Unit, *, target_ids: tuple[str, ...] | None = None
+    ) -> float:
         positions = getattr(unit, "_ai_expected_positions", None) if direct_scoring() else None
         if positions:
             current = unit.position
@@ -195,7 +197,11 @@ class AIMobilityEffectScoring:
                 value = 0.0
                 for position, probability in positions:
                     unit.position = position
-                    value += probability * self.services.reviewed_r17_position_value(battle, actor, unit)
+                    if target_ids is None:
+                        value += probability * self.services.reviewed_r17_position_value(battle, actor, unit)
+                    else:
+                        value += probability * self.reviewed_r17_position_value(
+                            battle, actor, unit, target_ids=target_ids)
                 return value
             finally:
                 unit.position = current
@@ -207,7 +213,8 @@ class AIMobilityEffectScoring:
         estimate = expected_attack_damage if forecasting_active() else estimate_attack_damage
         return sum(estimate(battle, unit, ally, {}, attack_power=unit.stat("attack")) * 80.0
                    for ally in battle.player_units(actor.player_id)
-                   if ally.position is not None and self.services.distance_between_units(battle, unit, ally) <= unit.normal_move_distance() + unit.targeting_range())
+                   if ally.position is not None and (target_ids is None or ally.unit_id in target_ids)
+                   and self.services.distance_between_units(battle, unit, ally) <= unit.normal_move_distance() + unit.targeting_range())
 
 
     def reviewed_effect_baseline(self, battle: Battle, actor: Unit, units: list[Unit], *, include_pending: bool = False) -> dict:
@@ -322,10 +329,16 @@ class AIMobilityEffectScoring:
         return score if score > 0 else -25.0
 
 
-    def reviewed_r18_effect_score(self, battle: Battle, actor: Unit, skill: Any, payload: dict[str, Any], profile: DifficultyProfile) -> float:
+    def reviewed_r18_effect_score(self, battle: Battle, actor: Unit, skill: Any, payload: dict[str, Any],
+                                  profile: DifficultyProfile, *, position_scope: frozenset[str] | None = None) -> float:
         owned_score = skill.ai_direct_effect_score(battle, actor, payload)
         if owned_score is not None:
             return owned_score
+        if getattr(skill, "ai_displaced_unit_position_value", None) is not None:
+            return self._r18_effect_probe(battle, actor, skill, payload, profile, positions=False)
+        if position_scope is not None:
+            return self._r18_effect_probe(battle, actor, skill, payload, profile, positions=True,
+                                          position_units=position_scope, restrict_position_scoring=True)
         has_non_hp_effects = False
         if direct_scoring() and os.environ.get('WUJIANG_AI_LAZY_POSITION_BASELINE', '1') != '0':
             tracked = {unit.unit_id for unit in battle.all_units()
@@ -356,8 +369,11 @@ class AIMobilityEffectScoring:
                 return value
         return self._r18_effect_probe(battle, actor, skill, payload, profile, positions=True)
 
-    def _r18_effect_probe(self, battle: Battle, actor: Unit, skill: Any, payload: dict[str, Any], profile: DifficultyProfile, *, positions: bool, position_units=None) -> float:
+    def _r18_effect_probe(self, battle: Battle, actor: Unit, skill: Any, payload: dict[str, Any],
+                          profile: DifficultyProfile, *, positions: bool, position_units=None,
+                          restrict_position_scoring: bool = False) -> float:
         from wujiang.tactical.heroes.mechanics.nameless_messenger import MessengerDamageSkillManaTrait
+        displacement_value = getattr(skill, "ai_displaced_unit_position_value", None)
         with ai_probe_rollback(battle):
             units = list(battle.all_units())
             selected = units if position_units is None else [unit for unit in units if unit.unit_id in position_units]
@@ -386,17 +402,19 @@ class AIMobilityEffectScoring:
                 skill.execute(battle, actor, queued.payload)
             except (ActionError, KeyError, ValueError, TypeError):
                 return -1000.0
-            moved = frozenset(unit.unit_id for unit in units if unit.position != before[unit.unit_id][5])
-            if not positions and moved:
+            ignore_destroyed = getattr(skill, "ai_ignore_destroyed_position_delta", False)
+            moved = frozenset(unit.unit_id for unit in units
+                              if unit.position != before[unit.unit_id][5] and (unit.alive or not ignore_destroyed))
+            if not positions and moved and displacement_value is None:
                 # The complete probe restores state, RNG and IDs before the
                 # original position-sensitive scorer is entered once.
                 note('position_baseline_displacement_fallbacks')
                 return _PositionBaselineRequest(moved)
             if positions and position_units is not None:
-                if not moved.issubset(position_units):
+                if not restrict_position_scoring and not moved.issubset(position_units):
                     return _POSITION_BASELINE_REQUIRED
                 note('partial_position_baseline_units', len(selected))
-            if not positions:
+            if not positions and not moved:
                 note('unused_position_baselines_avoided')
             score, changed_enemy = 0.0, False
             for unit in units:
@@ -407,7 +425,7 @@ class AIMobilityEffectScoring:
                 contribution += non_hp_value if hostile else -non_hp_value * 1.1
                 score += contribution
                 changed_enemy |= hostile and (hp_loss > 0 or shields > unit.total_shields() or non_hp_value > 0)
-                if unit.position != position:
+                if positions and unit.unit_id in moved and (not restrict_position_scoring or position_value is not None):
                     delta = self.services.reviewed_r17_position_value(battle, actor, unit) - position_value
                     score += -delta if hostile else delta
                 if hostile and unit.alive and not pending and getattr(unit.get_status("毁灭电击"), "pending", False):
@@ -418,7 +436,21 @@ class AIMobilityEffectScoring:
                 score += 14.0 if points < 2 <= actor.mana_points else (3.0 if points < 4 else 0.0)
             if changed_enemy:
                 score += pressure
-            return score - 8.0
+            if displacement_value is None or not moved:
+                return score - 8.0
+            # Destruction and removal have already been priced by the exact
+            # effect score. Only endpoints of actual displacement use this policy.
+            position_after = [(unit, displacement_value(battle, unit)) for unit in units
+                              if unit.unit_id in moved and before[unit.unit_id][5] is not None
+                              and unit.position is not None and unit.alive and not unit.banished]
+
+        if position_after:
+            note('localized_displacement_position_units', len(position_after))
+            with ai_probe_rollback(battle):
+                for unit, value in position_after:
+                    delta = value - displacement_value(battle, unit)
+                    score += delta if unit.player_id == actor.player_id else -delta
+        return score - 8.0
 
     def _r18_damage_unit_value(self, actor, unit, before, hp_loss):
         hp, mana, shields, dodges, alive, position, position_value, pending = before
@@ -529,5 +561,7 @@ def friendly_mirror_score(battle: Battle, actor: Unit, profile: DifficultyProfil
 
 
 @expected_numeric(independent=True, eager_cache=True)
-def reviewed_r18_effect_score(battle: Battle, actor: Unit, skill: Any, payload: dict[str, Any], profile: DifficultyProfile) -> float:
-    return _require_service().reviewed_r18_effect_score(battle, actor, skill, payload, profile)
+def reviewed_r18_effect_score(battle: Battle, actor: Unit, skill: Any, payload: dict[str, Any],
+                              profile: DifficultyProfile, *, position_scope: frozenset[str] | None = None) -> float:
+    return _require_service().reviewed_r18_effect_score(battle, actor, skill, payload, profile,
+                                                        position_scope=position_scope)

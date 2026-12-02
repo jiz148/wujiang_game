@@ -12,7 +12,7 @@ def install(r) -> None:
         "excel_r153",
         skills={"变身": WallGhostFormSkill, "创造者": WallGhostMazeSkill},
         traits={
-            "此单位可在地形中移动但不能停留在地形中": WallGhostTerrainTrait,
+            "此单位可在地形中移动但不能停留在地形中": lambda: WallGhostTerrainTrait(forbid_special_landing=True),
             "在穿过墙壁后重置本回合移动次数": WallGhostResetTrait,
         },
     ))

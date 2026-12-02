@@ -123,11 +123,6 @@ class MindSuppressSkill(Skill):
                                      payload: dict[str, Any]) -> list[Unit]:
         return battle.effect_units_at_cells(self.selected_cells(battle, actor, payload), ignore=actor)
 
-    def queued_payload_metadata(self, battle: Battle, actor: Unit,
-                                payload: dict[str, Any]) -> dict[str, Any]:
-        return {"declared_mind_suppress_cells": positions_to_dict(
-            self.selected_cells(battle, actor, payload))}
-
     def ignores_shield_for_payload(self, battle: Battle, actor: Unit,
                                    payload: dict[str, Any]) -> bool:
         return True
@@ -195,10 +190,16 @@ class MindSuppressSkill(Skill):
         return self.ai_payload_value(battle, actor, payload) > 0
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        cells = self.selected_cells(battle, actor, payload)
+        declaration = (battle.resolving_action if battle.is_declared_resolution(actor, payload, {"skill"})
+                       else None)
+        cells = declaration.target_cells if declaration is not None else self.selected_cells(battle, actor, payload)
+        targets = battle.effect_units_at_cells(cells, ignore=actor)
+        if declaration is not None:
+            declared_ids = set(declaration.target_unit_ids)
+            targets = [target for target in targets if target.unit_id in declared_ids]
         battle.queue_skill_effect_action(
             actor=actor, display_name=self.name, effect_code="mind_suppress_effect",
-            target_units=battle.effect_units_at_cells(cells, ignore=actor),
+            target_units=targets,
             target_cells=cells, include_cell_units=False,
             payload={"cells": positions_to_dict(cells)}, effect_resolver=self._resolve)
 

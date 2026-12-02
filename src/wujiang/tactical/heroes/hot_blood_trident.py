@@ -149,7 +149,11 @@ class FlameChargeSkill(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells, destination = self.selected(battle, actor, payload)
         power = float(payload.get("declared_source_attack", actor.stat("attack")))
-        for target in list(battle.effect_units_at_cells(cells, ignore=actor)):
+        targets = battle.effect_units_at_cells(cells, ignore=actor)
+        if battle.is_declared_resolution(actor, payload, {"skill"}):
+            declared = set(battle.resolving_action.target_unit_ids)
+            targets = [target for target in targets if target.unit_id in declared]
+        for target in targets:
             if target.alive and target.position is not None:
                 battle.resolve_damage(DamageContext(
                     source=actor, target=target, attack_power=power, is_skill=True,

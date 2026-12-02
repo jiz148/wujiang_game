@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from typing import Any
 
-from wujiang.tactical.engine.core import Battle, Position, Skill, Stats, Trait, Unit
+from wujiang.tactical.engine.core import Battle, DamageContext, Position, Skill, Stats, Trait, Unit
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import payload_position
 from wujiang.tactical.heroes.kanzaki import SummonFollowerSkill
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
 from wujiang.tactical.heroes.mechanics.racial_weather import SimpleGlobalWeatherEffect
+from wujiang.tactical.heroes.mechanics.sunny_weather import SunnyWeatherEffect
+from wujiang.tactical.heroes.mechanics.water_weather import water_weather_power
 from wujiang.tactical.heroes.water_mage import WaterMageWaveSkill
 
 
@@ -91,7 +94,85 @@ class SeaSpineFishSkill(SummonFollowerSkill):
                                 source=actor, target=child)
 
 
-class SeaEmperorWaveSkill(WaterMageWaveSkill):
+class SeaEmperorAreaDamageSkill(WaterMageWaveSkill):
+    ai_area_shortlist_limit = 8
+
+    @property
+    def ai_select_legal_payloads(self):
+        if self.owner is not None and self.owner.hero_code == "excel_r176":
+            return self.shortlist_area_payloads
+        return None
+
+    def shortlist_area_payloads(self, battle: Battle, actor: Unit,
+                                payloads: Iterable[dict[str, Any]], shared: Any,
+                                is_legal: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
+        areas = list(payloads)
+        if actor.hero_code != "excel_r176" or len(areas) <= self.ai_area_shortlist_limit:
+            return [payload for payload in areas if is_legal(payload)]
+        ranked = sorted(range(len(areas)), key=lambda index: self.ai_coarse_area_score(
+            battle, actor, areas[index], shared), reverse=True)
+        retained = []
+        for index in ranked:
+            if is_legal(areas[index]):
+                retained.append(index)
+                if len(retained) == self.ai_area_shortlist_limit:
+                    break
+        # Validate until the same top legal areas are found, then restore candidate order.
+        return [areas[index] for index in sorted(retained)]
+
+    def ai_coarse_area_score(self, battle: Battle, actor: Unit, payload: dict[str, Any], shared: Any) -> float:
+        cells = shared.positions(payload["cells"])
+        attribution = battle.units.get(str(payload.get("effect_source_unit_id") or ""), actor)
+        attack = actor.stat("attack")
+        pierce = self.ignores_shield_for_payload(battle, actor, payload)
+        half_pierce = self.half_ignores_shield_for_payload(battle, actor, payload) or any(
+            getattr(component, "all_damage_half_pierce", False) for component in actor.iter_components())
+        powers = {}
+        score = 0.0
+        for target in battle.effect_units_at_cells(cells, ignore=actor):
+            if target.magic_immunity or target.direct_effects_blocked():
+                continue
+            hostile = target.player_id != actor.player_id
+            if target.total_shields() > 0 and not (pierce or half_pierce):
+                impact = 20.0
+            elif target.dodge_charges > 0:
+                impact = 12.0
+            else:
+                hits = max(1, battle.unit_hit_count_for_cells(target, cells))
+                if hits not in powers:
+                    powers[hits] = self.coarse_weather_power(battle, attribution, attack + hits - 1)
+                power = powers[hits]
+                if pierce:
+                    damage = target.damage_fraction_after_limits(
+                        battle.damage_rule.calculate_damage(power, target.stat("defense")))
+                else:
+                    damage = shared.estimate_damage(battle, target, power, half_ignore_shield=half_pierce)
+                impact = min(target.current_hp, damage) * 100.0
+                if damage >= target.current_hp:
+                    impact += 90.0
+            score += impact if hostile else -1.3 * impact
+        return score
+
+    def coarse_weather_power(self, battle: Battle, source: Unit, power: float) -> float:
+        # The mount can supply weather attribution, but the spell uses the
+        # caster's attack. No damage settlement or generic hooks run here.
+        context = DamageContext(source=source, target=source, attack_power=power, is_skill=True,
+                                action_name=self.name, tags={"skill", self.code})
+        for field in battle.field_effects:
+            if getattr(field, "weather_name", "") in {"大海", "暴雨"}:
+                water_weather_power(field, battle, context)
+            elif isinstance(field, SunnyWeatherEffect) and context.attack_power > 0:
+                context.attack_power = max(0.0, context.attack_power + field.attack_power_delta(battle, source))
+        return context.attack_power
+
+    def directly_damages_on_use(self) -> bool:
+        return True
+
+    def ai_priority_score(self, context: Any) -> float:
+        return context.r18_effect_score(self)
+
+
+class SeaEmperorWaveSkill(SeaEmperorAreaDamageSkill):
     ai_area_bonus_codes = frozenset({"sea_emperor_wave"})
 
     def __init__(self) -> None:
@@ -100,7 +181,7 @@ class SeaEmperorWaveSkill(WaterMageWaveSkill):
         self.description = "费2魔，每本人轮最多两次，按远程龙息在范内选2×2造成当前攻技能伤。"
 
 
-class WaterDragonBombSkill(WaterMageWaveSkill):
+class WaterDragonBombSkill(SeaEmperorAreaDamageSkill):
     ai_area_bonus_codes = frozenset({"water_dragon_bomb"})
 
     def __init__(self) -> None:
@@ -156,14 +237,19 @@ class AtlantisSkill(Skill):
 
 class SeaEmperorFreeSkillTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("大海恩典", "处于大海时每本人轮可额外免费使用一次原本费魔的技能，不占普通每轮次数。")
+        super().__init__("大海恩典", "本人仅受大海天气覆盖时，可在本人轮额外免费使用一次原本费魔的技能。")
         self.used_turn_number = -1
 
     def extra_turn_skill_use_available(self, battle: Battle, actor: Unit, skill: Skill) -> bool:
-        return (actor is self.owner and self.used_turn_number != battle.turn_number
-                and actor.position is not None and battle.unit_in_weather("大海", actor)
-                and skill.timing == "active" and skill.mana_cost > 0
-                and not (isinstance(skill, SeaSpineFishSkill) and skill.free_wait == 0))
+        if (actor is not self.owner or battle.current_turn_unit() is not actor
+                or self.used_turn_number == battle.turn_number or skill.timing != "active" or skill.mana_cost <= 0
+                or (isinstance(skill, SeaSpineFishSkill) and skill.free_wait == 0)):
+            return False
+        return battle.unit_in_weather("大海", actor) and not any(
+            battle.canonical_weather_name(effect.weather_name) != "大海"
+            and battle.weather_effect_applies(effect, actor)
+            for effect in battle.field_effects if getattr(effect, "weather_name", None)
+        )
 
     def consume_extra_turn_skill_use(self, battle: Battle, actor: Unit, skill: Skill) -> None:
         self.used_turn_number = battle.turn_number

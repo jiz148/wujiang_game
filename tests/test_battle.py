@@ -1101,7 +1101,7 @@ class BattleSmokeTests(unittest.TestCase):
         self.assertEqual(warrior.stat("speed"), 4)
         self.assertEqual(warrior.stat("attack_range"), 3)
         self.assertEqual(warrior.max_mana(), 5)
-        self.assertEqual(warrior.current_mana, 3)
+        self.assertEqual(warrior.current_mana, 1)
         self.assertEqual(warrior.current_hp, 1)
 
         battle.perform_action({"type": "end_turn"})
@@ -2525,7 +2525,7 @@ class BattleSmokeTests(unittest.TestCase):
         unicorn.position = Position(1, 1)
         dark.position = Position(4, 1)
         aaron.current_mana = 5
-        dark.max_health = 10
+        dark.max_health, dark.base_stats.defense = 10, 6
         dark.current_hp = 10
 
         self.assertIs(battle.mounted_unit_for(aaron), unicorn)
@@ -2533,7 +2533,7 @@ class BattleSmokeTests(unittest.TestCase):
         self.assertEqual({(cell.x, cell.y) for cell in battle.unit_cells(unicorn)}, {(1, 1), (1, 2)})
         self.assertFalse(skill_by_code(aaron, "summon_great_unicorn").can_use(battle, aaron, {})[0])
         self.assertEqual(unicorn.stat("attack"), 4)
-        self.assertEqual(unicorn.stat("defense"), 6)
+        self.assertEqual(unicorn.stat("defense"), 5)
         dark.shields = 1
         ctx = battle.resolve_damage(
             DamageContext(
@@ -2564,12 +2564,12 @@ class BattleSmokeTests(unittest.TestCase):
 
         light_wall = skill_by_code(dark, "light_wall")
         self.assertTrue(any(status.blocks_skill_use(battle, dark, light_wall)[0] for status in dark.statuses))
-        expected_damage = battle.damage_rule.calculate_damage(6, dark.stat("defense"))
+        expected_damage = battle.damage_rule.calculate_damage(aaron.stat("attack") + 1, dark.stat("defense"))
         self.assertAlmostEqual(dark.current_hp, max(0.0, hp_before_light - expected_damage))
 
         aaron.current_hp = 0.25
         aaron.current_mana = 0
-        unicorn.alive = False
+        battle.resolve_damage(DamageContext(source=dark, target=unicorn, attack_power=20, is_skill=True, action_name="击破坐骑"))
         battle.cleanup_dead_units()
 
         self.assertTrue(aaron.has_status("独角兽遗辉待生效"))
@@ -2577,12 +2577,12 @@ class BattleSmokeTests(unittest.TestCase):
         self.assertAlmostEqual(aaron.current_hp, 0.25)
         battle.perform_action({"type": "end_turn"})
         battle.perform_action({"type": "end_turn"})
-        self.assertAlmostEqual(aaron.current_hp, aaron.max_health)
-        self.assertIsInstance(aaron.current_mana, float)
-        self.assertAlmostEqual(aaron.current_mana, aaron.max_mana())
-        self.assertEqual(aaron.stat("attack"), aaron.base_stats.attack + 2)
+        self.assertAlmostEqual(aaron.current_hp, 0.5)
+        self.assertEqual(aaron.current_mana, 0)
+        self.assertEqual((aaron.stat("defense"), aaron.stat("speed")), (aaron.base_stats.defense + 1, aaron.base_stats.speed + 1))
+        self.assertEqual(aaron.stat("attack"), aaron.base_stats.attack + 1)
         self.assertTrue(aaron.has_status("独角兽遗辉"))
-        self.assertEqual(light.mana_cost_for_payload(battle, aaron, {}), 0)
+        self.assertEqual(light.mana_cost_for_payload(battle, aaron, {}), 1.5)
 
     def test_blood_guard_is_once_per_turn(self) -> None:
         battle = create_battle("blood_eater", "ellie")
@@ -5060,6 +5060,116 @@ class BattleSmokeTests(unittest.TestCase):
         with self.assertRaises(ActionError):
             battle.perform_action({"type": "skill", "unit_id": dark.unit_id, "skill_code": "fly_leap", "x": 5, "y": 3})
 
+    def test_chain_opens_only_for_recipients_with_immediate_impact(self) -> None:
+        battle = create_battle("dark_human", "ellie")
+        source = primary_hero(battle, 1)
+        affected = primary_hero(battle, 2)
+        unaffected = create_hero("ellie", 2)
+        source.position = Position(3, 4)
+        affected.position = Position(4, 4)
+        battle.add_unit(unaffected, Position(4, 5))
+        affected.has_block_counter = unaffected.has_block_counter = True
+        original_hp = affected.current_hp
+
+        def apply_effect(current_battle, caster, queued):
+            recipient = current_battle.get_unit(queued.payload["affected_id"])
+            recipient.add_status(SlowStatus(1), source=caster)
+
+        queued = battle.build_skill_effect_action(
+            actor=source, display_name="测试范围", effect_code="test_immediate_effect",
+            target_cells=[affected.position, unaffected.position],
+            payload={"affected_id": affected.unit_id},
+            effect_resolver=apply_effect,
+        )
+        battle.present_reaction_window_or_resolve(queued)
+
+        self.assertIsNotNone(battle.pending_chain)
+        self.assertEqual(queued.reaction_target_unit_ids, (affected.unit_id,))
+        self.assertIsNone(battle.reaction_proxy_target(unaffected, queued))
+        options = {option.action_code: option
+                   for option in battle.pending_chain.options_by_unit.get(unaffected.unit_id, [])}
+        self.assertNotIn("block", options)
+        self.assertEqual(options["magic_wall"].preview["target_unit_ids"], [affected.unit_id])
+        self.assertIn(unaffected.unit_id, queued.target_unit_ids)
+        self.assertFalse(affected.has_status("迟缓"))
+        resolve_pending_chain(battle)
+        self.assertTrue(affected.has_status("迟缓"))
+        self.assertFalse(unaffected.has_status("迟缓"))
+        self.assertEqual(affected.current_hp, original_hp)
+
+    def test_magic_immunity_with_no_other_effect_does_not_open_chain(self) -> None:
+        battle = create_battle("dark_human", "ellie")
+        source = primary_hero(battle, 1)
+        target = primary_hero(battle, 2)
+        source.position = Position(3, 4)
+        target.position = Position(4, 4)
+        target.magic_immunity = True
+        target.has_block_counter = True
+        original_hp = target.current_hp
+        battle.queue_area_damage_effect(
+            actor=source, display_name="纯技能伤害", cells=[target.position],
+            attack_power=0, raw_damage=1,
+        )
+
+        battle.advance_followup_actions()
+
+        self.assertIsNone(battle.pending_chain)
+        self.assertEqual(target.current_hp, original_hp)
+
+    def test_chain_uses_trigger_stage_for_deferred_impact(self) -> None:
+        battle = create_battle("dark_human", "ellie")
+        source = primary_hero(battle, 1)
+        target = primary_hero(battle, 2)
+        source.position = Position(3, 4)
+        target.position = Position(4, 4)
+        target.has_block_counter = True
+
+        def queue_later_damage(current_battle, caster, queued):
+            current_battle.queue_area_damage_effect(
+                actor=caster, display_name="伤害段", cells=queued.target_cells,
+                attack_power=0, raw_damage=1,
+            )
+
+        setup = battle.build_skill_effect_action(
+            actor=source, display_name="布置段", effect_code="test_deferred_effect",
+            target_cells=[target.position], effect_resolver=queue_later_damage,
+        )
+        original_hp = target.current_hp
+        battle.present_reaction_window_or_resolve(setup)
+
+        self.assertEqual(setup.reaction_target_unit_ids, ())
+        self.assertIsNotNone(battle.pending_chain)
+        self.assertEqual(battle.pending_chain.queued_action.display_name, "伤害段")
+        self.assertEqual(target.current_hp, original_hp)
+        resolve_pending_chain(battle)
+        self.assertEqual(target.current_hp, original_hp - 1)
+
+    def test_chain_impact_check_does_not_draw_live_randomness(self) -> None:
+        from wujiang.tactical.prediction import random
+
+        battle = create_battle("dark_human", "ellie")
+        source = primary_hero(battle, 1)
+        target = primary_hero(battle, 2)
+        source.position = Position(3, 4)
+        target.position = Position(4, 4)
+        target.has_block_counter = True
+
+        def maybe_apply_effect(current_battle, caster, queued):
+            if random.random() < 0.5:
+                current_battle.get_unit(queued.target_unit_ids[0]).add_status(SlowStatus(1), source=caster)
+
+        queued = battle.build_skill_effect_action(
+            actor=source, display_name="随机测试", effect_code="test_uncertain_effect",
+            target_cells=[target.position], effect_resolver=maybe_apply_effect,
+        )
+        before = random.getstate()
+        self.assertEqual(battle._immediate_reaction_recipients(queued, [target]), (target.unit_id,))
+        self.assertEqual(random.getstate(), before)
+        self.assertFalse(target.has_status("迟缓"))
+        window = battle.create_reaction_window(queued)
+        self.assertIsNotNone(window)
+        self.assertEqual(window.pending_reactor_ids, [target.unit_id])
+
     def test_pending_chain_state_includes_source_effect_summary(self) -> None:
         battle = create_battle("dark_human", "ellie")
         dark = battle.player_units(1)[0]
@@ -5390,7 +5500,9 @@ class BattleSmokeTests(unittest.TestCase):
         bard = battle.player_units(2)[0]
         original_position = hunter.position
 
-        with mock.patch("wujiang.tactical.heroes.next_five.random.choice", side_effect=lambda values: values[0]):
+        with mock.patch.object(battle, "roll_chance", return_value=True), mock.patch.object(
+            battle, "choose_random", side_effect=lambda choices, **kwargs: choices[0]
+        ):
             battle.perform_action({"type": "skill", "unit_id": hunter.unit_id, "skill_code": "earth_walker", "cells": [{"x": 2, "y": 4}, {"x": 2, "y": 3}, {"x": 2, "y": 5}]})
 
         clones = [unit for unit in battle.all_units() if unit.is_clone]
@@ -6276,6 +6388,7 @@ class BattleSmokeTests(unittest.TestCase):
         mount.position = Position(3, 4)
         masamune.position = Position(3, 4)
         lina.position = Position(4, 4)
+        self.assertEqual((masamune.stat("attack"), lina.stat("defense"), lina.current_hp), (3, 4, 1))
 
         battle.perform_action(
             {
@@ -6291,7 +6404,9 @@ class BattleSmokeTests(unittest.TestCase):
             battle.perform_action({"type": "chain_skip"})
 
         self.assertTrue(lina.alive)
-        self.assertAlmostEqual(lina.current_hp, 0.5)
+        # One clicked cell takes 1 / 2**(4 - 3 + 1) HP. A second hit cell
+        # would raise the attack power by one and leave only 0.5 HP.
+        self.assertAlmostEqual(lina.current_hp, 0.75)
 
     def test_targeting_masamune_redirects_attack_and_skill_to_motor_horse(self) -> None:
         battle = create_battle("ellie", "masamune")
@@ -6416,7 +6531,7 @@ class BattleSmokeTests(unittest.TestCase):
         battle.perform_action({"type": "skill", "unit_id": masamune.unit_id, "skill_code": "six_blade_style"})
 
         self.assertEqual(masamune.attack_actions_per_turn(), 6)
-        self.assertEqual(masamune.stat("attack"), 3)
+        self.assertEqual(masamune.stat("attack"), 2)
 
         battle.perform_action(
             {
@@ -6434,7 +6549,7 @@ class BattleSmokeTests(unittest.TestCase):
 
         self.assertEqual(masamune.attacks_used, 3)
         self.assertAlmostEqual(masamune.current_hp, 0.75)
-        self.assertLess(bard.current_hp, 4)
+        self.assertAlmostEqual(bard.current_hp, 3.5)
 
     def test_masamune_triple_strike_is_marked_as_attack_variant(self) -> None:
         battle = create_battle("masamune", "bard")
@@ -6723,7 +6838,9 @@ class NTests(unittest.TestCase):
         original_position = Position(4, 4)
         destinations = [Position(3, 3), Position(3, 4), Position(4, 3)]
 
-        with mock.patch("wujiang.tactical.heroes.next_five.random.choice", side_effect=lambda seq: seq[0]):
+        with mock.patch.object(battle, "roll_chance", return_value=True), mock.patch.object(
+            battle, "choose_random", side_effect=lambda units, **kw: next(u for u in units if u.position == destinations[0])
+        ):
             battle.perform_action(
                 {
                     "type": "skill",
@@ -7128,7 +7245,7 @@ class LiTests(unittest.TestCase):
         battle.perform_action({"type": "skill", "unit_id": li.unit_id, "skill_code": "red_heat"})
         self.assertTrue(li.has_status("红热"))
         self.assertEqual(li.stat("attack"), 5)
-        self.assertEqual(li.stat("speed"), 6)
+        self.assertEqual(li.stat("speed"), 5)
         battle.perform_action({"type": "end_turn"})
         self.assertAlmostEqual(li.current_hp, 0.5)
 
@@ -7188,7 +7305,7 @@ class LiTests(unittest.TestCase):
         self.assertTrue(li.cannot_attack)
         self.assertTrue(li.cannot_use_skills)
         self.assertTrue(li.magic_immunity)
-        self.assertEqual(li.stat("defense"), 7)
+        self.assertEqual(li.stat("defense"), 6)
         with self.assertRaises(ActionError):
             battle.perform_action({"type": "attack", "unit_id": li.unit_id, "target_unit_id": bard.unit_id})
 
@@ -7244,9 +7361,12 @@ class ChanterTests(unittest.TestCase):
             battle.perform_action({"type": "skill", "unit_id": bard.unit_id, "skill_code": "heal", "target_unit_id": bard.unit_id})
 
     def test_poison_and_drain_cards_trigger_on_affected_units_own_turn_end(self) -> None:
+        from wujiang.tactical.heroes.common import PassiveEvasionSkill
+
         battle = create_battle("chanter", "fire_funeral")
         chanter = primary_hero(battle, 1)
         target = primary_hero(battle, 2)
+        target.skills.append(PassiveEvasionSkill().bind(target))
         chanter.position = Position(3, 4)
         target.position = Position(5, 4)
         chanter.current_mana = 3
@@ -7254,11 +7374,9 @@ class ChanterTests(unittest.TestCase):
         before_hp = target.current_hp
 
         battle.perform_action({"type": "skill", "unit_id": chanter.unit_id, "skill_code": "poison_card", "x": 5, "y": 4})
-        while battle.pending_chain is not None:
-            battle.perform_action({"type": "chain_skip"})
+        self.assertIsNone(battle.pending_chain)
         battle.perform_action({"type": "skill", "unit_id": chanter.unit_id, "skill_code": "drain_card", "x": 5, "y": 4})
-        while battle.pending_chain is not None:
-            battle.perform_action({"type": "chain_skip"})
+        self.assertIsNone(battle.pending_chain)
         after_cast_mana = chanter.current_mana
 
         battle.perform_action({"type": "end_turn"})
@@ -7266,7 +7384,14 @@ class ChanterTests(unittest.TestCase):
         self.assertEqual(target.current_mana, 3)
 
         battle.perform_action({"type": "end_turn"})
-
+        self.assertIsNotNone(battle.pending_chain)
+        self.assertEqual(battle.pending_chain.queued_action.display_name, "毒牌")
+        self.assertAlmostEqual(target.current_hp, before_hp)
+        battle.perform_action({"type": "chain_skip"})
+        self.assertIsNotNone(battle.pending_chain)
+        self.assertEqual(battle.pending_chain.queued_action.display_name, "吸魔牌")
+        self.assertEqual(target.current_mana, 3)
+        resolve_pending_chain(battle)
         self.assertLess(target.current_hp, before_hp)
         self.assertEqual(target.current_mana, 2)
         self.assertEqual(chanter.current_mana, after_cast_mana + 2)

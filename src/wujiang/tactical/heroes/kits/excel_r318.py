@@ -3,7 +3,7 @@
 from wujiang.tactical.heroes.hero_kit import FragmentMappedHeroKit, register_hero_kit
 from wujiang.tactical.heroes.mechanics.jade import CommonMissileSkill
 from wujiang.tactical.heroes.special_force_aaron import (
-    AaronAttackWaveSkill, AaronEnergyWaveSkill, AaronHealingWaveSkill,
+    AaronAttackWaveSkill, AaronElectronicHorse, AaronEnergyWaveSkill, AaronHealingWaveSkill,
     AaronHorseSkill, AaronHorseStartTrait, AaronTwinResetTrait,
     AaronTwinWaveSkill, AaronWaveTrait,
 )
@@ -31,4 +31,6 @@ def install(r) -> None:
             "周围9*9内有对方武将被破坏时大招重置": AaronTwinResetTrait,
         },
         extra_trait_factories=(AaronHorseStartTrait,),
+        attributes={"entry_footprint_width": AaronElectronicHorse.footprint_width,
+                    "entry_footprint_height": AaronElectronicHorse.footprint_height},
     ))

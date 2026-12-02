@@ -7,7 +7,11 @@ from wujiang.tactical.stat_queries import stat_dependencies
 from wujiang.tactical.query_purity import readonly_query_methods
 
 from wujiang.tactical.engine.core import Battle, DamageContext, HeroUnit, Skill, Trait, Unit, is_army_soldier
-from wujiang.tactical.heroes.common import FlagStatus, payload_target_unit, positions_to_dict
+from wujiang.tactical.heroes.common import FlagStatus, StealthSkill, payload_target_unit, positions_to_dict
+
+
+class LStealthSkill(StealthSkill):
+    ai_can_hide_before_passing = StealthSkill.next_enemy_basic_attack_is_lethal
 
 
 @readonly_query_methods('modify_normal_move_actions_per_turn')
@@ -25,9 +29,8 @@ class LAttackMobility(Trait):
         if actor is self.owner:
             self.extra_moves += 1
 
-    def on_owner_turn_end(self, battle: Battle) -> None:
-        if self.owner is not None:
-            self.extra_moves = 0
+    def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
+        self.extra_moves = 0
 
 
 class LKillGrowth(Trait):
@@ -67,12 +70,21 @@ class LDamageMana(Trait):
                                 target=owner)
 
 
+class GoldSpearHealBlock(FlagStatus):
+    def __init__(self) -> None:
+        super().__init__("金枪禁疗", "cannot_heal", description="被金枪命中后不能回血，直到真正被击破。")
+
+    def on_owner_removed(self, battle: Battle) -> None:
+        if self.owner is not None and not self.owner.alive:
+            self.owner.remove_status(self, battle)
+
+
 class LSpearSkill(Skill):
     ai_payload_value_owned = True
 
     def __init__(self, code: str, name: str, description: str, *,
                  cooldown_turns: int = 0, max_uses_per_battle: int | None = None) -> None:
-        super().__init__(code, name, description, target_mode="enemy",
+        super().__init__(code, name, description, target_mode="unit",
                          cooldown_turns=cooldown_turns,
                          max_uses_per_battle=max_uses_per_battle)
 
@@ -80,13 +92,29 @@ class LSpearSkill(Skill):
                                            payload: dict[str, Any]) -> bool:
         return True
 
+    def can_use(self, battle: Battle, actor: Unit,
+                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
+        if payload and payload.get("target_unit_id") == actor.unit_id:
+            return False, f"{self.name}需要选择其他单位。"
+        return super().can_use(battle, actor, payload)
+
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        targets = [unit for unit in battle.enemy_units(actor.player_id)
-                   if unit.position is not None and battle.unit_target_in_range_and_line(
-                       actor, unit, actor.targeting_range())]
+        targets = [unit for unit in battle.all_units()
+                   if unit is not actor and battle.unit_can_be_selected(unit, actor=actor)[0]
+                   and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())]
         return {"cells": positions_to_dict([cell for unit in targets for cell in battle.unit_cells(unit)]),
                 "target_unit_ids": [unit.unit_id for unit in targets],
                 "secondary_cells": [], "requires_target": True}
+
+    def allows_extra_effect(self, battle: Battle, actor: Unit, recipient: Unit) -> bool:
+        # Damage has already checked shields, evasion, and magic immunity.
+        # Check immunity to the separately applied non-damage effect.
+        return not battle.validate_target(
+            actor, recipient, action_name=self.name, is_skill=True,
+            is_hostile=actor.player_id != recipient.player_id, ignore_magic_immunity=True,
+            ignore_targeting_restrictions=True, resolve_defenses=False,
+            record_effect_on_validation=False, tags={"skill", self.code},
+        ).cancelled
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
@@ -105,9 +133,11 @@ class LSpearSkill(Skill):
                 ignore_magic_immunity=True, tags={"skill", self.code},
             ))
             damage = max(0.0, ctx.actual_damage)
-            mana = recipient.current_mana if self.code == "red_spear" else 0.0
-            denied_heal = (not recipient.cannot_heal and recipient.current_hp < recipient.max_health
-                           and self.code == "cursed_gold_spear")
+            recipient = ctx.target
+            extra = not ctx.cancelled and self.allows_extra_effect(battle, source, recipient)
+            mana = recipient.current_mana if extra and self.code == "red_spear" else 0.0
+            denied_heal = (extra and self.code == "cursed_gold_spear" and not recipient.cannot_heal
+                           and recipient.current_hp < recipient.max_health)
         if self.code == "cursed_gold_spear" and target.total_shields() > 0:
             return 22.0
         return damage * 100.0 + mana * 24.0 + (38.0 if denied_heal else 0.0) - 12.0
@@ -123,8 +153,6 @@ class LSpearSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         target = payload_target_unit(battle, payload)
-        if target.player_id == actor.player_id:
-            return
         ctx = battle.resolve_damage(DamageContext(
             source=actor, target=target, attack_power=actor.stat("attack"),
             is_skill=True, action_name=self.name,
@@ -135,15 +163,17 @@ class LSpearSkill(Skill):
         if ctx.cancelled:
             return
         recipient = ctx.target
+        if not self.allows_extra_effect(battle, actor, recipient):
+            return
         if self.code == "red_spear":
             lost = recipient.drain_mana(recipient.current_mana)
             battle.log_public_event(f"{recipient.name} 被红枪命中，失去 {lost:g} 魔。",
                                     source=actor, target=recipient)
         elif not recipient.cannot_heal:
-            recipient.add_status(FlagStatus("金枪禁疗", "cannot_heal",
-                                            description="被金枪命中后不能回血。"), source=actor)
-            battle.log_public_event(f"{recipient.name} 被金枪命中，不能回血。",
-                                    source=actor, target=recipient)
+            recipient.add_status(GoldSpearHealBlock(), source=actor)
+            if recipient.has_status("金枪禁疗"):
+                battle.log_public_event(f"{recipient.name} 被金枪命中，不能回血。",
+                                        source=actor, target=recipient)
 
 
 class RedSpearSkill(LSpearSkill):
@@ -160,7 +190,7 @@ class RedSpearSkill(LSpearSkill):
 class CursedGoldSpearSkill(LSpearSkill):
     def __init__(self) -> None:
         super().__init__("cursed_gold_spear", "诅咒的金枪",
-                         "本场一次；伤害不能回避、无视魔免，命中后不能回血。",
+                         "本场一次；伤害不能回避、无视魔免，命中后不能回血，直到目标真正被击破。",
                          max_uses_per_battle=1)
 
     def cannot_evade_for_payload(self, battle: Battle, actor: Unit,

@@ -178,11 +178,20 @@ class GapPlanTests(unittest.TestCase):
 
 class PressureFixtureRepairTests(unittest.TestCase):
     def test_entry_reserves_background_commanders_automatic_mount(self):
+        self.check_vertical_mount('excel_r271', 'commander_royal_horse')
+
+    def test_entry_reserves_proud_knights_steel_horse(self):
+        self.check_vertical_mount('excel_r200', 'proud_knight_steel_horse')
+
+    def test_entry_reserves_aaron_zeros_electronic_horse(self):
+        self.check_vertical_mount('excel_r318', 'aaron_electronic_horse')
+
+    def check_vertical_mount(self, code, horse_code):
         from wujiang.tactical.engine.core import Battle, Position
         from wujiang.tactical.heroes.registry import create_hero, entry_footprint_offsets
         from wujiang.tools.ai_stress_fixtures import entry_position_allowed
         battle = Battle(width=8, height=8)
-        rider = create_hero('excel_r271', 2)
+        rider = create_hero(code, 2)
         blocker = create_hero('elite_soldier', 1)
         battle.add_unit(blocker, Position(2, 3))
         self.assertEqual(entry_footprint_offsets(rider), [(0, 0), (0, 1)])
@@ -192,7 +201,7 @@ class PressureFixtureRepairTests(unittest.TestCase):
         self.assertTrue(entry_position_allowed(battle, rider, Position(5, 5)))
         battle.add_unit(rider, Position(5, 5))
         horse = battle.units[rider.mounted_on_unit_id]
-        self.assertEqual(horse.hero_code, 'commander_royal_horse')
+        self.assertEqual(horse.hero_code, horse_code)
         self.assertEqual(horse.mount_owner_id, rider.unit_id)
         self.assertEqual(battle.unit_cells(horse), [Position(5, 5), Position(5, 6)])
 

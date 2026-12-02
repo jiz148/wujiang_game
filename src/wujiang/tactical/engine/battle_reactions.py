@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import replace
 from typing import Any, Optional
+
 
 class BattleReactionMixin:
     """A cohesive Battle responsibility with no independent state."""
@@ -33,8 +36,8 @@ class BattleReactionMixin:
             and (skill := source.skill_map().get(str(queued_action.payload.get("skill_code") or ""))) is not None
             and getattr(skill, "bypasses_block_counter", False)
         )
-        affected_by_source = set(queued_action.target_unit_ids)
-        affected_by_source.update(target.unit_id for target in self.effect_units_at_cells(queued_action.target_cells))
+        affected_by_source = set(queued_action.reaction_target_unit_ids)
+        affected_by_source.update(target.unit_id for target in self.effect_units_at_cells(queued_action.reaction_target_cells))
         bystander_skill_locked = bool(
             queued_action.action_type in {"attack", "skill", "skill_effect"}
             and source is not None
@@ -42,6 +45,7 @@ class BattleReactionMixin:
                     for component in source.iter_components())
             and unit.unit_id not in affected_by_source
         )
+        reaction_target = self.reaction_proxy_target(unit, queued_action)
         options: list[ReactionOption] = []
         for skill in ([] if bystander_skill_locked and not passive_counter_phase else unit.action_skills()):
             if (queued_action.payload.get("confirmed_damage_event")
@@ -55,7 +59,7 @@ class BattleReactionMixin:
             if not ok:
                 continue
             preview = skill.reaction_preview(self, unit, queued_action)
-            ship = self.mounted_unit_for(unit) if skill.timing == "passive" else None
+            ship = self.mounted_unit_for(unit) if skill.reaction_timing == "passive" else None
             if (ship is not None and ship.allows_multiple_riders
                     and getattr(ship, "ship_passive_claim_turn", -1) == self.turn_number
                     and getattr(ship, "ship_passive_claim_rider_id", None) != unit.unit_id):
@@ -72,13 +76,12 @@ class BattleReactionMixin:
                     action_code=skill.code,
                     action_name=skill.name,
                     action_type="skill",
-                    timing=skill.timing,
-                    chain_speed=skill.chain_speed,
+                    timing=skill.reaction_timing,
+                    chain_speed=skill.reaction_chain_speed,
                     description=skill.description,
                     preview=preview,
                 )
             )
-        reaction_target = self.reaction_proxy_target(unit, queued_action)
         if (not bypass_free_block_counter and self.unit_can_use_counter(unit)
                 and queued_action.speed < 2 and reaction_target is not None):
             if self.unit_can_use_block_counter(unit):
@@ -124,7 +127,7 @@ class BattleReactionMixin:
     def shield_auto_blocks_chain(self, unit: Unit, queued_action: QueuedAction) -> bool:
         if queued_action.payload.get("pass_through_damage"):
             return False
-        recipient = self.effect_recipient(unit)
+        recipient = self._reaction_effect_recipient(unit, queued_action)
         anti_pierce = any(component.ignores_incoming_piercing for component in recipient.iter_components())
         target_piercing = recipient.unit_id in queued_action.payload.get("piercing_target_unit_ids", ())
         actor = self.units.get(queued_action.actor_id)
@@ -146,17 +149,102 @@ class BattleReactionMixin:
         return bool(queued_action.payload.get("ignore_stealth"))
 
 
+    def _reaction_effect_recipient(self, unit: Unit, queued_action: QueuedAction) -> Unit:
+        if unit.unit_id in queued_action.target_unit_ids and (
+            queued_action.payload.get("target_mounted_rider_directly")
+            or queued_action.payload.get("attack_mounted_rider_directly")
+        ):
+            return unit
+        return self.effect_recipient(unit)
+
+
     def target_can_chain_against(self, unit: Unit, queued_action: QueuedAction) -> bool:
         if not unit.alive or unit.position is None or unit.banished:
             return False
-        if any(effect.blocks_action_effect(self, self.effect_recipient(unit), queued_action) for effect in self.field_effects):
+        recipient = self._reaction_effect_recipient(unit, queued_action)
+        checked = getattr(queued_action, "immediate_reaction_recipient_ids", None)
+        if checked is not None and recipient.unit_id not in checked:
+            return False
+        if any(effect.blocks_action_effect(self, recipient, queued_action) for effect in self.field_effects):
             return False
         if queued_action.action_type == "skill":
             source = self.units.get(queued_action.actor_id)
             skill = source.skill_map().get(queued_action.payload.get("skill_code")) if source is not None else None
             if skill is not None:
-                return skill.target_can_react_to_effect(self, source, self.effect_recipient(unit), queued_action.payload)
+                return skill.target_can_react_to_effect(self, source, recipient, queued_action.payload)
         return True
+
+
+    def _reaction_impact_state(self, unit: Unit) -> tuple:
+        stats_and_resources = (
+            unit.current_hp, unit.current_mana, unit.total_shields(),
+            unit.attack_actions_per_turn(), unit.normal_move_actions_per_turn(),
+            unit.targeting_range(), *(unit.stat(stat) for stat in ("attack", "defense", "speed", "mana")),
+        )
+        restrictions = (unit.cannot_move, unit.cannot_attack, unit.cannot_heal, unit.cannot_use_skills)
+        location = (unit.player_id, unit.position, frozenset(self.unit_cells(unit)), unit.mounted_on_unit_id)
+        ignores_direct_effects = unit.direct_effects_blocked()
+        components = list(unit.iter_components())
+        components.extend(effect for effect in self.field_effects if not ignores_direct_effects
+                          or getattr(effect, "ignores_direct_effect_immunity", False))
+        blocked_skills = {skill.code for skill in unit.action_skills()
+                          if any(component.blocks_skill_use(self, unit, skill)[0] for component in components)}
+        negative_statuses = {}
+        nonnegative_statuses = set()
+        for status in unit.statuses:
+            if status.is_negative_for(self, unit):
+                negative_statuses[id(status)] = float("inf") if status.duration is None else status.duration
+            elif (not getattr(status, "expires_after_action_token", None)
+                  and not getattr(status, "expires_after_declaration_id", None)):
+                nonnegative_statuses.add((type(status), status.name))
+        return stats_and_resources, restrictions, location, blocked_skills, negative_statuses, nonnegative_statuses
+
+
+    def _immediate_reaction_recipients(self, queued_action: QueuedAction, units: list[Unit]) -> tuple[str, ...]:
+        from wujiang.platform.id_sequence import isolated_ids
+        from wujiang.tactical.engine.core import ActionError, DamageChoiceRequired
+        from wujiang.tactical.prediction import (
+            UncertainReactionImpact,
+            deterministic_reaction_probe,
+            prediction_rollback,
+        )
+
+        # Use the same settlement path as play. Stop at any dependent action
+        # or choice and leave its own window to the real resolution.
+        recipients = {unit.unit_id: unit for unit in units}
+        try:
+            with prediction_rollback(self), isolated_ids(), self.suppress_logs(), deterministic_reaction_probe():
+                self.on_replay_checkpoint = None
+                self._draining_followup_actions = True
+                self._opening_reaction_action = None
+                damage_ids: set[str] = set()
+                self._reaction_probe_damage_ids = damage_ids
+                before = {uid: self._reaction_impact_state(unit) for uid, unit in recipients.items()}
+                self.resolve_queued_action(replace(
+                    queued_action,
+                    payload=deepcopy(queued_action.payload),
+                    target_unit_ids=list(queued_action.target_unit_ids),
+                    target_cells=list(queued_action.target_cells),
+                ))
+                affected = []
+                for uid, (resources, restrictions, location, blocked_skills, negative, nonnegative) in before.items():
+                    unit = self.units.get(uid)
+                    if uid in damage_ids or unit is None or not unit.alive or unit.banished:
+                        affected.append(uid)
+                        continue
+                    new_resources, new_restrictions, new_location, new_blocked, new_negative, new_nonnegative = (
+                        self._reaction_impact_state(unit)
+                    )
+                    if (new_location != location
+                            or any(new < old for old, new in zip(resources, new_resources))
+                            or any(new and not old for old, new in zip(restrictions, new_restrictions))
+                            or bool(new_blocked - blocked_skills) or bool(nonnegative - new_nonnegative)
+                            or any(duration > negative.get(status, -1) for status, duration in new_negative.items())):
+                        affected.append(uid)
+                return tuple(affected)
+        except (UncertainReactionImpact, DamageChoiceRequired, ActionError):
+            # Do not remove a legal defense based on an unresolved outcome.
+            return tuple(recipients)
 
 
     def reaction_affected_units(self, queued_action: QueuedAction) -> list[Unit]:
@@ -167,13 +255,17 @@ class BattleReactionMixin:
             return []
         affected: list[Unit] = []
         seen: set[str] = set()
-        for unit_id in queued_action.target_unit_ids:
+        for unit_id in queued_action.reaction_target_unit_ids:
             if unit_id in seen:
                 continue
             seen.add(unit_id)
             unit = self.units.get(unit_id)
             if unit is None or not unit.alive or unit.banished:
                 continue
+            unit = self._reaction_effect_recipient(unit, queued_action)
+            if unit.unit_id != unit_id and unit.unit_id in seen:
+                continue
+            seen.add(unit.unit_id)
             if (unit.player_id == actor.player_id
                     and not (queued_action.payload.get("forced_friendly_reactions") and unit is not actor)):
                 continue
@@ -192,6 +284,9 @@ class BattleReactionMixin:
             prediction_note,
             random,
         )
+        from wujiang.tactical.prediction import require_non_probe_execution
+
+        require_non_probe_execution()
         if queued_action.payload.get("confirmed_damage_event"):
             candidate_ids = []
             options_by_unit = {}
@@ -217,17 +312,24 @@ class BattleReactionMixin:
         global_skill_reaction = (
             queued_action.action_type in {"skill", "attack"}
             and queued_action.source_player_id in {1, 2}
-            and any((skill.reacts_to_unaffected_enemy_skill
-                     if queued_action.action_type == "skill" else False)
-                    or getattr(skill, "reacts_to_unaffected_enemy_action", False)
+            and any(skill.can_react_to(self, unit, queued_action)[0]
                     for unit in self.player_units(3 - queued_action.source_player_id)
                     for skill in unit.action_skills()
-                    if skill.can_react_to(self, unit, queued_action)[0])
+                    if ((queued_action.action_type == "skill" and skill.reacts_to_unaffected_enemy_skill)
+                        or getattr(skill, "reacts_to_unaffected_enemy_action", False)))
         )
         if queued_action.speed >= 3 or (not enemy_move and not global_skill_reaction
                                         and (not queued_action.hostile or not queued_action.target_unit_ids)):
             return None
         affected_units = [] if enemy_move else self.reaction_affected_units(queued_action)
+        if (affected_units and queued_action.action_type in {"attack", "skill", "skill_effect"}
+                and getattr(queued_action, "immediate_reaction_recipient_ids", None) is None
+                and not forecasting_active() and not getattr(self, "_ai_probe_active", False)
+                and not getattr(self, "_forecasting_action", False)):
+            queued_action.immediate_reaction_recipient_ids = self._immediate_reaction_recipients(
+                queued_action, affected_units)
+            immediate_ids = queued_action.immediate_reaction_recipient_ids
+            affected_units = [unit for unit in affected_units if unit.unit_id in immediate_ids]
         if not affected_units and not enemy_move and not global_skill_reaction:
             return None
         unaffected_only = global_skill_reaction and not affected_units and not enemy_move

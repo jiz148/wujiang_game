@@ -8,15 +8,25 @@ from wujiang.tactical.engine.core import (
     ActionError, Battle, BattleFieldEffect, DamageContext, Position, QueuedAction,
     Skill, StatusEffect, Trait, Unit,
 )
+from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
 from wujiang.tactical.heroes.common import (
     match_payload_pattern, pattern_selection_preview, positions_to_dict,
 )
 from wujiang.tactical.heroes.mechanics.clan_guard import ClanGuardTraitBase, clan_neighbors
 from wujiang.tactical.heroes.mechanics.electric_wind import front_rectangle_patterns
+from wujiang.tactical.heroes.mechanics.racial_weather import RacialWeatherEffect
 
 
 def _present(unit: Unit | None) -> bool:
     return unit is not None and unit.alive and not unit.banished and unit.position is not None
+
+
+def _ambush_landings(battle: Battle, actor: Unit, target: Unit) -> list[Position]:
+    footprint = battle.unit_cells(target)
+    body = set(footprint)
+    candidates = dict.fromkeys(cell for occupied in footprint
+                              for cell in battle.neighbors(occupied) if cell not in body)
+    return [cell for cell in candidates if battle.can_place_unit(actor, cell, ignore=actor, mover=actor)]
 
 
 class ZanciAmbushDefense(StatusEffect):
@@ -41,8 +51,7 @@ class ZanciAmbushPending(StatusEffect):
         target = battle.units.get(self.target_id)
         if not _present(owner) or not _present(target) or target.player_id == owner.player_id:
             return []
-        return [cell for cell in battle.neighbors(target.position)
-                if battle.can_place_unit(owner, cell, ignore=owner, mover=owner)]
+        return _ambush_landings(battle, owner, target)
 
     def ai_optional_choice_score(self, battle: Battle, actor: Unit,
                                  prompt: dict[str, Any], choice: str) -> float | None:
@@ -66,10 +75,11 @@ class ZanciAmbushPending(StatusEffect):
     def _resolve_attack(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
         recipients = [battle.units[unit_id] for unit_id in queued.target_unit_ids
                       if unit_id in battle.units]
+        attack_cells = set(queued.target_cells)
         contexts: list[DamageContext] = []
         for unit in recipients:
             if (not _present(unit) or unit.player_id == actor.player_id
-                    or battle.distance_between_units(actor, unit) > 1):
+                    or attack_cells.isdisjoint(battle.unit_cells(unit))):
                 continue
             ctx = battle.resolve_attack_damage(actor, unit, action_name="六武冢的奇袭·环击",
                                                tags={"zanci_ambush", "area_attack"},
@@ -110,10 +120,21 @@ class ZanciAmbushPending(StatusEffect):
         cells = battle.neighbors(owner.position)
         recipients = [unit for unit in battle.enemy_units(owner.player_id)
                       if _present(unit) and any(cell in battle.unit_cells(unit) for cell in cells)]
+        payload: dict[str, Any] = {"origin_action_type": "attack"}
+        clan = next((component for component in owner.iter_components()
+                     if isinstance(component, ZanciClanTrait)), None)
+        if clan is not None:
+            piercing = []
+            for unit in recipients:
+                target = battle.effect_recipient(unit)
+                if clan.piercing_basic_attack_followup_applies(battle, owner, target):
+                    piercing.append(target.unit_id)
+            if piercing:
+                payload["piercing_target_unit_ids"] = piercing
         battle.queue_skill_effect_action(
             actor=owner, display_name="六武冢的奇袭·环击", effect_code="zanci_ambush_attack",
             target_units=recipients, target_cells=cells, include_cell_units=False,
-            payload={"origin_action_type": "attack"}, effect_resolver=self._resolve_attack,
+            payload=payload, effect_resolver=self._resolve_attack,
         )
         battle.log_public_event(f"{owner.name} 瞬移奇袭，当前本人轮守+2。", source=owner)
 
@@ -170,9 +191,7 @@ class ZanciAmbushSkill(Skill):
         if not targets:
             return -1000.0
         target = targets[0]
-        legal = [cell for cell in battle.neighbors(target.position)
-                 if battle.can_place_unit(actor, cell, ignore=actor, mover=actor)]
-        if not legal:
+        if not _ambush_landings(battle, actor, target):
             return -1000.0
         return 55.0 + min(target.current_hp, actor.stat("attack")) * 12.0
 
@@ -335,8 +354,8 @@ class ZanciBlockedRecoilTrait(Trait):
             return
         for ctx in damage_contexts:
             target = ctx.target
-            if (ctx.source is not actor or ctx.is_skill or not ctx.shield_consumed
-                    or not ctx.cancelled or not _present(target)):
+            if (ctx.source is not actor or ctx.is_skill or "shield_blocked_damage" not in ctx.modifier_receipts
+                    or not _present(target)):
                 continue
             dx = (target.position.x > actor.position.x) - (target.position.x < actor.position.x)
             dy = (target.position.y > actor.position.y) - (target.position.y < actor.position.y)
@@ -382,7 +401,30 @@ class ZanciClanTrait(ClanGuardTraitBase):
                 and owner is not None and clan_neighbors(battle, owner) else value)
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        if (ctx.source is self.owner and not ctx.is_skill
+        if (ctx.source is self.owner and not ctx.is_skill and "attack" in ctx.tags
                 and battle.unit_in_weather("紫炎的霞城", self.owner)):
             ctx.half_ignore_shield = True
+
+    def piercing_basic_attack_followup_applies(self, battle: Battle, actor: Unit, target: Unit) -> bool:
+        return (actor is self.owner and battle.unit_in_weather("紫炎的霞城", actor)
+                and not any(isinstance(effect, RacialWeatherEffect) and effect.protects_piercing(
+                    battle, target, is_skill=False, tags={"attack"}, ignore_shield=False,
+                    half_ignore_shield=True, from_field_effect=False) for effect in battle.field_effects))
+
+
+class ZanciAIPolicy(HeroAIPolicy):
+    def early_attack_score(self, battle: Battle, actor: Unit, target: Unit | None,
+                           payload: dict, profile: Any, shared: Any) -> float | None:
+        if payload.get("choice_code"):
+            return shared.r23_attack_value(battle, actor, payload)
+        return None
+
+    def skill_score_bonus(self, battle: Battle, actor: Unit, action: dict,
+                          payload: dict, score: float) -> float:
+        if payload.get("skill_code") != "pierce":
+            return 0.0
+        free = actor.skill_map().get("chess_synergy_pierce")
+        if free is not None and free.can_use(battle, actor, {**payload, "skill_code": free.code})[0]:
+            return -1e-6
+        return 0.0
 

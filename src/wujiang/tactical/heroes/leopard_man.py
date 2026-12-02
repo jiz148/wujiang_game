@@ -11,6 +11,7 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.ai_candidate_plan import TargetDestinationCandidates
 from wujiang.tactical.heroes.common import DashMoveSkill, payload_position, positions_to_dict
+from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
 
 
 def _present(unit: Unit | None) -> bool:
@@ -106,13 +107,24 @@ class CompanionTravelSkill(TargetDestinationCandidates, Skill):
             _, landing = self.selected(battle, actor, payload)
         except (ActionError, TypeError, ValueError):
             return -1000.0
-        enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
+        enemies = [unit for unit in battle.enemy_units(actor.player_id)
+                   if _present(unit) and not unit.is_stealthed()]
         if not enemies or actor.position is None:
             return -1000.0
         old = min(actor.position.distance_to(cell) for unit in enemies for cell in battle.unit_cells(unit))
         new = min(landing.distance_to(cell) for unit in enemies for cell in battle.unit_cells(unit))
-        attack_range = actor.targeting_range()
-        value = (old - new) * 8.0 + (24.0 if old > attack_range >= new else 0.0)
+        value = (old - new) * 8.0
+        if (actor.can_take_turn_actions(battle) and not actor.cannot_attack
+                and actor.attacks_used < actor.attack_actions_per_turn()):
+            enemy_ids = {unit.unit_id for unit in enemies}
+            before = set(battle.basic_attack_target_ids_for_payload(actor))
+            with ai_probe_rollback(battle):
+                self.execute(battle, actor, payload)
+                if actor.position != landing or not actor.alive or actor.banished:
+                    return -1000.0
+                after = set(battle.basic_attack_target_ids_for_payload(actor))
+            if (after - before) & enemy_ids:
+                value += 24.0
         if actor.current_hp < actor.max_health / 2:
             value += (new - old) * 5.0
         return value - 9.0
@@ -169,6 +181,9 @@ class CompanionTravelField(BattleFieldEffect):
 class CompanionTravelTrait(Trait):
     def __init__(self) -> None:
         super().__init__("结伴而行许可", "己方其他单位可各自主动使用结伴而行。")
+
+    def on_owner_restored(self, battle: Battle) -> None:
+        self.on_enter_battle(battle)
 
     def on_enter_battle(self, battle: Battle) -> None:
         owner = self.owner

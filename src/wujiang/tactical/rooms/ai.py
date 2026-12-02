@@ -661,6 +661,13 @@ def reviewed_r17_position_value(battle: Battle, actor: Unit, unit: Unit) -> floa
     return _AI_MOBILITY_EFFECT_SCORING.reviewed_r17_position_value(battle, actor, unit)
 
 
+@expected_numeric(independent=True)
+def reviewed_r17_enemy_position_value_for_targets(
+    battle: Battle, actor: Unit, unit: Unit, target_ids: tuple[str, ...]
+) -> float:
+    return _AI_MOBILITY_EFFECT_SCORING.reviewed_r17_position_value(battle, actor, unit, target_ids=target_ids)
+
+
 @cached_effect_baseline
 def reviewed_effect_baseline(battle: Battle, actor: Unit, units: list[Unit], *, include_pending: bool = False) -> dict:
     # Preserve the original field reads and position queries, in their exact

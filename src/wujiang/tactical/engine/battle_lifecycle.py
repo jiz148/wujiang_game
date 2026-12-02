@@ -139,10 +139,8 @@ class BattleLifecycleMixin:
         for status in list(unit.statuses):
             if status.duration is not None:
                 unit.remove_status(status, self)
-        unit.alive = True
         unit.banished = False
-        unit.current_hp = unit.max_health
-        unit.current_mana = unit.max_mana()
+        unit.revive_with_resources(hp=unit.max_health, mana="full")
         unit.turn_ready = False
         unit.can_act_on_entry_turn = True
         unit.move_used = False
@@ -213,10 +211,8 @@ class BattleLifecycleMixin:
         for status in list(unit.statuses):
             if status.duration is not None:
                 unit.remove_status(status, self)
-        unit.alive = True
         unit.banished = False
-        unit.current_hp = unit.max_health
-        unit.current_mana = 0
+        unit.revive_with_resources(hp=unit.max_health, mana=0)
         unit._hell_rebirth_skip_turn_number = None
         unit.turn_ready = False
         unit.can_act_on_entry_turn = True
@@ -253,10 +249,8 @@ class BattleLifecycleMixin:
         for status in list(unit.statuses):
             if status.duration is not None:
                 unit.remove_status(status, self)
-        unit.alive = True
         unit.banished = False
-        unit.current_hp = unit.max_health
-        unit.current_mana = min(float(mana), unit.max_mana())
+        unit.revive_with_resources(hp=unit.max_health, mana=float(mana))
         for component in list(unit.iter_components()):
             callback = getattr(component, "on_restored_body", None)
             if callable(callback):
@@ -503,14 +497,24 @@ class BattleLifecycleMixin:
             self.hell_rebirth_unit_ids.clear()
             self.hell_dragon_return_cells.clear()
             self.win_reason_code = "elimination"
-            self.win_reason_text = f"玩家 {losing_player} 的全部武将被击破。"
+            has_controlled_survivor = any(
+                getattr(status, "original_control", ())[:1] == (losing_player,)
+                and getattr(status, "granted_control", ()) == (unit.player_id, unit.controller_hero_id)
+                for unit in self.hero_units(self.winner) for status in unit.statuses
+            )
+            if has_controlled_survivor:
+                action_name = "已无当前所属的武将"
+                self.win_reason_text = f"玩家 {losing_player} {action_name}。"
+            else:
+                action_name = "全部武将被击破"
+                self.win_reason_text = f"玩家 {losing_player} 的{action_name}。"
             self._append_summary_event(
                 "match_end",
                 actor_unit_id=None,
                 actor_name="系统",
                 actor_player_id=self.winner,
                 target_name=f"玩家 {losing_player}",
-                action_name="全部武将被击破",
+                action_name=action_name,
                 amount=0,
             )
             self.log(f"玩家 {self.winner} 获胜。")

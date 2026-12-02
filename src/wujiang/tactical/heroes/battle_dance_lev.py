@@ -53,6 +53,11 @@ class BattleDanceField(BattleFieldEffect):
             if self.owner_turns_left <= 0:
                 battle.remove_field_effect(self)
 
+    def on_unit_destruction_finalized(self, battle: Battle, destroyed_unit: Unit,
+                                      source_unit_id: str | None) -> None:
+        if destroyed_unit.unit_id == self.source_id:
+            battle.remove_field_effect(self)
+
     def to_public_dict(self, battle: Battle) -> dict[str, Any]:
         result = super().to_public_dict(battle)
         result["duration"] = self.owner_turns_left
@@ -60,10 +65,9 @@ class BattleDanceField(BattleFieldEffect):
         return result
 
 
-def dance_fields(battle: Battle, unit: Unit, *, source_id: str | None = None) -> list[BattleDanceField]:
+def dance_fields(battle: Battle, unit: Unit) -> list[BattleDanceField]:
     return [effect for effect in battle.field_effects
-            if isinstance(effect, BattleDanceField) and effect.contains(battle, unit)
-            and (source_id is None or effect.source_id == source_id)]
+            if isinstance(effect, BattleDanceField) and effect.contains(battle, unit)]
 
 
 class LevDanceTrait(Trait):
@@ -102,12 +106,11 @@ class BattleDanceSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("battle_dance", "战斗演舞曲",
-                         "费1魔：在范内选择完整6×6可见舞曲，持续3本人轮。",
+                         "费1魔：在范内选择6×6可见舞曲，棋盘边缘按实际格子截断，持续3本人轮。",
                          mana_cost=1, target_mode="cell")
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
-        return [pattern for pattern in remote_rectangle_patterns(battle, actor, 6, 6)
-                if len(pattern) == 36]
+        return remote_rectangle_patterns(battle, actor, 6, 6)
 
     def chosen_cells(self, battle: Battle, actor: Unit,
                      payload: dict[str, Any]) -> list[Position]:
@@ -119,12 +122,12 @@ class BattleDanceSkill(Skill):
         if not ok:
             return ok, reason
         if not self.patterns(battle, actor):
-            return False, "没有完整合法的战斗演舞曲落区。"
+            return False, "没有合法的战斗演舞曲落区。"
         if payload and ("cells" in payload or "x" in payload):
             try:
                 self.chosen_cells(battle, actor, payload)
             except (ActionError, KeyError, TypeError, ValueError):
-                return False, "请选择完整合法的6×6落区。"
+                return False, "请选择合法的6×6落区，边缘以实际格子为准。"
         return True, ""
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -186,7 +189,7 @@ class LevOvertureAttackStatus(StatusEffect):
 
 
 class LevPreludeSkill(Skill):
-    """Expand one owned dance, extend it, and open this turn's three attacks."""
+    """Expand and extend one dance containing the caster."""
 
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
@@ -198,7 +201,7 @@ class LevPreludeSkill(Skill):
 
     @staticmethod
     def fields(battle: Battle, actor: Unit) -> list[BattleDanceField]:
-        return dance_fields(battle, actor, source_id=actor.unit_id)
+        return dance_fields(battle, actor)
 
     def selected(self, battle: Battle, actor: Unit,
                  payload: dict[str, Any]) -> BattleDanceField:
@@ -215,7 +218,7 @@ class LevPreludeSkill(Skill):
         if not ok:
             return ok, reason
         if not self.fields(battle, actor):
-            return False, "本人当前不在自己的战斗演舞曲内。"
+            return False, "本人当前不在任何战斗演舞曲内。"
         if payload and "option_code" in payload:
             try:
                 self.selected(battle, actor, payload)
@@ -225,14 +228,17 @@ class LevPreludeSkill(Skill):
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         fields = self.fields(battle, actor)
+        options = []
+        for index, field in enumerate(fields, start=1):
+            anchor = min(field.cells, key=lambda cell: (cell.y, cell.x))
+            options.append({"code": field.component_id,
+                            "label": f"舞曲{index}（{anchor.x},{anchor.y}起，余{field.owner_turns_left}本人轮）"})
         return {"cells": positions_to_dict([cell for field in fields
                                             for cell in field.affected_cells(battle)]),
                 "target_unit_ids": [], "secondary_cells": [], "requires_target": True,
                 "selection": {"mode": "option", "requires_unit": False,
                               "prompt": "选择当前所在的战斗演舞曲。",
-                              "options": [{"code": field.component_id,
-                                           "label": f"舞曲{index + 1}（余{field.owner_turns_left}本人轮）"}
-                                          for index, field in enumerate(fields)]}}
+                              "options": options}}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -254,6 +260,9 @@ class LevPreludeSkill(Skill):
                    and battle.unit_target_in_range_and_line(actor, enemy, actor.targeting_range())]
         immediate = min(available, len(enemies)) * 75.0
         sustain = 60.0 if field.owner_turns_left <= 1 else 24.0
+        source = battle.units.get(field.source_id)
+        if source is not None and source.player_id != actor.player_id:
+            return immediate - sustain if immediate else -1000.0
         return immediate + sustain if immediate else (sustain if field.owner_turns_left <= 1 else -1000.0)
 
     def ai_priority_score(self, context: Any) -> float:
@@ -271,30 +280,31 @@ class LevPreludeSkill(Skill):
 
 
 class JupiterBoundStatus(StatusEffect):
-    def __init__(self, field: BattleDanceField) -> None:
-        super().__init__("木星禁离", "直到本人下回合结束前不能离开命中的战斗演舞曲。",
+    def __init__(self) -> None:
+        super().__init__("木星禁离", "直到本人下回合结束前不能移出所有战斗演舞曲覆盖的区域。",
                          duration=1, tick_scope="owner_turn_end")
-        self.field = field
 
     def allows_unit_position(self, battle: Battle, unit: Unit, position: Position) -> bool:
-        if (unit is not self.owner or self.field not in battle.field_effects
-                or not self.field.contains(battle, unit)):
+        if unit is not self.owner or not dance_fields(battle, unit):
             return True
-        return any(cell in self.field.cells for cell in battle.unit_cells_at(unit, position))
+        cells = set(battle.unit_cells_at(unit, position))
+        return any(isinstance(field, BattleDanceField) and not field.cells.isdisjoint(cells)
+                   for field in battle.field_effects)
 
     def on_before_move(self, battle: Battle, ctx: MoveContext) -> None:
-        if ctx.unit is self.owner and self.field in battle.field_effects and self.field.contains(battle, ctx.unit):
-            if not any(cell in self.field.cells for cell in battle.unit_cells_at(ctx.unit, ctx.end)):
-                ctx.cancelled = True
-                ctx.reason = "木星禁离：不能离开战斗演舞曲。"
+        if not self.allows_unit_position(battle, ctx.unit, ctx.end):
+            ctx.cancelled = True
+            ctx.reason = "木星禁离：不能移出战斗演舞曲覆盖的区域。"
 
 
 class JupiterSkill(Skill):
     ai_payload_value_owned = True
+    target_cells_are_geometry_only = True
+    attack_power = 6
 
     def __init__(self) -> None:
         super().__init__("jupiter", "木星",
-                         "2本人轮一次：对同处战斗演舞曲的敌人造成固定6伤并令其不能离区至下个本人轮末。",
+                         "每2本人轮一次。以攻6伤害同处一片舞曲的敌人。命中后至受体下个本人轮末，不能移出所有舞曲覆盖的区域。",
                          cooldown_turns=2, target_mode="self")
 
     def shared_fields(self, battle: Battle, actor: Unit) -> list[BattleDanceField]:
@@ -321,9 +331,25 @@ class JupiterSkill(Skill):
                                      payload: dict[str, Any]) -> list[Unit]:
         return self.targets(battle, actor)
 
+    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Position]:
+        return list(dict.fromkeys(cell for field in self.shared_fields(battle, actor)
+                                  for cell in field.affected_cells(battle)))
+
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
-        return sum(min(unit.current_hp, 6) * 55 + 35 for unit in self.targets(battle, actor)) - 15
+        value = -15.0
+        for target in self.targets(battle, actor):
+            if target.magic_immunity:
+                continue
+            if target.total_shields() > 0:
+                value += 15.0
+                continue
+            damage = target.damage_fraction_after_limits(
+                battle.damage_rule.calculate_damage(self.attack_power, target.stat("defense")))
+            if damage > 0:
+                value += min(target.current_hp, damage) * 55 + 35
+        return value
 
     def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,
                                   payload: dict[str, Any], targets: list[Unit] | None = None,
@@ -334,12 +360,16 @@ class JupiterSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        fields = self.shared_fields(battle, actor)
-        for target in self.targets(battle, actor):
+        targets = self.targets(battle, actor)
+        if battle.is_declared_resolution(actor, payload, {"skill"}):
+            declared = set(battle.resolving_action.target_unit_ids)
+            declared_cells = set(battle.resolving_action.target_cells)
+            targets = [target for target in targets if target.unit_id in declared
+                       and declared_cells.intersection(battle.unit_cells(target))]
+        for target in targets:
             result = battle.resolve_damage(DamageContext(
-                source=actor, target=target, attack_power=0, raw_damage=6,
+                source=actor, target=target, attack_power=self.attack_power,
                 is_skill=True, action_name=self.name, tags={"skill", self.code},
             ))
-            if result.actual_damage > 0 and target.alive:
-                field = next(field for field in fields if field.contains(battle, target))
-                target.add_status(JupiterBoundStatus(field), source=actor)
+            if result.actual_damage > 0 and result.target.alive:
+                result.target.add_status(JupiterBoundStatus(), source=actor)

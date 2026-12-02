@@ -19,6 +19,7 @@ from wujiang.tactical.heroes.common import pattern_selection_preview
 from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.fusion_rush import FusionCircleAttackTrait
 from wujiang.tactical.heroes.mechanics.h1_line_damage import H1LineDamageSkill
+from wujiang.tactical.heroes.mechanics.declared_area import DeclaredAreaSkillMixin
 from wujiang.tactical.heroes.mechanics.next_five_effects import damage_followup_effect_applies
 
 
@@ -75,7 +76,7 @@ class BlindCircleAttackTrait(FusionCircleAttackTrait):
         }
 
 
-class ThorLineDamageSkill(H1LineDamageSkill):
+class ThorLineDamageSkill(DeclaredAreaSkillMixin, H1LineDamageSkill):
     ai_effective_impact_rule = R18_IMPACT
     excludes_allies_from_effect = True
     target_cells_are_geometry_only = True
@@ -85,6 +86,27 @@ class ThorLineDamageSkill(H1LineDamageSkill):
 
     def affected_units(self, battle: Battle, actor: HeroUnit, cells: list[Position]) -> list[HeroUnit]:
         return [unit for unit in battle.effect_units_at_cells(cells) if unit.player_id != actor.player_id]
+
+    def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:
+        cells = match_payload_pattern(payload, self.patterns(battle, actor))
+        return {"declared_area_cells": positions_to_dict(cells),
+                "declared_enemy_target_ids": [unit.unit_id for unit in self.affected_units(battle, actor, cells)]}
+
+    def declared_units(self, battle: Battle, actor: HeroUnit, cells: list[Position],
+                       payload: dict[str, Any]) -> list[HeroUnit]:
+        occupants = self.affected_units(battle, actor, cells)
+        if "declared_enemy_target_ids" not in payload:
+            return occupants
+        present = {unit.unit_id: unit for unit in occupants}
+        return [present[unit_id] for unit_id in payload["declared_enemy_target_ids"] if unit_id in present]
+
+    def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
+        return self.declared_units(battle, actor, self.chosen_cells(battle, actor, payload), payload)
+
+    def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
+        cells = self.chosen_cells(battle, actor, payload)
+        for target in self.declared_units(battle, actor, cells, payload):
+            self.resolve_hit(battle, actor, target, cells)
 
     def resolve_hit(self, battle: Battle, actor: HeroUnit, target: HeroUnit, cells: list[Position]) -> DamageContext:
         return battle.resolve_damage(DamageContext(
@@ -123,7 +145,7 @@ class ThorHeavyHammerSkill(ThorLineDamageSkill):
         )
 
     def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:
-        return {"reaction_mana_multiplier": 2.0}
+        return {**super().queued_payload_metadata(battle, actor, payload), "reaction_mana_multiplier": 2.0}
 
 
 class ThorLeapSkill(DashMoveSkill):
@@ -182,8 +204,10 @@ class ThorRageImpactSkill(ThorLineDamageSkill):
         return cells[-1].offset(cells[1].x - cells[0].x, cells[1].y - cells[0].y)
 
     def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:
-        cells = match_payload_pattern(payload, self.patterns(battle, actor))
-        return {"thor_rage_cells": positions_to_dict(cells), "thor_rage_landing": self.landing(cells).to_dict()}
+        metadata = super().queued_payload_metadata(battle, actor, payload)
+        cells = battle.payload_positions(metadata, "declared_area_cells")
+        return {**metadata, "thor_rage_cells": metadata["declared_area_cells"],
+                "thor_rage_landing": self.landing(cells).to_dict()}
 
     def chosen_cells(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Position]:
         if payload.get("queued_resolution") and "thor_rage_cells" in payload:
@@ -193,7 +217,7 @@ class ThorRageImpactSkill(ThorLineDamageSkill):
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
         landing = Position(**payload["thor_rage_landing"]) if payload.get("queued_resolution") and "thor_rage_landing" in payload else self.landing(cells)
-        for target in self.affected_units(battle, actor, cells):
+        for target in self.declared_units(battle, actor, cells, payload):
             if not actor.alive or actor.banished:
                 break
             self.resolve_hit(battle, actor, target, cells)

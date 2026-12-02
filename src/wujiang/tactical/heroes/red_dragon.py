@@ -40,7 +40,7 @@ def _resolve_red_dragon_fire(battle: Battle, dragon: Unit, queued: QueuedAction)
 
 class RedDragonFireTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("红龙炎域", "每个己方英雄轮初和轮末，对周围7×7其他单位造成召唤者当前攻的技能伤。")
+        super().__init__("红龙炎域", "每个红龙所属武将的回合开始与结束，对周围7×7其他单位造成召唤者当前攻的技能伤。")
 
     def _queue(self, battle: Battle, timing: str) -> None:
         dragon = self.owner
@@ -61,12 +61,12 @@ class RedDragonFireTrait(Trait):
             hostile=any(target.player_id != dragon.player_id for target in targets))
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
-        if (self.owner is not None and active_unit.player_id == self.owner.player_id
+        if (self.owner is not None and battle.unit_turn_slot_id(self.owner) == active_unit.unit_id
                 and not battle.is_army_turn()):
             self._queue(battle, "轮初")
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
-        if (self.owner is not None and ended_player_id == self.owner.player_id
+        if (self.owner is not None and battle.unit_turn_slot_id(self.owner) == battle.current_turn_slot_unit_id()
                 and not battle.is_army_turn()):
             self._queue(battle, "轮末")
 

@@ -259,9 +259,9 @@ class CommanderAuraTrait(Trait):
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
-        if not _present(owner) or active_unit.player_id != owner.player_id:
+        if not _present(owner) or active_unit is owner or active_unit.player_id != owner.player_id:
             return
-        for ally in list(battle.player_units(owner.player_id)):
+        for ally in (active_unit,):
             if (not self._near(battle, ally, 1) or ally.current_mana < 1
                     or ally.current_hp >= ally.max_health):
                 continue

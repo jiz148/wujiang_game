@@ -234,6 +234,28 @@ def _run_job_once(spec, directory, progress):
         suite = unittest.defaultTestLoader.loadTestsFromName(spec['test'])
         if suite.countTestCases() != 1:
             raise ValueError('Each rule case must name exactly one test method')
+        assertions = []
+        if spec.get('clean_sample_only'):
+            # Observe assertions on this disposable TestCase instance. Preserve
+            # unittest/subTest/raises behavior and never instrument measured AI.
+            case = next(iter(suite))
+            while isinstance(case, unittest.TestSuite):
+                case = next(iter(case))
+            case.audit_spec = spec
+            def observing(name, original):
+                def observed(*args, **kwargs):
+                    frame = sys._getframe(1)
+                    filename = frame.f_code.co_filename
+                    if Path(filename).parent == root / 'tests':
+                        values = [v if type(v) in (bool, int, str, type(None)) else
+                                  repr(v) if type(v) is float else type(v).__name__ for v in args[:2]]
+                        assertions.append(dict(file=Path(filename).name, line=frame.f_lineno,
+                                               operation=name, values=values))
+                    return original(*args, **kwargs)
+                return observed
+            for name in dir(unittest.TestCase):
+                if name.startswith('assert') and callable(getattr(case, name, None)):
+                    setattr(case, name, observing(name, getattr(case, name)))
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         if result.errors or result.unexpectedSuccesses:
             status = 'error'
@@ -243,7 +265,9 @@ def _run_job_once(spec, directory, progress):
             status = 'blocked'
         else:
             status = 'ok'
-        return dict(status=status, test=spec['test'], expected=spec['expected'],
+        modules = [Path(mod.__file__) for mod in tuple(sys.modules.values()) if getattr(mod, '__file__', None)]
+        return dict(status=status, test=spec['test'], expected=spec['expected'], assertions=assertions,
+                    test_modules=sorted({p.relative_to(root).as_posix() for p in modules if p.is_relative_to(root / 'tests')}),
                     diagnostics=[str(detail)[-4000:] for _, detail in
                                  result.errors + result.failures + result.skipped + result.expectedFailures])
     from wujiang.tools.ai_stress_fixtures import catalog, build_fixture, skill_inventory, location
@@ -336,7 +360,9 @@ def _run_job_once(spec, directory, progress):
             count = sum(len(row.get('actions', [])) + len(row.get('moves', [])) for row in candidates)
         stats = {key: value for event in events for key, value in event.get('statistics', {}).items()}
         stats['audited_actor_ids'] = list(dict.fromkeys(row.get('actor') for row in candidates))
-        return result, count, elapsed, cpu_elapsed, witness([result, candidates]), stats
+        audit_witness = spec.get('clean_sample_only') or (profile_requested and spec.get('original_witness'))
+        chosen = result[0] if audit_witness and isinstance(result, tuple) else result
+        return result, count, elapsed, cpu_elapsed, witness([chosen, candidates]), stats
 
     for index in range(1 if profile_requested else spec['samples']):
         value, count, elapsed, cpu, digest, stats = request('measure')
@@ -346,11 +372,13 @@ def _run_job_once(spec, directory, progress):
         raise RuntimeError('Identical-input unprofiled requests changed candidate scores or choice')
     if spec.get('original_witness') and choices[0] != spec['original_witness']:
         raise RuntimeError('Replayed/reconstructed input changed original candidate scores or choice')
-    progress('diagnostic.boundaries', sample_ms=samples)
-    with trace:
-        value, _, trace_ms, _, digest, _ = request('trace')
-    if digest != choices[0]:
-        raise RuntimeError('Diagnostic tracing changed candidate scores or choice')
+    trace_ms = None
+    if not spec.get('clean_sample_only'):
+        progress('diagnostic.boundaries', sample_ms=samples)
+        with trace:
+            value, _, trace_ms, _, digest, _ = request('trace')
+        if digest != choices[0]:
+            raise RuntimeError('Diagnostic tracing changed candidate scores or choice')
     profile_info = None
     if profile_requested:
         progress('diagnostic.profile', sample_ms=samples)
@@ -372,12 +400,24 @@ def _run_job_once(spec, directory, progress):
     scope = value.get('scope', 'availability_and_preview_only') if blocked else 'full_candidate_pipeline'
     if not blocked and candidate_counts[0] == 0:
         blocked, scope = 'Full decision produced no candidates', 'full_decision_no_candidate'
+    aggregates = (dict(median_ms=statistics.median(samples), max_ms=max(samples),
+                       cpu_ms=statistics.median(cpus))
+                  if len(samples) == 3 or not spec.get('clean_sample_only') else {})
+    selection = {}
+    if spec.get('clean_sample_only'):
+        if isinstance(value, list) and value:
+            best = max(value, key=lambda candidate: candidate.score)
+            selection['best_candidate'] = dict(payload=best.payload, score=best.score)
+        elif isinstance(value, tuple):
+            selection['chosen_action'] = value[0]
+        elif isinstance(value, dict) and not blocked:
+            selection['chosen_action'] = value
     return dict(status='blocked' if blocked else 'ok', reason=blocked,
                 measured_scope=scope,
                 candidate_count_scope='offered_choice_or_reaction_options' if spec.get('original_kind', spec['kind']) in ('full', 'after_skill')
                     and (spec['scenario'] == 'mixed-reaction' or isinstance(value, dict) and value.get('type') == 'damage_choice') else 'accepted_candidate_outputs',
                 setup_ms=setup_ms, samples_ms=samples, cpu_samples_ms=cpus,
-                median_ms=statistics.median(samples), max_ms=max(samples), cpu_ms=statistics.median(cpus),
+                **aggregates, **selection,
                 witness=choices[0], candidate_count=candidate_counts[0],
                 skills=metadata['skills'] if spec.get('original_kind', spec['kind']) in ('full', 'after_skill') else [],
                 skill_definition=next((s for s in metadata['skills'] if s['code'] == spec.get('skill')), None),
@@ -428,9 +468,12 @@ def main():
     # On this Windows/Python build the asynchronous periodic stack walker
     # itself crashes inside active interpreter frames. A paired saved-input
     # repro fails with it and passes without it. Keep fatal dumps and safe
-    # boundary checkpoints; the parent and owned watchdog enforce time limits.
-    watchdog = threading.Timer(spec['timeout'] + 3, lambda: os._exit(124))
-    watchdog.daemon = True; watchdog.start()
+    # boundary checkpoints. Bounded requests also have an owned watchdog.
+    watchdog = None
+    if spec.get('uncapped_time') is not True:
+        watchdog = threading.Timer(spec['timeout'] + 3, lambda: os._exit(124))
+        watchdog.daemon = True
+        watchdog.start()
     def progress(phase, **details):
         atomic_json(directory / 'progress.json', dict(phase=phase, monotonic=time.monotonic(),
             job_id=spec.get('job_id'), attempt=spec.get('attempt'),
@@ -444,7 +487,9 @@ def main():
         traceback.print_exc()
         result = dict(status='error', error=type(exc).__name__ + ': ' + str(exc), traceback=traceback.format_exc()[-12000:])
     finally:
-        watchdog.cancel(); faulthandler.cancel_dump_traceback_later()
+        if watchdog is not None:
+            watchdog.cancel()
+        faulthandler.cancel_dump_traceback_later()
     try:
         atomic_json(directory / 'result.json', result)
     finally:

@@ -7,7 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from wujiang.tactical.engine.core import DamageContext, Position
+from wujiang.tactical.engine.core import ActionError, DamageContext, Position
 from wujiang.tactical.heroes.registry import create_battle, create_hero, list_heroes
 from wujiang.tactical.rooms.ai import build_move_candidates, build_skill_candidates, difficulty_profile
 from wujiang.tactical.rooms.simple_ai import _move_payload as simple_move
@@ -95,6 +95,26 @@ class R114ConfirmedRules(unittest.TestCase):
                                             attack_power=8, is_skill=True,
                                             action_name="友方受伤"))
         self.assertEqual(actor.mana_points, 3)
+
+    def test_star_step_refuses_two_owner_turns_then_can_be_cast_again(self):
+        battle, actor, _ = self.board()
+        cast = dict(type='skill', unit_id=actor.unit_id, skill_code='star_step')
+        skill = actor.get_skill('star_step')
+        battle.perform_action(cast)
+        for remaining in (2, 1):
+            battle.perform_action({'type': 'end_turn'})
+            self.assertEqual(skill.cooldown_remaining, remaining)
+            battle.perform_action({'type': 'end_turn'})
+            self.assertIs(battle.current_turn_unit(), actor)
+            self.assertEqual(skill.cooldown_remaining, remaining)
+            with self.assertRaises(ActionError):
+                battle.perform_action(cast)
+        battle.perform_action({'type': 'end_turn'})
+        battle.perform_action({'type': 'end_turn'})
+        self.assertEqual(skill.cooldown_remaining, 0)
+        battle.perform_action(cast)
+        self.assertEqual(skill.cooldown_remaining, 3)
+        self.assertEqual(actor.normal_move_actions_per_turn(), 2)
 
     def test_player_and_three_ai_routes_choose_star_step(self):
         battle, actor, enemy = self.board()

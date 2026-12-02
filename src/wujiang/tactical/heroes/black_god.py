@@ -13,7 +13,7 @@ from wujiang.tactical.prediction import direct_scoring
 
 class BlackGodCloneMovementTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("黑神分身步法", "各分身可独立吸魔；普通移动仍按通用分身共享。")
+        super().__init__("黑神分身步法", "各分身可独立吸魔及普通移动。")
 
     def can_use_normal_move(self, battle: Battle, actor: Unit) -> tuple[bool, str]:
         if not battle.clone_can_act_this_turn(actor):
@@ -83,7 +83,7 @@ class BlackGodSplitSkill(SplitSkill):
             return []
         destinations = sorted(self.legal_destinations(battle, actor),
                               key=lambda cell: min(battle.unit_distance_to_cell(enemy, cell) for enemy in enemies))
-        probe = self._clone_probe(actor)
+        probe = self._placement_probe(actor)
         chosen: list[Position] = []
         covered: set[tuple[int, int]] = set()
         for cell in destinations:

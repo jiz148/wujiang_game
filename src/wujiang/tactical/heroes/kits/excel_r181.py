@@ -2,7 +2,7 @@
 
 from wujiang.tactical.heroes.hero_kit import FragmentMappedHeroKit, register_hero_kit
 from wujiang.tactical.heroes.iro import (
-    IroClanGuardTrait, IroEyeSkill, IroFullPierceTrait, IroHalfPierceTrait,
+    IroAIPolicy, IroClanGuardTrait, IroEyeSkill, IroFullPierceTrait, IroHalfPierceTrait,
     IroPurpleWeatherTrait,
 )
 
@@ -19,4 +19,5 @@ def install(r) -> None:
             "在“紫炎的霞城”中此单位速+2，并且魔免": IroPurpleWeatherTrait,
             "如果周围11*11之内有名字里带有“六武冢”“紫炎”的单位，范+1，那个单位受到被破坏的伤害时，此单位可代替受到伤害": IroClanGuardTrait,
         },
+        ai_policy=IroAIPolicy(),
     ))

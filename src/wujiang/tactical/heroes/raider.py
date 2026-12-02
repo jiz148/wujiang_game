@@ -5,11 +5,15 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import Battle, DamageContext, QueuedAction, Skill, StatusEffect, Unit
-from wujiang.tactical.heroes.common import positions_to_dict
+from wujiang.tactical.heroes.common import StealthSkill, positions_to_dict
 
 
 def _present(unit: Unit | None) -> bool:
     return unit is not None and unit.alive and not unit.banished and unit.position is not None
+
+
+class RaiderStealthSkill(StealthSkill):
+    ai_can_hide_before_passing = StealthSkill.next_enemy_basic_attack_is_lethal
 
 
 class RaiderTargetSkill(Skill):
@@ -127,15 +131,18 @@ class SphinxPrediction(StatusEffect):
         battle.queue_skill_effect_action(
             actor=source, display_name="斯芬克斯之爪惩戒",
             effect_code="raider_sphinx_punishment", effect_resolver=_resolve_sphinx_punishment,
-            payload={"ignore_shield": True, "ignore_magic_immunity": True},
-            target_units=[target], include_cell_units=False, hostile=True,
+            payload={"ignore_shield": True, "ignore_magic_immunity": True,
+                     "target_must_occupy_declared_cell": True},
+            target_units=[target], target_cells=battle.unit_cells(target),
+            include_cell_units=False, hostile=True,
         )
 
 
 def _resolve_sphinx_punishment(battle: Battle, source: Unit, queued: QueuedAction) -> None:
+    cells = set(queued.target_cells)
     for unit_id in queued.target_unit_ids:
         target = battle.units.get(unit_id)
-        if not _present(target):
+        if not _present(target) or cells.isdisjoint(battle.unit_cells(target)):
             continue
         hit = battle.resolve_damage(DamageContext(
             source=source, target=target, attack_power=0, is_skill=True,

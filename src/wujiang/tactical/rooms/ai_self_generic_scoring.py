@@ -456,7 +456,7 @@ class AISelfAndGenericScoring:
         if not enemies:
             return 0.0
         nearest = min(self.services.distance_to_position(battle, unit, destination) for unit in enemies)
-        return max(0.0, 4.0 - nearest) * 8.0
+        return max(0.0, 4.0 - nearest) * 8.0 + 1.0 / (1 + nearest)
 
 
     def flame_chimera_position_score(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:

@@ -99,6 +99,20 @@ class AIReactionScoring:
         skill_scorer = getattr(reaction_skill, "ai_reaction_score", None)
         is_shield_reaction = (code in self.services.REACTION_SHIELD_CODES
                               or bool(getattr(reaction_skill, "ai_reaction_shield", False)))
+        if (is_shield_reaction or code == "block") and queued_action.action_type in {"skill", "skill_effect"}:
+            target_ids = battle.payload_target_unit_ids(payload)
+            targets = [battle.units[unit_id] for unit_id in target_ids if unit_id in battle.units]
+            if not targets:
+                proxy = battle.reaction_proxy_target(reactor, queued_action)
+                targets = [proxy] if proxy is not None else []
+            if targets and all((target.magic_immunity or target.direct_effects_blocked()
+                                or target.skill_non_damage_effects_blocked()
+                                or bool(getattr(target, "skill_damage_immunity", False))
+                                or any("技能伤害" in component.name or "技能免伤" in component.name
+                                       for component in target.iter_components()))
+                               and self.services._SHARED_REACTION_SCORING.remaining_loss(
+                                   battle, target, queued_action) <= 0 for target in targets):
+                return -1000.0
         if is_shield_reaction and battle.pending_chain is not None \
                 and battle.pending_chain.chosen_reactions:
             target_ids = battle.payload_target_unit_ids(payload)

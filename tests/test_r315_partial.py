@@ -271,6 +271,7 @@ class R315ConfirmedRules(unittest.TestCase):
         enemy.skills.append(active)
         skill, payloads = self.candidates(battle, actor, "zero_em_shock")
         self.assertTrue(skill.is_ultimate)
+        self.assertFalse(skill.directly_damages_on_use())
         for payload in payloads:
             self.assertIsNotNone(payload)
             self.assertEqual(len(payload["cells"]), 4)
@@ -278,11 +279,15 @@ class R315ConfirmedRules(unittest.TestCase):
         selected = next(cells for cells in skill.patterns(battle, actor)
                         if Position(4, 2) in cells and not any(
                             cell in battle.unit_cells(actor) for cell in cells))
-        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
-                               "skill_code": skill.code,
-                               "cells": [cell.to_dict() for cell in selected]})
-        while battle.pending_chain is not None:
-            battle.perform_action({"type": "chain_skip"})
+        before_hp = enemy.current_hp
+        with mock.patch.object(battle, "resolve_damage", wraps=battle.resolve_damage) as resolve_damage:
+            battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                                   "skill_code": skill.code,
+                                   "cells": [cell.to_dict() for cell in selected]})
+            while battle.pending_chain is not None:
+                battle.perform_action({"type": "chain_skip"})
+        resolve_damage.assert_not_called()
+        self.assertEqual(enemy.current_hp, before_hp)
         status = enemy.get_status("电磁震荡禁用")
         self.assertIsNotNone(status)
         self.assertEqual(enemy.total_shields(), 0)

@@ -12,6 +12,7 @@ from functools import lru_cache
 from typing import Any
 
 from wujiang.tactical.engine.core import Battle, Position
+from wujiang.tactical.heroes.hero_kit import hero_kit_for
 from wujiang.tactical.heroes.registry import (
     create_hero, entry_footprint_offsets, interleaved_classic_turn_order,
     list_heroes, sort_units_for_classic,
@@ -77,6 +78,12 @@ def _error(message: str) -> None:
 @lru_cache(maxsize=1)
 def hero_catalog() -> dict[str, dict[str, Any]]:
     return {str(hero["code"]): hero for hero in list_heroes()}
+
+
+@lru_cache(maxsize=None)
+def hero_accepts_equipment(code: str) -> bool:
+    kit = hero_kit_for(code)
+    return kit is None or not kit.unit_attributes().get("blocks_chess_equipment", False)
 
 
 @lru_cache(maxsize=None)
@@ -532,6 +539,8 @@ class AutoChessState:
         player, piece = self._mutable_piece(seat_id, piece_id)
         if code not in EQUIPMENT_CATALOG or code not in player.equipment_inventory:
             _error("该装备不在背包中。")
+        if not hero_accepts_equipment(piece.code):
+            _error("该武将不能携带道具。")
         if len(piece.equipment) >= self.config.equipment_slots:
             _error("该武将的装备位已满。")
         allowed = EQUIPMENT_CATALOG[code].get("allowed_roles")
@@ -687,7 +696,8 @@ class AutoChessState:
                 for stat, amount in piece.upgrades.items():
                     setattr(unit.base_stats, stat, getattr(unit.base_stats, stat) + amount)
                 # Printed stats come from the workbook; named effects are battle components.
-                for code in piece.equipment:
+                equipment = piece.equipment if hero_accepts_equipment(piece.code) else ()
+                for code in equipment:
                     item = EQUIPMENT_CATALOG.get(code)
                     if item is None:
                         continue
@@ -886,7 +896,8 @@ class AutoChessState:
             # die therefore awards 1..player-count auto chess gold per copy.
             item_gold = sum(self.rng.randint(1, self.seat_count)
                             for piece in player.fielded()
-                            for code in piece.equipment if code == "点金手")
+                            for code in piece.equipment
+                            if code == "点金手" and hero_accepts_equipment(piece.code))
             gold_gain = victory_gold + streak_gold + item_gold
             player.gold += gold_gain
             health_loss = min(max(0, player.health), sum(item["damage"] for item in player_outcomes))

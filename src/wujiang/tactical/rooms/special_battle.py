@@ -107,7 +107,7 @@ class BPSpecialModeEffect(BattleFieldEffect):
                         self._initial_distance[(unit.unit_id, nxt.unit_id)] = battle.distance_between_units(unit, nxt)
 
     def modify_unit_stat(self, battle: Battle, unit: Unit, stat_name: str, value: float) -> float:
-        if unit.unit_id in self._sympathy_unit_ids and stat_name in {"attack", "defense", "speed"}:
+        if real_hero(unit) and unit.unit_id in self._sympathy_unit_ids and stat_name in {"attack", "defense", "speed"}:
             value += 1.0
         if "fast" in self.codes and stat_name == "speed":
             return 10.0
@@ -155,7 +155,8 @@ class BPSpecialModeEffect(BattleFieldEffect):
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if "face_tank" in self.codes and real_hero(ctx.target):
             enemy_heroes = [hero for hero in battle.on_field_hero_units()
-                            if hero.player_id == ctx.target.player_id]
+                            if hero.player_id == ctx.target.player_id and real_hero(hero)
+                            and not hero.is_stealthed()]
             if (ctx.source is not None and ctx.source.player_id == ctx.target.player_id
                     or not enemy_heroes or
                     ctx.target.stat("defense") < max(hero.stat("defense") for hero in enemy_heroes)):

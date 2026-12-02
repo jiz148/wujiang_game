@@ -16,9 +16,29 @@ def _smile_cells(battle: Battle, origin: Position) -> list[Position]:
             if battle.in_bounds(Position(x, y))]
 
 
+SMILE_POWER = 5
+
+
+def _smile_blast_value(battle: Battle, owner: Unit, origin: Position) -> float:
+    cells = _smile_cells(battle, origin)
+    value = 0.0
+    for unit in battle.effect_units_at_cells(cells, ignore=owner):
+        enemy = unit.player_id != owner.player_id
+        if enemy and unit.is_stealthed():
+            continue
+        if unit.magic_immunity or unit.total_shields() > 0:
+            continue
+        hits = max(1, battle.unit_hit_count_for_cells(unit, cells))
+        damage = battle.damage_rule.calculate_damage(SMILE_POWER + hits - 1, unit.stat("defense"))
+        damage = min(unit.current_hp, unit.damage_fraction_after_limits(damage))
+        value += damage if enemy else -damage * 1.5
+    return value
+
+
 class OpossumFreeSkill(StatusEffect):
-    def __init__(self) -> None:
-        super().__init__("负鼠接力", "接位者下次本人进攻轮结束前，可额外免费使用一次原本费魔的技能。")
+    def __init__(self, granted_on_turn: int | None = None) -> None:
+        super().__init__("负鼠接力", "接位后可立即使用，直到接位者下一个本人轮结束前可免费使用一次原本费魔的技能。")
+        self.granted_on_turn = granted_on_turn
         self.available = True
 
     def extra_turn_skill_use_available(self, battle: Battle, actor: Unit, skill: Skill) -> bool:
@@ -31,7 +51,8 @@ class OpossumFreeSkill(StatusEffect):
         actor.remove_status(self, battle)
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
-        if self.owner is not None and battle.unit_belongs_to_current_turn(self.owner):
+        if (self.owner is not None and battle.unit_belongs_to_current_turn(self.owner)
+                and battle.turn_number != getattr(self, "granted_on_turn", None)):
             self.owner.remove_status(self, battle)
 
     def to_public_dict(self, battle: Battle) -> dict[str, Any]:
@@ -64,7 +85,7 @@ class OpossumSmileSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("opossum_smile", "弱者的微笑",
-                         "本场一次；破坏自身，可选对周围7×7造成威力5的伤害，再让合法友军接位并额外免费施技一次。",
+                         "本场一次；破坏自身，可选对周围7×7造成威力5的伤害。合法友军接位后，直到下一个本人轮结束前可免费施技一次。",
                          max_uses_per_battle=1, target_mode="self")
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -73,15 +94,6 @@ class OpossumSmileSkill(Skill):
                 "target_unit_ids": [unit.unit_id for unit in battle.effect_units_at_cells(cells)
                                     if unit is not actor],
                 "secondary_cells": [], "requires_target": False}
-
-    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Position]:
-        return _smile_cells(battle, actor.position) if actor.position is not None else []
-
-    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Unit]:
-        return [unit for unit in battle.effect_units_at_cells(self.get_target_cells_for_payload(battle, actor, payload))
-                if unit is not actor]
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -93,17 +105,10 @@ class OpossumSmileSkill(Skill):
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         if actor.position is None or not actor.alive:
             return -1000.0
-        cells = _smile_cells(battle, actor.position)
-        net = 0.0
-        for unit in battle.effect_units_at_cells(cells):
-            if unit is actor:
-                continue
-            expected = max(0.0, 5.0 - unit.stat("defense"))
-            value = min(unit.current_hp, expected) * 48.0
-            net += value if unit.player_id != actor.player_id else -value * 1.5
+        net = max(0.0, _smile_blast_value(battle, actor, actor.position)) * 48.0
         handoff = 0.0
         for ally in battle.player_units(actor.player_id):
-            if ally is actor or ally.position is None or not ally.alive:
+            if ally is actor or ally.position is None or not ally.alive or ally.magic_immunity:
                 continue
             if not battle.can_place_unit(ally, actor.position, ignore=actor, mover=ally):
                 continue
@@ -141,11 +146,8 @@ class OpossumDeathSmile(Trait):
             origin = getattr(actor, "last_position", None) or actor.position
             if origin is None:
                 return -100.0
-            net = sum((1.0 if unit.player_id != actor.player_id else -1.5)
-                      * max(0.0, 5.0 - unit.stat("defense")) * 45.0
-                      for unit in battle.effect_units_at_cells(_smile_cells(battle, origin))
-                      if unit is not actor)
-            return net if choice == "use" else -net
+            net = _smile_blast_value(battle, actor, origin) * 45.0
+            return net if choice == "use" else 0.0
         if step == "handoff":
             ally = battle.units.get(choice)
             if ally is None:
@@ -172,47 +174,47 @@ class OpossumDeathSmile(Trait):
                 return
             skill.uses_this_battle = 1
         origin = owner.position
-        cells = _smile_cells(battle, origin)
         explode = battle.optional_position_choice(
             owner, ["use"], action_name="弱者的微笑：引爆周围7×7？",
             kind="optional_skill_use", choice_context={"opossum_smile_step": "explode"}) == "use"
-        allies = [unit.unit_id for unit in battle.player_units(owner.player_id)
-                  if unit is not owner and unit.alive and unit.position is not None
-                  and battle.can_place_unit(unit, origin, ignore=owner, mover=unit)]
-        handoff = battle.optional_position_choice(
-            owner, allies, action_name="弱者的微笑：选择接位友军",
-            kind="optional_unit_selection", choice_context={"opossum_smile_step": "handoff"})
-        targets = ([unit for unit in battle.effect_units_at_cells(cells)
-                    if unit is not owner] if explode else [])
+        cells = _smile_cells(battle, origin) if explode else []
+        targets = battle.effect_units_at_cells(cells, ignore=owner) if explode else []
         battle.queue_skill_effect_action(
             actor=owner, display_name="弱者的微笑", effect_code="opossum_smile_effect",
-            target_units=targets, target_cells=cells if explode else [], include_cell_units=False,
-            payload={"after_death_effect": True, "explode": explode,
-                     "handoff_unit_id": handoff, "origin_x": origin.x, "origin_y": origin.y},
-            effect_resolver=self.resolve_smile, hostile=bool(explode and any(
-                unit.player_id != owner.player_id for unit in targets)),
+            target_units=targets, target_cells=cells, include_cell_units=False,
+            payload={"after_death_effect": True, "requires_choice_replay": True,
+                     "origin_x": origin.x, "origin_y": origin.y,
+                     **({"attack_power": SMILE_POWER} if explode else {})},
+            effect_resolver=self.resolve_smile,
         )
         battle.log_public_event(f"{owner.name} 以弱者的微笑留下最后一次接力。", source=owner)
 
     @staticmethod
     def resolve_smile(battle: Battle, owner: Unit, queued: QueuedAction) -> None:
         origin = Position(int(queued.payload["origin_x"]), int(queued.payload["origin_y"]))
-        if queued.payload.get("explode"):
-            for unit in battle.effect_units_at_cells(_smile_cells(battle, origin)):
-                if unit is owner:
-                    continue
+        for unit_id in queued.target_unit_ids:
+            unit = battle.units.get(unit_id)
+            if unit is None or not unit.alive or unit.banished or unit.position is None:
+                continue
+            hits = battle.unit_hit_count_for_cells(unit, queued.target_cells)
+            if hits:
                 battle.resolve_damage(DamageContext(
-                    source=owner, target=unit, attack_power=5, is_skill=True,
-                    action_name="弱者的微笑", tags={"skill", "opossum_smile"},
+                    source=owner, target=unit, attack_power=SMILE_POWER, is_skill=True,
+                    action_name="弱者的微笑", tags={"skill", "opossum_smile"}, area_cell_hits=hits,
                 ))
-        ally = battle.units.get(str(queued.payload.get("handoff_unit_id") or ""))
-        if ally is None or not ally.alive or ally.position is None:
+        allies = [unit.unit_id for unit in battle.player_units(owner.player_id)
+                  if unit.alive and not unit.banished and unit.position is not None and not unit.magic_immunity
+                  and battle.can_place_unit(unit, origin, ignore=unit, mover=unit)]
+        handoff = battle.optional_position_choice(
+            owner, allies, action_name="弱者的微笑：选择接位友军",
+            kind="optional_unit_selection", choice_context={"opossum_smile_step": "handoff"})
+        if handoff is None:
             return
-        if not battle.can_place_unit(ally, origin, ignore=ally, mover=ally):
-            battle.log_public_event(f"{ally.name} 无法接替负鼠的原格。", source=owner, target=ally)
-            return
+        ally = battle.units[handoff]
         battle.move_unit(ally, origin, via_skill=True, forced=True, allow_anywhere=True,
                          max_distance=max(battle.width, battle.height))
-        ally.add_status(OpossumFreeSkill(), source=owner)
-        battle.log_public_event(f"{ally.name} 接位，并在下次本人进攻轮结束前获得一次额外免费费魔技能。",
+        if not ally.alive or ally.banished or ally.position != origin:
+            return
+        ally.add_status(OpossumFreeSkill(granted_on_turn=battle.turn_number), source=owner)
+        battle.log_public_event(f"{ally.name} 接位，可在下一个本人轮结束前额外免费使用一次费魔技能。",
                                 source=owner, target=ally)

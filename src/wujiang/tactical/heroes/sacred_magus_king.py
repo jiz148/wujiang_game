@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, BattleFieldEffect, DamageContext, Position, Skill, Stats,
+    ActionError, Battle, BattleFieldEffect, DamageContext, HeroUnit, Position, Skill, Stats,
     Trait, Unit,
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import (
-    is_mana_drain_immune, match_payload_pattern, pattern_selection_preview,
+    is_mana_drain_immune, match_payload_pattern, pattern_selection_preview, payload_position,
     positions_to_dict,
 )
 from wujiang.tactical.heroes.grand_magus_astrasa import AstrasaDivineBlastSkill
@@ -27,6 +27,7 @@ class MagusBeastRideTrait(Trait):
 
     def can_be_mounted_by(self, battle: Battle, mount: Unit, rider: Unit) -> bool:
         return (mount is self.owner and _present(mount) and _present(rider)
+                and isinstance(rider, HeroUnit) and not rider.is_summon and not rider.is_clone
                 and mount.player_id == rider.player_id and "魔导" in rider.name
                 and len(battle.unit_cells(rider)) == 1
                 and battle.rider_for(mount) in (None, rider))
@@ -119,6 +120,7 @@ class MagusBeastSkill(Skill):
             return []
         body = set(battle.unit_cells(actor))
         probe = MagusBeast(actor.player_id)
+        probe.summoner_id = actor.unit_id
         cells = {Position(origin.x + dx, origin.y + dy) for origin in body
                  for dx in (-1, 0, 1) for dy in (-1, 0, 1)
                  if dx or dy}
@@ -183,12 +185,13 @@ class MagusBeastSkill(Skill):
             return
         beast = MagusBeast(actor.player_id)
         battle.summon_unit(beast, cell, summoner=actor)
+        beast.turn_ready = True
         battle.log_public_event(f"{actor.name} 在 ({cell.x},{cell.y}) 召唤魔导兽。",
                                 source=actor, target=beast)
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
-        if not _present(owner) or active_unit.player_id != owner.player_id:
+        if active_unit is not owner or not _present(owner):
             return
         beasts = [unit for unit in battle.player_units(owner.player_id)
                   if isinstance(unit, MagusBeast) and unit.summoner_id == owner.unit_id
@@ -229,6 +232,26 @@ class SacredBlink(MagusBlinkSkill):
         self.description = "本场一次，瞬移到全场任意完整合法落格。"
         self.cooldown_turns = 0
         self.max_uses_per_battle = 1
+
+    def landing_is_available(self, battle: Battle, actor: Unit, destination: Position) -> bool:
+        # This Blink uses the unrestricted parent geometry for all destinations.
+        return (actor.position is not None and not actor.cannot_move
+                and not getattr(actor, "standable_terrain", False)
+                and battle.in_bounds(destination) and destination != actor.position
+                and battle.terrain_step_allowed(actor, actor.position, destination)
+                and battle.can_place_unit(actor, destination, ignore=actor, mover=actor))
+
+    def can_use(self, battle: Battle, actor: Unit,
+                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
+        if payload and any(key in payload for key in ("x", "y", "cells")):
+            try:
+                destination = payload_position(payload)
+            except (ActionError, ValueError, TypeError, KeyError):
+                pass
+            else:
+                if self.landing_is_available(battle, actor, destination):
+                    return Skill.can_use(self, battle, actor, payload)
+        return super().can_use(battle, actor, payload)
 
 
 class MagicAttraction(Skill):
@@ -349,7 +372,9 @@ class SummonIceWall(Skill):
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
-        return {"declared_ice_cells": positions_to_dict(self.chosen_cells(battle, actor, payload))}
+        cells = self.chosen_cells(battle, actor, payload)
+        return {"declared_ice_cells": positions_to_dict(cells),
+                "declared_ice_target_ids": [unit.unit_id for unit in battle.effect_units_at_cells(cells, ignore=actor)]}
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
@@ -405,7 +430,11 @@ class SummonIceWall(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = (battle.payload_positions(payload, "declared_ice_cells")
                  if "declared_ice_cells" in payload else self.chosen_cells(battle, actor, payload))
-        for unit in battle.effect_units_at_cells(cells, ignore=actor):
+        targets = battle.effect_units_at_cells(cells, ignore=actor)
+        if "declared_ice_target_ids" in payload:
+            declared = set(payload["declared_ice_target_ids"])
+            targets = [unit for unit in targets if unit.unit_id in declared]
+        for unit in targets:
             battle.resolve_damage(DamageContext(
                 source=actor, target=unit, attack_power=actor.stat("attack"),
                 is_skill=True, action_name=self.name,

@@ -114,11 +114,39 @@ class MoonBeastTrait(Trait):
                 ))
 
 
-class MoonPulseSkill(Skill):
+class MoonAreaSkill(Skill):
+    target_cells_are_geometry_only = True
+
+    def queued_payload_metadata(self, battle: Battle, actor: Unit,
+                                payload: dict[str, Any]) -> dict[str, Any]:
+        cells = self.cells(battle, actor, payload)
+        targets = battle.effect_units_at_cells(cells, ignore=actor if self.excludes_caster_from_effect else None)
+        return {
+            "declared_area_cells": positions_to_dict(cells),
+            "declared_moon_target_ids": [unit.unit_id for unit in targets],
+        }
+
+    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Position]:
+        if "declared_area_cells" in payload:
+            return battle.payload_positions(payload, "declared_area_cells")
+        return self.cells(battle, actor, payload)
+
+    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Unit]:
+        cells = self.get_target_cells_for_payload(battle, actor, payload)
+        occupants = battle.effect_units_at_cells(cells, ignore=actor if self.excludes_caster_from_effect else None)
+        if "declared_moon_target_ids" not in payload:
+            return occupants
+        present = {unit.unit_id: unit for unit in occupants}
+        return [present[unit_id] for unit_id in payload["declared_moon_target_ids"] if unit_id in present]
+
+
+class MoonPulseSkill(MoonAreaSkill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     ai_complete_direction_payloads = True
-    target_cells_are_geometry_only = True
+    excludes_caster_from_effect = True
 
     def __init__(self) -> None:
         super().__init__("moon_pulse", "脉冲", "一回合一次，朝一方向前方五格造成当前攻击力的技能伤害。",
@@ -157,14 +185,6 @@ class MoonPulseSkill(Skill):
                 "selection": {"mode": "direction_only", "directions": directions,
                               "prompt": "选择脉冲攻击的方向。"}}
 
-    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Position]:
-        return self.cells(battle, actor, payload)
-
-    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Unit]:
-        return battle.effect_units_at_cells(self.cells(battle, actor, payload), ignore=actor)
-
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         if actor.position is None:
@@ -202,7 +222,7 @@ class MoonPulseSkill(Skill):
                 ))
 
 
-class MoonFlashSkill(Skill):
+class MoonFlashSkill(MoonAreaSkill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     ai_candidate_plan = SkillCandidatePlan(prefilter_limit=12, prefilter_positive=True,
@@ -245,14 +265,6 @@ class MoonFlashSkill(Skill):
         return {"cells": positions_to_dict(anchors), "target_unit_ids": [],
                 "secondary_cells": [], "requires_target": True,
                 "selection": {"mode": "cell", "prompt": "选择3×3区域的左上角。"}}
-
-    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Position]:
-        return self.cells(battle, actor, payload)
-
-    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Unit]:
-        return battle.effect_units_at_cells(self.cells(battle, actor, payload))
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:

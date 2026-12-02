@@ -29,7 +29,7 @@ class GoblinGreedMoveBonus(StatusEffect):
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         owner = self.owner
-        if owner is None or ended_player_id != owner.player_id:
+        if owner is None or battle.current_turn_unit() is not owner:
             return
         owner.remove_status(self, battle)
         owner.add_status(GoblinGreedMoveLock(), source=owner)
@@ -41,12 +41,12 @@ class GoblinGreedMoveLock(StatusEffect):
     prevents_movement = True
 
     def __init__(self) -> None:
-        super().__init__("无谋的贪心禁移", "之后两个己方英雄回合不能移动。")
+        super().__init__("无谋的贪心禁移", "之后两个此武将自己的回合不能移动。")
         self.remaining_allied_turns = 2
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         owner = self.owner
-        if owner is None or ended_player_id != owner.player_id:
+        if owner is None or battle.current_turn_unit() is not owner:
             return
         self.remaining_allied_turns -= 1
         if self.remaining_allied_turns <= 0:
@@ -151,8 +151,8 @@ class GoblinDismissSkill(Skill):
                 or source.player_id == actor.player_id
                 or battle.distance_between_units(actor, source) > 3):
             return False, "只能响应范3内敌人使用的技能。"
-        if (actor.unit_id not in queued_action.target_unit_ids
-                and not set(battle.unit_cells(actor)).intersection(queued_action.target_cells)):
+        if (actor.unit_id not in queued_action.reaction_target_unit_ids
+                and not set(battle.unit_cells(actor)).intersection(queued_action.reaction_target_cells)):
             return False, "本次技能没有影响哥布林。"
         return True, ""
 

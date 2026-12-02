@@ -118,52 +118,64 @@ class ChanterCardFieldEffect(BattleFieldEffect):
         if self.card_type not in {"poison", "drain"}:
             return
         area = self.affected_cells(battle)
-        recipients = {battle.effect_recipient(unit).unit_id: battle.effect_recipient(unit) for unit in battle.current_turn_bundle_units(include_banished=False)}
-        for unit in list(recipients.values()):
-            if unit.player_id == self.owner_player_id or unit.position is None or not unit.alive:
+        for target in battle.effect_units(battle.current_turn_bundle_units(include_banished=False)):
+            if not self.can_affect_end_of_turn_target(battle, target, area):
                 continue
-            if unit.magic_immunity or not unit_in_cells(battle, unit, area):
+            battle.queue_skill_effect_action(
+                actor=owner,
+                display_name=self.name,
+                effect_code=f"chanter_{self.card_type}_card_tick",
+                target_units=[target],
+                target_cells=area,
+                include_cell_units=False,
+                payload={"ignore_shield": True, "from_field_effect": True,
+                         "target_must_occupy_declared_cell": True},
+                effect_resolver=self.resolve_end_of_turn_effect,
+            )
+
+    def can_affect_end_of_turn_target(
+        self, battle: Battle, target: HeroUnit, cells: Iterable[Position],
+    ) -> bool:
+        if (target.player_id == self.owner_player_id or target.position is None
+                or not target.alive or target.banished or target.magic_immunity
+                or not unit_in_cells(battle, target, cells)):
+            return False
+        if self.card_type == "drain":
+            return (target.current_mana > 0 and not is_mana_drain_immune(target)
+                    and not target.skill_non_damage_effects_blocked())
+        return True
+
+    def resolve_end_of_turn_effect(self, battle: Battle, owner: HeroUnit, queued: QueuedAction) -> None:
+        if self not in battle.field_effects or self.owner_unit(battle) is not owner:
+            return
+        for unit_id in queued.target_unit_ids:
+            target = battle.units.get(unit_id)
+            if target is None or not self.can_affect_end_of_turn_target(battle, target, queued.target_cells):
                 continue
-            target = unit  # type: ignore[assignment]
             if self.card_type == "poison":
-                battle.resolve_damage(
-                    DamageContext(
-                        source=owner,
-                        target=target,
-                        attack_power=2,
-                        is_skill=True,
-                        action_name="毒牌",
-                        ignore_shield=True,
-                        from_field_effect=True,
-                        tags={"chanter_card", "poison_card"},
-                    )
-                )
-                continue
-            if is_mana_drain_immune(target) or target.current_mana <= 0:
+                battle.resolve_damage(DamageContext(
+                    source=owner, target=target, attack_power=2,
+                    is_skill=True, action_name=self.name, ignore_shield=True,
+                    from_field_effect=True, tags={"chanter_card", "poison_card"},
+                ))
                 continue
             target_ctx = battle.validate_target(
-                owner,
-                target,
-                action_name="吸魔牌",
-                is_skill=True,
-                is_hostile=True,
-                ignore_shield=True,
-                from_field_effect=True,
-                ignore_targeting_restrictions=True,
+                owner, target, action_name=self.name, is_skill=True, is_hostile=True,
+                ignore_shield=True, from_field_effect=True, ignore_targeting_restrictions=True,
                 tags={"chanter_card", "drain_card"},
             )
             if target_ctx.cancelled:
                 battle.log(target_ctx.reason)
                 continue
-            consume_pierced_shield_for_effect(battle, owner, target, "吸魔牌")
-            lost = min(target.current_mana, 1.0)
-            target.spend_mana(lost)
+            consume_pierced_shield_for_effect(battle, owner, target, self.name)
+            lost = target.spend_mana(min(target.current_mana, 1.0))
             owner.gain_mana(lost)
             battle.log(f"{owner.name} 的吸魔牌吸取了 {target.name} 的 {lost} 点魔力。")
 
 
 class ChanterCardSkill(Skill):
     ai_nonhostile_throttle_exempt = True
+    target_cells_are_geometry_only = True
 
     def ai_control_bonus(self, context: AISkillScoreContext, targets: list[Unit]) -> float:
         enemies = [unit for unit in targets if unit.player_id != context.actor.player_id]
@@ -253,6 +265,15 @@ class ChanterCardSkill(Skill):
 
     def get_target_cells_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Position]:
         return card_effect_area(battle, self.selected_center(battle, actor, payload), include_center=True)
+
+    def get_target_units_for_payload(
+        self, battle: Battle, actor: HeroUnit, payload: dict[str, Any],
+    ) -> list[HeroUnit]:
+        if self.card_type != "paralysis":
+            return []
+        cells = self.get_target_cells_for_payload(battle, actor, payload)
+        return [unit for unit in battle.effect_units_at_cells(cells)
+                if unit.player_id != actor.player_id and not unit.magic_immunity]
 
     def ignores_shield_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
         return True

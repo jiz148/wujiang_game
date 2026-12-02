@@ -175,9 +175,7 @@ class CounterFang(Skill):
         if not self.can_react_to(battle, actor, queued_action)[0]:
             return []
         affected = [unit for unit in battle.player_units(actor.player_id)
-                    if present(unit) and (unit.unit_id in queued_action.target_unit_ids
-                                          or set(battle.unit_cells(unit)).intersection(
-                                              queued_action.target_cells))]
+                    if present(unit) and battle.reaction_proxy_target(unit, queued_action) is not None]
         if not affected:
             return []
         source = battle.units.get(queued_action.actor_id)
@@ -222,11 +220,11 @@ class RattlesnakeManaTrade(Trait):
     ai_optional_choice_owned = True
 
     def __init__(self) -> None:
-        super().__init__("蛇点换魔", "每己方英雄轮开始时可消耗本人一个毒蛇计数点回复1魔。")
+        super().__init__("蛇点换魔", "每个自己的回合开始时可消耗本人一个毒蛇计数点回复1魔。")
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
-        if (not present(owner) or active_unit.player_id != owner.player_id
+        if (not present(owner) or active_unit is not owner
                 or not snake_counters(owner) or owner.current_mana >= owner.max_mana()
                 or getattr(owner, "_snake_trade_prompt_turn", None) == battle.turn_number):
             return

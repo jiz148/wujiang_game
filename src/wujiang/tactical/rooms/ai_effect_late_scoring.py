@@ -300,7 +300,10 @@ class AILateEffectScoring:
         return value
 
 
-    def r19_incoming_position_risk(self, battle: Battle, actor: Unit, *, until_next_enemy_end: bool = False) -> float:
+    def r19_incoming_position_risk(
+        self, battle: Battle, actor: Unit, *, until_next_enemy_end: bool = False,
+        moving_enemy_ids: frozenset[str] | None = None,
+    ) -> float:
         target = battle.effect_recipient(actor)
         value = 0.0
         enemies = living_hostile_combatants(battle, actor.player_id)
@@ -322,7 +325,8 @@ class AILateEffectScoring:
                 enemy.attacks_used = enemy.normal_move_actions_used = enemy.normal_move_steps_used = 0
                 enemy.move_used = False
                 origins = [enemy.position]
-                if not enemy.cannot_move and not enemy.cannot_normal_move:
+                if ((moving_enemy_ids is None or enemy.unit_id in moving_enemy_ids)
+                        and not enemy.cannot_move and not enemy.cannot_normal_move):
                     origins += self.services.ai_reachable_positions(battle, enemy, max_distance=enemy.remaining_normal_move_distance(battle), use_movement_cost=True)
                 best = 0.0
                 for origin in origins:
@@ -341,13 +345,18 @@ class AILateEffectScoring:
     def r19_preparation_score(self, battle: Battle, actor: Unit, code: str, profile: DifficultyProfile) -> float:
         before = self.services.r19_attack_window_value(battle, actor, profile)
         short_window = code == "martial_god_seal"
-        danger = self.services.r19_incoming_position_risk(battle, actor, until_next_enemy_end=short_window)
+        skill = actor.get_skill(code)
+        risk_movers = getattr(skill, "ai_preparation_risk_movers", None)
+        risk_options = {"until_next_enemy_end": short_window}
+        if risk_movers is not None:
+            risk_options["moving_enemy_ids"] = risk_movers(battle, actor)
+        danger = self.services.r19_incoming_position_risk(battle, actor, **risk_options)
         target = battle.effect_recipient(actor)
         hp, mana = target.current_hp, target.current_mana
         with ai_probe_rollback(battle):
-            actor.get_skill(code).execute(battle, actor, {})
+            skill.execute(battle, actor, {})
             after = self.services.r19_attack_window_value(battle, actor, profile)
-            risk = self.services.r19_incoming_position_risk(battle, actor, until_next_enemy_end=short_window)
+            risk = self.services.r19_incoming_position_risk(battle, actor, **risk_options)
             recovery = max(0.0, target.current_hp - hp) * 130
             # Temporary mana is valuable only while output or a near-term defense can use it.
             if (after > 0 or danger > 0) and any(skill.mana_cost > 0 for skill in target.skills):
@@ -427,8 +436,13 @@ def r19_attack_window_value(battle: Battle, actor: Unit, profile: DifficultyProf
 
 
 @expected_numeric(independent=True)
-def r19_incoming_position_risk(battle: Battle, actor: Unit, *, until_next_enemy_end: bool = False) -> float:
-    return _require_service().r19_incoming_position_risk(battle, actor, until_next_enemy_end=until_next_enemy_end)
+def r19_incoming_position_risk(
+    battle: Battle, actor: Unit, *, until_next_enemy_end: bool = False,
+    moving_enemy_ids: frozenset[str] | None = None,
+) -> float:
+    return _require_service().r19_incoming_position_risk(
+        battle, actor, until_next_enemy_end=until_next_enemy_end, moving_enemy_ids=moving_enemy_ids,
+    )
 
 
 @expected_numeric(independent=True)

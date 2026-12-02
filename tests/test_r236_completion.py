@@ -23,6 +23,7 @@ class R236AnsweredRules(unittest.TestCase):
         actor = next(iter(battle.player_units(1)))
         enemy = next(iter(battle.player_units(2)))
         actor.position, enemy.position = Position(3, 3), Position(7, 3)
+        battle.mounted_unit_for(actor).position = actor.position
         enemy.max_health = enemy.current_hp = 30
         return battle, actor, enemy
 
@@ -48,6 +49,17 @@ class R236AnsweredRules(unittest.TestCase):
     def test_horse_summon_is_nearby_mobile_one_hp_and_cooldown(self):
         battle, actor, enemy = self.board()
         skill = actor.get_skill("giant_rock_horse")
+        horse = battle.mounted_unit_for(actor)
+        self.assertIsInstance(horse, GiantRockHorse)
+        self.assertEqual(horse.position, actor.position)
+        self.assertEqual(len(battle.unit_cells(horse)), 6)
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        horse.alive = False
+        battle.cleanup_dead_units()
+        self.assertTrue(actor.has_status("岩石巨马召回冷却"))
+        for _ in range(4):
+            battle.perform_action({"type": "end_turn"})
+        self.assertTrue(skill.can_use(battle, actor)[0])
         destination = next(cell for cell in skill.destinations(battle, actor)
                            if cell.x >= 5 and cell.y == 3)
         action = next(item for item in battle.action_snapshot_for(actor)["actions"]
@@ -138,6 +150,7 @@ class R236AnsweredRules(unittest.TestCase):
 
     def test_reflection_uses_original_power_and_resets_ultimate(self):
         battle, actor, enemy = self.board()
+        battle.clear_mounted_state(actor)
         actor.position, enemy.position = Position(3, 3), Position(5, 3)
         enemy.max_health = enemy.current_hp = 30
         ultimate = actor.get_skill("ancient_magnitude")
@@ -156,9 +169,7 @@ class R236AnsweredRules(unittest.TestCase):
 
     def test_horse_reflection_uses_owner_ultimate_and_no_recursive_coin(self):
         battle, actor, enemy = self.board()
-        horse = GiantRockHorse(1)
-        horse.summoner_id = horse.mount_owner_id = actor.unit_id
-        battle.add_unit(horse, Position(5, 3))
+        horse = battle.mounted_unit_for(actor)
         ultimate = actor.get_skill("ancient_magnitude")
         ultimate.uses_this_battle = 1
         with mock.patch.object(battle, "roll_chance", return_value=True) as coin:

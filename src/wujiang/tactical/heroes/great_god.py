@@ -219,17 +219,11 @@ class GodFrontSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.chosen(battle, actor, payload)
-        battle.queue_skill_effect_action(
-            actor=actor, display_name=self.name, effect_code=self.code,
-            target_units=battle.effect_units_at_cells(cells, ignore=actor), target_cells=cells,
-            payload={"god_front_cells": positions_to_dict(cells)},
-            effect_resolver=self.resolve_front,
-        )
-
-    @staticmethod
-    def resolve_front(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
-        cells = [Position(**cell) for cell in queued.payload["god_front_cells"]]
-        for target in list(battle.effect_units_at_cells(cells, ignore=actor)):
+        targets = battle.effect_units_at_cells(cells, ignore=actor)
+        if battle.is_declared_resolution(actor, payload, {"skill"}):
+            declared = set(battle.resolving_action.target_unit_ids)
+            targets = [target for target in targets if target.unit_id in declared]
+        for target in targets:
             if target.alive and target.position is not None:
                 battle.resolve_damage(DamageContext(
                     source=actor, target=target, attack_power=actor.stat("attack"),
@@ -262,13 +256,35 @@ class GodFrontSkill(Skill):
         for target in battle.effect_units_at_cells(cells, ignore=actor):
             if target.magic_immunity:
                 continue
-            damage = battle.damage_rule.calculate_damage(actor.stat("attack"), target.stat("defense"))
-            value += (1 if target.player_id != actor.player_id else -1.5) * (
-                30.0 + 100.0 * min(damage, target.current_hp))
+            if target.total_shields() > 0:
+                impact = 20.0
+            else:
+                damage = min(target.current_hp, battle.damage_rule.calculate_damage(
+                    actor.stat("attack"), target.stat("defense")))
+                if damage <= 0:
+                    continue
+                impact = 30.0 + 100.0 * damage
+                if damage >= target.current_hp:
+                    impact += 25.0 if target.is_summon else 70.0
+            value += impact if target.player_id != actor.player_id else -1.5 * impact
         return value
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
+
+
+    @staticmethod
+    def resolve_front(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
+        # Older battle checkpoints serialize this callback by name.
+        cells = [Position(**cell) for cell in queued.payload["god_front_cells"]]
+        for target in list(battle.effect_units_at_cells(cells, ignore=actor)):
+            if target.alive and target.position is not None:
+                battle.resolve_damage(DamageContext(
+                    source=actor, target=target, attack_power=actor.stat("attack"),
+                    is_skill=True, action_name="神化前击",
+                    area_cell_hits=battle.unit_hit_count_for_cells(target, cells),
+                    tags={"skill", "area", "god_front"},
+                ))
 
 
 class GodDescendSkill(Skill):

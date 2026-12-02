@@ -433,9 +433,10 @@ def owned_lava_points(battle: Battle, rider: Unit) -> list[tuple[Unit, LavaPoint
 
 
 def _resolve_lava_detonation(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
-    target = battle.units.get(str(queued.payload.get("lava_target_id") or ""))
-    if target is None or not target.alive or target.position is None:
+    recipients = battle.effect_units_at_cells(queued.target_cells)
+    if not recipients:
         return
+    target = next((unit for unit in recipients if unit.unit_id in queued.target_unit_ids), recipients[0])
     battle.resolve_damage(DamageContext(
         source=actor, target=target, attack_power=float(queued.payload["lava_power"]),
         is_skill=True, action_name="引爆熔岩", tags={"skill", "lava_detonate"},
@@ -554,7 +555,7 @@ class LavaDetonateSkill(Skill):
             battle.queue_skill_effect_action(
                 actor=actor, display_name="引爆熔岩", effect_code="lava_detonate_point",
                 effect_resolver=_resolve_lava_detonation,
-                payload={"lava_target_id": target.unit_id, "lava_power": power},
+                payload={"lava_power": power},
                 target_units=[target], target_cells=battle.unit_cells(target),
                 include_cell_units=False, segment_index=index, segment_count=len(selected),
             )

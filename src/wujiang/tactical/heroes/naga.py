@@ -245,7 +245,12 @@ class NagaMagicShieldSkill(Skill):
         threat = max((max(0.0, unit.stat("attack") - actor.stat("defense"))
                       for unit in enemies if battle.distance_between_units(unit, actor) <=
                       unit.normal_move_distance() + unit.targeting_range()), default=0.0)
-        return (min(2.0 - reserve, threat) * 44.0 - 18.0) if threat > 0 else -1000.0
+        nearby = any(battle.distance_between_units(unit, actor) <=
+                     unit.normal_move_distance() + max(unit.targeting_range(), 3)
+                     for unit in enemies)
+        missing = max(0.0, 2.0 - reserve)
+        return (35.0 + min(missing, max(1.0, threat)) * 48.0
+                if nearby and missing > 0 else -1000.0)
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)

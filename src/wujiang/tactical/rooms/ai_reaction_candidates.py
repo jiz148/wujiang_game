@@ -303,9 +303,12 @@ class ReactionCandidateBuilder:
         max_targets = int(selection.get("max_targets") or len(threatened))
         try:
             skill = reactor.get_skill(action_code)
-            per_target_cost = float(getattr(skill, "mana_cost", 0.0) or 0.0)
         except Exception:
+            skill = None
+        if skill is None or skill.extra_turn_use_provider(battle, reactor) is not None:
             per_target_cost = 0.0
+        else:
+            per_target_cost = float(getattr(skill, "mana_cost", 0.0) or 0.0)
         if per_target_cost <= 0:
             return [unit.unit_id for unit in threatened[:max(1, max_targets)]]
         multiplier = float(queued_action.payload.get("reaction_mana_multiplier", 1.0) or 1.0)

@@ -8,10 +8,13 @@ from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import BattleFieldEffect
 from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HeroUnit
+from wujiang.tactical.engine.core import Position
 from wujiang.tactical.engine.core import Skill
+from wujiang.tactical.engine.core import Unit
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.common import match_payload_pattern
 from wujiang.tactical.heroes.common import pattern_selection_preview
+from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.kaiser import CannotActNextTurnStatus
 from wujiang.tactical.heroes.mechanics.weather_benefit import accepts_favorable_weather, ignores_adverse_weather
 from wujiang.tactical.heroes.mechanics.next_five_effects import damage_followup_effect_applies
@@ -70,6 +73,8 @@ class BigAvalancheWeatherEffect(BattleFieldEffect):
 
 
 class SnowAvalancheSkill(Skill):
+    target_cells_are_geometry_only = True
+
     def ai_control_bonus(self, context: AISkillScoreContext, targets: list[Unit]) -> float:
         return sum(52.0 + 9.0 * sum(skill.timing == "active" for skill in unit.skills)
                    for unit in targets if unit.player_id != context.actor.player_id
@@ -95,15 +100,24 @@ class SnowAvalancheSkill(Skill):
     def patterns(self, battle: Battle, actor: HeroUnit) -> list[list[Any]]:
         return remote_rectangle_patterns(battle, actor, 2, 6) + remote_rectangle_patterns(battle, actor, 6, 2)
 
-    def chosen_cells(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Any]:
+    def chosen_cells(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Position]:
+        if "declared_area_cells" in payload:
+            return battle.payload_positions(payload, "declared_area_cells")
         return match_payload_pattern(payload, self.patterns(battle, actor))
+
+    def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:
+        cells = match_payload_pattern(payload, self.patterns(battle, actor))
+        return {
+            "declared_area_cells": positions_to_dict(cells),
+            "declared_snow_target_ids": [unit.unit_id for unit in battle.units_at_cells(cells)],
+        }
 
     def ignores_shield_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
         return battle.has_weather("大雪崩")
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        for unit in battle.units_at_cells(cells):
+        for unit in self.get_target_units_for_payload(battle, actor, payload):
             ctx = battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -136,8 +150,13 @@ class SnowAvalancheSkill(Skill):
     def get_target_cells_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Any]:
         return self.chosen_cells(battle, actor, payload)
 
-    def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
-        return battle.units_at_cells(self.chosen_cells(battle, actor, payload))  # type: ignore[return-value]
+    def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Unit]:
+        occupants = battle.units_at_cells(self.chosen_cells(battle, actor, payload))
+        if "declared_snow_target_ids" not in payload:
+            return occupants
+        present = {unit.unit_id: unit for unit in occupants}
+        return [present[unit_id] for unit_id in payload["declared_snow_target_ids"]
+                if unit_id in present]
 
 
 class BigAvalancheSkill(Skill):

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextvars import copy_context
 from copy import deepcopy
+from functools import cache
 from typing import TYPE_CHECKING, Any, Iterable, Optional, Protocol
 from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, Position, Unit, battle_state_rollback
 from wujiang.tactical.prediction import direct_scoring, expected_local, record_candidates
@@ -11,6 +13,43 @@ from wujiang.tactical.rooms.ai_targets import living_hostile_combatants
 
 if TYPE_CHECKING:
     from wujiang.tactical.rooms.ai import AICandidate, DifficultyProfile
+
+
+PositionReach = dict[str, tuple[int, tuple[Position, ...], int]]
+
+
+def _position_reach(battle: Battle, units: Iterable[Unit]) -> PositionReach:
+    result = {}
+    for unit in units:
+        cells = tuple(battle.unit_cells(unit))
+        if cells:
+            reach = unit.normal_move_distance() + unit.targeting_range()
+            result[unit.unit_id] = (unit.player_id, cells, reach)
+    return result
+
+
+def _directly_related_positions(geometry: PositionReach, affected: set[str]) -> set[str]:
+    related = set(affected)
+    for unit_id in affected:
+        if unit_id not in geometry:
+            continue
+        team, cells, reach = geometry[unit_id]
+        for other_id, (other_team, other_cells, other_reach) in geometry.items():
+            if other_team == team or other_id in related:
+                continue
+            if any(left.distance_to(right) <= max(reach, other_reach) for left in cells for right in other_cells):
+                related.add(other_id)
+    return related
+
+
+def _coarse_position_value(geometry: PositionReach, unit_id: str) -> float:
+    if unit_id not in geometry:
+        return 0.0
+    team, cells, reach = geometry[unit_id]
+    distance = min((left.distance_to(right) for other_team, other_cells, _ in geometry.values()
+                    if other_team != team for left in cells for right in other_cells), default=float("inf"))
+    return max(0.0, 6.0 - max(0.0, distance - reach))
+
 
 class DecisionServices(Protocol):
     AICandidate: Any
@@ -28,6 +67,7 @@ class DecisionServices(Protocol):
     hero_style: Any
     r23_action_delta: Any
     r23_action_state: Any
+    reviewed_r17_enemy_position_value_for_targets: Any
     reviewed_r17_position_value: Any
     score_respawn_destination: Any
     scored_death_probability: Any
@@ -116,10 +156,18 @@ class AIDecisionCoordinator:
                 for candidate in candidates
             )
             if not can_reposition or has_followup_action:
-                candidates = [
-                    candidate for candidate in candidates
-                    if candidate.summary not in {"skill:stealth", "skill:extra_stealth"}
-                ]
+                useful_candidates = []
+                for candidate in candidates:
+                    if candidate.summary not in {"skill:stealth", "skill:extra_stealth"}:
+                        useful_candidates.append(candidate)
+                        continue
+                    if has_followup_action:
+                        continue
+                    skill = actor.get_skill(candidate.payload["skill_code"])
+                    hide_before_passing = getattr(skill, "ai_can_hide_before_passing", None)
+                    if hide_before_passing is not None and hide_before_passing(battle, actor):
+                        useful_candidates.append(candidate)
+                candidates = useful_candidates
         record_candidates(actor, candidates, move_candidates)
         return candidates, move_candidates
 
@@ -393,17 +441,62 @@ class AIDecisionCoordinator:
 
 
     def choose_rotation_damage_choice_action(self, battle: Battle, prompt: dict[str, Any], unit: Unit) -> dict[str, Any]:
+        if prompt.get("kind") == "formation" and len(prompt["options"]) == 1:
+            # A mandatory formation with one legal choice has no score comparison.
+            return {"type": "damage_choice", "unit_id": unit.unit_id, "target_unit_id": prompt["options"][0]}
         units = list(battle.all_units())
+        original_units = {candidate.unit_id: candidate for candidate in units}
+        kind = prompt.get("kind")
+        local_attack_swap = kind == "attack_swap" and any(
+            getattr(component, "ai_local_attack_swap_position_scoring", False)
+            for component in unit.iter_components()
+        )
+        local_positions = (
+            local_attack_swap or kind == "rotation" and any(
+                getattr(component, "code", None) == "battle_rotation"
+                and getattr(component, "ai_local_position_scoring", False)
+                for component in unit.iter_components()
+            ) or kind == "formation" and any(
+                getattr(component, "ai_local_formation_position_scoring", False)
+                for component in unit.iter_components()
+            )
+        )
+        original_geometry = _position_reach(battle, units) if local_positions else {}
+        compare_surviving_targets = kind in {"rotation", "formation"} or (
+            unit.hero_code == "excel_r196" and kind in {"optional_swap", "optional_placement"}
+        )
+        placement_value = (getattr(unit.ai_policy, "placement_attack_value", None)
+                           if kind == "optional_placement" and unit.hero_code == "excel_r196" else None)
+        original_allies = tuple(candidate for candidate in units
+                               if candidate.player_id == unit.player_id and candidate.alive and candidate.position is not None)
+        original_context = copy_context()
         initial = {
             candidate.unit_id: (candidate.current_hp, candidate.current_mana,
                                 candidate.total_shields(), candidate.alive,
-                                self.services.reviewed_r17_position_value(battle, unit, candidate),
+                                0.0 if local_positions else self.services.reviewed_r17_position_value(battle, unit, candidate),
                                 self.services.alexander_magic_coverage_value(battle, unit, candidate) if prompt.get("kind") == "attack_swap" else 0.0)
             for candidate in units
         }
 
+        @cache
+        def original_position(unit_id: str) -> float:
+            return original_context.run(self.services.reviewed_r17_position_value, battle, unit, original_units[unit_id])
+
+        @cache
+        def original_threat(enemy_id: str, ally_id: str) -> float:
+            return original_context.run(
+                self.services.reviewed_r17_enemy_position_value_for_targets,
+                battle, unit, original_units[enemy_id], (ally_id,))
+
+        @cache
+        def original_placement(ally_id: str) -> float:
+            return original_context.run(placement_value, battle, original_units[ally_id])
+
         @expected_local(battle)
         def outcome(choice: str) -> float:
+            placement_attack = None
+            after_position = {}
+            affected = {unit.unit_id, choice.partition("@")[0]}
             with battle_state_rollback(battle, ai_probe=False):
                 # The outer enemy-view context is itself a probe; replay the real
                 # damage hooks against that visible view, then restore every state.
@@ -420,18 +513,67 @@ class AIDecisionCoordinator:
                 score = 0.0
                 for candidate in units:
                     hp, mana, shields, alive, position_value, magic_value = initial[candidate.unit_id]
+                    new_shields = candidate.total_shields()
                     value = (hp - candidate.current_hp) * 100.0
                     value += (mana - candidate.current_mana) * 18.0
-                    value += max(0, shields - candidate.total_shields()) * 20.0
+                    value += max(0, shields - new_shields) * 20.0
                     if alive and self.services.scored_death_probability(candidate) > 0:
                         value += (90.0 * self.services.scored_death_probability(candidate) if direct_scoring() else 90.0)
                     score += -value if candidate.player_id == unit.player_id else value
-                    if candidate.position is not None and candidate.alive:
+                    present = candidate.position is not None and candidate.alive
+                    if local_positions:
+                        if (hp, mana, shields, alive) != (candidate.current_hp, candidate.current_mana,
+                                                           new_shields, candidate.alive):
+                            affected.add(candidate.unit_id)
+                    elif present:
                         position_gain = self.services.reviewed_r17_position_value(battle, unit, candidate) - position_value
                         score += position_gain * (0.8 if candidate.player_id == unit.player_id else -0.8)
-                        if mandatory and candidate.player_id == unit.player_id and candidate.unit_id != unit.unit_id:
-                            score += self.services.alexander_magic_coverage_value(battle, unit, candidate) - magic_value
+                    if (present and mandatory and (not local_positions or local_attack_swap)
+                            and candidate.player_id == unit.player_id and candidate.unit_id != unit.unit_id):
+                        magic_gain = self.services.alexander_magic_coverage_value(battle, unit, candidate) - magic_value
+                        score += magic_gain
+                        if local_attack_swap and magic_gain:
+                            affected.add(candidate.unit_id)
+                if local_positions:
+                    geometry = _position_reach(battle, units)
+                    affected.update(candidate_id for candidate_id in original_geometry.keys() | geometry.keys()
+                                    if original_geometry.get(candidate_id) != geometry.get(candidate_id))
+                    scope = (_directly_related_positions(original_geometry, affected)
+                             | _directly_related_positions(geometry, affected))
+                    after_position = {
+                        candidate.unit_id: self.services.reviewed_r17_position_value(battle, unit, candidate)
+                        for candidate in units if candidate.unit_id in scope and candidate.unit_id in geometry
+                    }
+                    if local_attack_swap:
+                        for candidate_id in geometry:
+                            if candidate_id in scope:
+                                continue
+                            gain = (_coarse_position_value(geometry, candidate_id)
+                                    - _coarse_position_value(original_geometry, candidate_id))
+                            score += gain * (0.8 if original_units[candidate_id].player_id == unit.player_id else -0.8)
+                if not compare_surviving_targets and not local_positions:
+                    return score
+                if placement_value is not None and choice != "decline":
+                    ally_id = choice.rsplit("@", 1)[0]
+                    ally = original_units.get(ally_id)
+                    if ally is not None and ally.alive:
+                        placement_attack = ally_id, placement_value(battle, ally)
+                defeated_allies = [ally.unit_id for ally in original_allies if not ally.alive]
+                surviving_enemies = [candidate.unit_id for candidate in units
+                                     if candidate.player_id != unit.player_id and candidate.position is not None
+                                     and candidate.alive and (not local_positions or candidate.unit_id in after_position)]
+            for candidate_id, position_value in after_position.items():
+                gain = position_value - original_position(candidate_id)
+                score += gain * (0.8 if original_units[candidate_id].player_id == unit.player_id else -0.8)
+            if not compare_surviving_targets:
                 return score
+            if placement_attack is not None:
+                ally_id, attack_value = placement_attack
+                score += attack_value - original_placement(ally_id)
+            # Compare enemy reach against the same surviving allies on both boards.
+            # The existing defeat penalty already accounts for the missing bodies.
+            return score - 0.8 * sum(original_threat(enemy, ally)
+                                     for enemy in surviving_enemies for ally in defeated_allies)
 
         mandatory = prompt.get("kind") in {"attack_swap", "formation"}
         baseline = outcome("decline") if not mandatory else -1000.0

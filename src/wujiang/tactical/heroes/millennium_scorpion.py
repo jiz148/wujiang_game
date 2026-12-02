@@ -8,6 +8,7 @@ from wujiang.tactical.engine.army import is_army_soldier
 from wujiang.tactical.engine.core import (
     ActionError, Battle, Position, Skill, StatusEffect, Trait, Unit,
 )
+from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
 from wujiang.tactical.heroes.common import (
     InvincibleUntilActionStatus, payload_direction, positions_to_dict,
 )
@@ -70,7 +71,7 @@ class ScorpionDigSkill(Skill):
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         if isinstance(actor.get_status("隐身"), ScorpionDigStatus):
             return -100.0
-        if battle.has_weather("沙尘"):
+        if battle.unit_in_weather("沙尘", actor):
             return -100.0
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
         nearest = min((battle.distance_between_units(actor, unit) for unit in enemies), default=99)
@@ -172,7 +173,7 @@ class ScorpionEyeSkill(Skill):
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
-    def _choice_costs(self, battle: Battle, actor: Unit, target: Unit,
+    def _choice_costs(self, battle: Battle, target: Unit,
                       direction: tuple[int, int]) -> tuple[float, float]:
         landing = self.landing(battle, target, direction)
         if landing is None or target.position is None:
@@ -189,7 +190,7 @@ class ScorpionEyeSkill(Skill):
             return -100.0
         if target.skill_non_damage_effects_blocked():
             return -100.0
-        move_cost, slow_cost = self._choice_costs(battle, actor, target, direction)
+        move_cost, slow_cost = self._choice_costs(battle, target, direction)
         return min(move_cost, slow_cost) + 8.0
 
     def ai_priority_score(self, context: Any) -> float:
@@ -207,21 +208,66 @@ class ScorpionEyeSkill(Skill):
                 or self.owner is None or self.owner.unit_id != context.get("source_unit_id")):
             return None
         direction = (int(context.get("dx", 0)), int(context.get("dy", 0)))
-        move, slow = self._choice_costs(battle, self.owner, actor, direction)
-        return -move if choice == "move" else (-slow if choice == "slow" else None)
+        move, slow = self._choice_costs(battle, actor, direction)
+        if choice not in {"move", "slow"}:
+            return None
+        cost = move if choice == "move" else slow
+        if not move:
+            return -cost
+
+        from wujiang.tactical.rooms.ai_effect_late_scoring import r19_incoming_position_risk
+        from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
+
+        with ai_probe_rollback(battle):
+            battle.pending_damage_choice = None
+            if choice == "move":
+                if not self._move_recipient(battle, actor, direction):
+                    cost = 0.0
+            else:
+                self._slow_recipient(battle, self.owner, actor)
+            if not actor.alive:
+                return -cost - 1000.0
+            return -cost - r19_incoming_position_risk(battle, actor, until_next_enemy_end=True)
+
+    def _move_recipient(self, battle: Battle, recipient: Unit, direction: tuple[int, int]) -> bool:
+        destination = self.landing(battle, recipient, direction)
+        if destination is None or destination == recipient.position:
+            return True
+        try:
+            battle.move_unit(recipient, destination, via_skill=True, forced=True,
+                             straight_only=True, max_distance=5, tags={self.code})
+        except ActionError:
+            return False
+        return True
+
+    @staticmethod
+    def _slow_recipient(battle: Battle, source: Unit, recipient: Unit) -> None:
+        for status in list(recipient.statuses):
+            if isinstance(status, ScorpionEyeSlowStatus):
+                recipient.remove_status(status, battle)
+        recipient.add_status(ScorpionEyeSlowStatus(), source=source)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         target = battle.resolve_declared_target_unit(actor, payload)
         direction = self._direction(payload)
         if target not in self.targets(battle, actor) or direction is None:
             return
-        checked = battle.validate_target(actor, target, action_name=self.name,
+        checked = battle.validate_target(actor, battle.effect_recipient(target), action_name=self.name,
                                          is_skill=True, is_hostile=True, ignore_shield=True,
-                                         cannot_evade=True, damage_target=False,
+                                         cannot_evade=True, damage_target=False, record_effect_on_validation=False,
                                          tags={"skill", self.code})
         if checked.cancelled or not _present(checked.target) or checked.target.skill_non_damage_effects_blocked():
             return
         recipient = checked.target
+        if recipient.consume_one_shield():
+            battle.record_shield_break_summary(actor, recipient, self.name)
+            battle.emit_defense_visual_event(source=actor, target=recipient, action_name=self.name,
+                                             defense_reason="shield_break")
+            battle.log_public_event(f"{recipient.name} 的 1 层护盾被【{self.name}】贯穿并打碎。",
+                                    source=actor, target=recipient)
+        if battle.destroy_clone_for_skill_effect(recipient, source=actor, action_name=self.name):
+            return
+        battle.record_skill_effect(recipient)
         choice = battle.optional_position_choice(
             recipient, ["move", "slow"], action_name="千年眼：选择承受效果",
             kind="required_option_selection",
@@ -230,21 +276,13 @@ class ScorpionEyeSkill(Skill):
                             "option_labels": {"move": "沿声明方向尽量移动5格", "slow": "速-3，持续3轮"}},
         )
         if choice == "move":
-            destination = self.landing(battle, recipient, direction)
-            if destination is not None and destination != recipient.position:
-                try:
-                    battle.move_unit(recipient, destination, via_skill=True, forced=True,
-                                     straight_only=True, max_distance=5, tags={self.code})
-                except ActionError:
-                    battle.log_public_event(f"{recipient.name} 选择千年眼位移，但路径被阻。",
-                                            source=actor, target=recipient)
+            if not self._move_recipient(battle, recipient, direction):
+                battle.log_public_event(f"{recipient.name} 选择千年眼位移，但路径被阻。",
+                                        source=actor, target=recipient)
             battle.log_public_event(f"{recipient.name} 选择千年眼：沿声明方向移动。",
                                     source=actor, target=recipient)
         elif choice == "slow":
-            for status in list(recipient.statuses):
-                if isinstance(status, ScorpionEyeSlowStatus):
-                    recipient.remove_status(status, battle)
-            recipient.add_status(ScorpionEyeSlowStatus(), source=actor)
+            self._slow_recipient(battle, actor, recipient)
             battle.log_public_event(f"{recipient.name} 选择千年眼：速-3，持续3轮。",
                                     source=actor, target=recipient)
 
@@ -257,12 +295,39 @@ class ScorpionHeroKillTrait(Trait):
     def modify_attack_actions_per_turn(self, value: int) -> int:
         return value + self.extra_attacks
 
+    @staticmethod
+    def qualifies(owner: Unit, target: Unit) -> bool:
+        return (target.player_id != owner.player_id and not target.is_summon
+                and not target.is_clone and not is_army_soldier(target))
+
     def on_unit_destroyed(self, battle: Battle, destroyed_unit: Unit) -> None:
         owner = self.owner
-        if (owner is None or destroyed_unit is owner or destroyed_unit.player_id == owner.player_id
-                or destroyed_unit.is_summon or destroyed_unit.is_clone or is_army_soldier(destroyed_unit)
+        if (owner is None or not self.qualifies(owner, destroyed_unit)
                 or str(getattr(destroyed_unit, "_destroying_source_unit_id", "")) != owner.unit_id):
             return
         self.extra_attacks += 1
         battle.log_public_event(f"{owner.name} 真正击破 {destroyed_unit.name}，此后每轮额外普攻+1。",
                                 source=owner, target=destroyed_unit)
+
+
+class ScorpionAIPolicy(HeroAIPolicy):
+    def attack_followup_bonus(self, battle: Battle, actor: Unit, target: Unit,
+                              payload: dict, expected_damage: float) -> float:
+        recipient = battle.effect_recipient(target)
+        if not ScorpionHeroKillTrait.qualifies(actor, recipient):
+            return 0.0
+        kill_probability = getattr(expected_damage, "kill_probability",
+                                   float(expected_damage >= recipient.current_hp - 1e-9))
+        if kill_probability <= 0 or not any(isinstance(trait, ScorpionHeroKillTrait)
+                                            for trait in actor.iter_components()):
+            return 0.0
+        return 100.0 * kill_probability
+
+    def skill_score_bonus(self, battle: Battle, actor: Unit, action: dict,
+                          payload: dict, score: float) -> float:
+        if payload.get("skill_code") != "pierce":
+            return 0.0
+        free = actor.skill_map().get("chess_synergy_pierce")
+        if free is not None and free.can_use(battle, actor, {**payload, "skill_code": free.code})[0]:
+            return -1e-6
+        return 0.0

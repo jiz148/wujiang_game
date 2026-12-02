@@ -28,7 +28,7 @@ class DrillBurrowStatus(StatusEffect):
     ai_optional_choice_owned = True
 
     def __init__(self) -> None:
-        super().__init__("钢钻甲潜伏", "前两次本人轮末钻行最多5格；第三次本人轮初破魔突袭。")
+        super().__init__("钢钻甲潜伏", "前两次本人轮末有五格落点时必须钻行五格。第三次本人轮初破魔突袭。")
         self.turns_ended = 0
         self.prior_magic_immunity = False
 
@@ -66,8 +66,8 @@ class DrillBurrowStatus(StatusEffect):
         owner = self.owner
         if owner is None or owner.position is None:
             return []
-        return [cell for cell in battle.reachable_positions(owner, max_distance=5)
-                if cell != owner.position]
+        full_steps = battle.reachable_positions(owner, max_distance=5, exact_distance=5)
+        return full_steps or battle.reachable_positions(owner, max_distance=5)
 
     def on_before_owner_turn_end(self, battle: Battle) -> bool:
         owner = self.owner
@@ -77,7 +77,7 @@ class DrillBurrowStatus(StatusEffect):
         if landings:
             options = [f"{cell.x},{cell.y}" for cell in landings]
             choice = battle.optional_position_choice(
-                owner, options, action_name="钢钻甲钻地：选择轮末5格内落点",
+                owner, options, action_name="钢钻甲钻地：选择轮末合法落点",
                 kind="required_placement", choice_context={"drill_burrow": True})
             if choice not in options:
                 choice = options[0]
@@ -182,7 +182,7 @@ class DrillUndergroundSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("drill_underground", "钻地",
-                         "费1魔；潜伏两次本人轮末各钻行最多5格，第三轮初破魔袭击并近身。",
+                         "费1魔。潜伏的两次本人轮末，有五格落点时必须钻行五格。第三轮初破魔袭击并近身。",
                          mana_cost=1, max_uses_per_turn=1, target_mode="self")
 
     def can_use(self, battle: Battle, actor: Unit,

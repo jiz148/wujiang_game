@@ -9,7 +9,7 @@ from wujiang.tactical.engine.core import (
     Skill, StatusEffect, Trait, Unit,
 )
 from wujiang.tactical.heroes.common import (
-    FlyingTrait, payload_cells, pattern_selection_preview, positions_to_dict,
+    FlyingTrait, match_payload_pattern, payload_cells, pattern_selection_preview, positions_to_dict,
 )
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
 
@@ -119,7 +119,7 @@ class FamalGiantStatus(StatusEffect):
 
     def on_owner_turn_start(self, battle: Battle) -> None:
         owner = self.owner
-        if owner is None or battle.turn_number <= self.last_paid_turn:
+        if owner is None or self not in owner.statuses or battle.turn_number <= self.last_paid_turn:
             return
         if owner.current_mana < 1:
             owner.remove_status(self, battle)
@@ -146,9 +146,11 @@ class FamalGiantSkill(Skill):
             return ok, reason
         if actor.actions_taken_this_turn or actor.move_used or actor.attacks_used or actor.performed_active_skill:
             return False, "巨大化只能在本人进攻回合开始时切换。"
-        if not actor.has_status("法玛尔巨大化") and actor.current_mana < 1:
-            return False, "开启巨大化需要1魔。"
         return True, ""
+
+    def base_mana_cost_for_payload(self, battle: Battle, actor: Unit,
+                                   payload: dict[str, Any] | None = None) -> float:
+        return 0.0 if actor.has_status("法玛尔巨大化") else 1.0
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         return {"cells": positions_to_dict(battle.unit_cells(actor)),
@@ -183,9 +185,6 @@ class FamalGiantSkill(Skill):
             actor.remove_status(existing, battle)
             battle.log_public_event(f"{actor.name} 解除巨大化并恢复原生飞行。", source=actor, target=actor)
             return
-        if actor.current_mana < 1:
-            raise ActionError("开启巨大化缺少1魔。")
-        actor.spend_mana(1)
         actor.add_status(FamalGiantStatus(battle.turn_number), source=actor)
         battle.log_public_event(f"{actor.name} 开启巨大化，攻守范各+1且原生飞行失效。",
                                 source=actor, target=actor)
@@ -195,9 +194,13 @@ def _resolve_antler_hit(battle: Battle, actor: Unit, queued: QueuedAction) -> No
     target = battle.units.get(str(queued.payload.get("target_unit_id") or ""))
     if not _present(target):
         return
+    cells_hit = battle.unit_hit_count_for_cells(target, queued.target_cells)
+    if not cells_hit:
+        return
     ctx = battle.resolve_damage(DamageContext(
         source=actor, target=target, attack_power=actor.stat("attack"),
         is_skill=True, ignore_shield=True, action_name="鹿角",
+        area_cell_hits=cells_hit,
         tags={"skill", "famal_antler"}))
     if not ctx.cancelled:
         battle.heal(HealContext(source=actor, target=actor, amount=0.25,
@@ -210,23 +213,17 @@ class FamalAntlerSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("famal_antler", "鹿角",
-                         "每4本人轮一次；在范内选完整远程2×2区域，各受体破魔受当前攻技能伤；每命中一名本体血+1/4。",
+                         "每4本人轮一次；选范内远程2×2区域，棋盘边缘按实际格子；破魔造成当前攻技能伤，每命中一名回复1/4血。",
                          cooldown_turns=4, target_mode="cell")
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
-        return [area for area in remote_rectangle_patterns(battle, actor, 2, 2) if len(area) == 4]
+        return remote_rectangle_patterns(battle, actor, 2, 2)
 
     def chosen(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Position]:
         cells = payload_cells(payload)
-        if len(cells) != 4 or len(set(cells)) != 4:
-            raise ActionError("鹿角必须选择完整2×2区域。")
-        left, top = min(cell.x for cell in cells), min(cell.y for cell in cells)
-        expected = {Position(left + dx, top + dy) for dx in range(2) for dy in range(2)}
-        in_range = set(battle.cells_within_distance(actor, actor.targeting_range()))
-        if (set(cells) != expected or any(not battle.in_bounds(cell) for cell in cells)
-                or not any(cell in in_range for cell in cells)):
-            raise ActionError("鹿角区域必须完整并在当前范内。")
-        return sorted(cells, key=lambda cell: (cell.y, cell.x))
+        if len(cells) != len(set(cells)):
+            raise ActionError("鹿角不能重复选择同一个格子。")
+        return match_payload_pattern(payload, self.patterns(battle, actor))
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -234,7 +231,7 @@ class FamalAntlerSkill(Skill):
         if not ok:
             return ok, reason
         if not self.patterns(battle, actor):
-            return False, "范内没有完整鹿角区域。"
+            return False, "范内没有合法鹿角区域。"
         if payload and ("cells" in payload or "x" in payload):
             try:
                 self.chosen(battle, actor, payload)
@@ -255,6 +252,11 @@ class FamalAntlerSkill(Skill):
                                      payload: dict[str, Any]) -> list[Unit]:
         return []
 
+    def queued_payload_metadata(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> dict[str, Any]:
+        cells = self.chosen(battle, actor, payload)
+        return {"declared_antler_cells": positions_to_dict(cells),
+                "declared_antler_targets": [unit.unit_id for unit in battle.effect_units_at_cells(cells)]}
+
     def ignores_shield_for_payload(self, battle: Battle, actor: Unit,
                                    payload: dict[str, Any]) -> bool:
         return True
@@ -264,6 +266,9 @@ class FamalAntlerSkill(Skill):
             area = self.chosen(battle, actor, payload)
         except (ActionError, KeyError, TypeError, ValueError):
             return -1000.0
+        return self._area_value(battle, actor, area)
+
+    def _area_value(self, battle: Battle, actor: Unit, area: list[Position]) -> float:
         value = -18.0
         for unit in battle.effect_units_at_cells(area):
             amount = 55.0 + (20.0 if actor.current_hp < actor.max_health else 0.0)
@@ -274,10 +279,10 @@ class FamalAntlerSkill(Skill):
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
-        candidates = [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                       "cells": positions_to_dict(area)} for area in self.patterns(battle, actor)]
-        return sorted(candidates, key=lambda item: self.ai_payload_value(battle, actor, item),
-                      reverse=True)[:24]
+        patterns = sorted(self.patterns(battle, actor),
+                          key=lambda area: self._area_value(battle, actor, area), reverse=True)
+        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
+                 "cells": positions_to_dict(area)} for area in patterns[:24]]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
@@ -291,11 +296,16 @@ class FamalAntlerSkill(Skill):
         return self.ai_payload_value(battle, actor, payload) > 0
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        area = self.chosen(battle, actor, payload)
-        for target in battle.effect_units_at_cells(area):
+        area = (battle.payload_positions(payload, "declared_antler_cells")
+                if "declared_antler_cells" in payload else self.chosen(battle, actor, payload))
+        targets = battle.effect_units_at_cells(area)
+        if "declared_antler_targets" in payload:
+            frozen_ids = set(payload["declared_antler_targets"])
+            targets = [unit for unit in targets if unit.unit_id in frozen_ids]
+        for target in targets:
             battle.queue_skill_effect_action(
                 actor=actor, display_name="鹿角", effect_code="famal_antler_hit",
                 payload={"target_unit_id": target.unit_id, "ignore_shield": True},
-                target_units=[target], target_cells=battle.unit_cells(target),
+                target_units=[target], target_cells=area,
                 include_cell_units=False, hostile=target.player_id != actor.player_id,
                 effect_resolver=_resolve_antler_hit)

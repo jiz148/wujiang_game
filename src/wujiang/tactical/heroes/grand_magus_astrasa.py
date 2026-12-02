@@ -97,7 +97,7 @@ class AstrasaDivineBlastSkill(RemoteDragonBreathSkill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = (battle.payload_positions(payload, "declared_area_cells")
                  if "declared_area_cells" in payload else self.chosen_cells(battle, actor, payload))
-        for unit in battle.effect_units_at_cells(cells, ignore=actor):
+        for unit in self.declared_area_targets(battle, actor, payload, cells):
             battle.resolve_damage(DamageContext(
                 source=actor, target=unit, attack_power=actor.stat("attack"),
                 is_skill=True, ignore_shield=True, action_name=self.name,
@@ -340,11 +340,15 @@ class AstrasaMageWallSkill(Skill):
             "attack", "skill", "skill_effect",
         }:
             return False, "只在敌方普攻或技能将影响本人时使用。"
-        threatened = battle.effect_units_at_cells(queued_action.target_cells)
-        if not threatened:
-            threatened = battle.effect_units([
-                battle.units[uid] for uid in queued_action.target_unit_ids if uid in battle.units])
-        if actor not in threatened or actor.has_status("魔法使之墙"):
+        if battle.mounted_unit_for(actor) is not None:
+            threatened = battle.reaction_proxy_target(actor, queued_action) is actor
+        else:
+            recipients = battle.effect_units_at_cells(queued_action.reaction_target_cells)
+            if not recipients:
+                recipients = battle.effect_units([
+                    battle.units[uid] for uid in queued_action.reaction_target_unit_ids if uid in battle.units])
+            threatened = actor in recipients
+        if not threatened or actor.has_status("魔法使之墙"):
             return False, "当前本人不会受到需要挡住的效果。"
         return True, ""
 

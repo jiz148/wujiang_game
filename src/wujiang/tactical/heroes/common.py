@@ -552,7 +552,7 @@ class ExperimentCountdownStatus(StatusEffect):
         super().__init__("实验倒计时", "目标自己的 3 轮结束后直接死亡。", duration=duration, tick_scope="owner_turn_end")
 
     def on_removed(self, battle: Battle) -> None:
-        if self.owner is not None and self.owner.alive:
+        if self.duration == 0 and self.owner is not None and self.owner.alive:
             self.owner.take_damage_fraction(self.owner.current_hp)
             battle.log(f"{self.owner.name} 的实验强化失控，直接阵亡。")
 
@@ -898,7 +898,7 @@ class ShensuSkill(SelfBuffSkill):
         actor, battle = context.actor, context.battle
         enemies = [unit for unit in battle.enemy_units(actor.player_id)
                    if unit.alive and unit.position is not None and not unit.banished]
-        if not enemies or actor.move_used:
+        if not enemies or actor.move_used or actor.cannot_move or actor.cannot_normal_move:
             return -6.0
         nearest = min(context.shared.unit_distance(battle, actor, unit) for unit in enemies)
         bonus = 10.0 if self.code == "big_shensu" else 0.0
@@ -958,6 +958,15 @@ class DashMoveSkill(Skill):
         if actor.cannot_move:
             return False, f"{actor.name} 当前无法移动。"
         return True, ""
+
+    def prepay_resources(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any] | None = None) -> None:
+        if payload and ('x' in payload or 'y' in payload or payload.get('type') in ('skill', 'chain_react')):
+            destination = payload_position(payload)
+            if destination == actor.position or not battle.can_place_unit(actor, destination, ignore=actor, mover=actor):
+                raise ActionError("请选择合法的位移落点。")
+            battle.find_path(actor, destination, max_distance=self.max_distance, exact_distance=self.exact_distance,
+                             straight_only=self.straight_only, ignore_units=self.ignore_units, allow_anywhere=self.allow_anywhere)
+        super().prepay_resources(battle, actor, payload)
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         destination = payload_position(payload)
@@ -1159,11 +1168,11 @@ class MultiTargetChainShieldSkill(Skill):
     ) -> list[HeroUnit]:
         threatened: list[HeroUnit] = []
         seen: set[str] = set()
-        for unit_id in queued_action.target_unit_ids:
+        for unit_id in queued_action.reaction_target_unit_ids:
             unit = battle.units.get(unit_id)
             if unit is None or unit.player_id != actor.player_id or unit.position is None or unit.banished or not unit.alive:
                 continue
-            unit = battle.effect_recipient(unit)
+            unit = battle._reaction_effect_recipient(unit, queued_action)
             if unit.unit_id in seen or not battle.target_can_chain_against(unit, queued_action):
                 continue
             seen.add(unit.unit_id)
@@ -1556,7 +1565,11 @@ class PierceSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        for unit in battle.effect_units_at_cells(cells):
+        units = battle.effect_units_at_cells(cells)
+        if battle.is_declared_resolution(actor, payload, {"skill"}):
+            declared = set(battle.resolving_action.target_unit_ids)
+            units = [unit for unit in units if unit.unit_id in declared]
+        for unit in units:
             battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -1643,7 +1656,7 @@ class KnockbackSkill(Skill):
             return None
         if (getattr(unit, "standable_terrain", False)
                 or getattr(unit, "attached_to_unit_id", None)
-                or (unit.player_id != actor.player_id and unit.magic_immunity)
+                or unit.magic_immunity
                 or unit.direct_effects_blocked()
                 or unit.skill_non_damage_effects_blocked()):
             return None
@@ -1748,6 +1761,32 @@ class MachineGunSkill(Skill):
     ai_area_bonus_codes = frozenset({"machine_gun"})
     line_length = 3
 
+    @property
+    def ai_legal_shortlist(self):
+        return self.shortlist_machine_gun_lines if self.code == "machine_gun" else None
+
+    def shortlist_machine_gun_lines(self, battle: Battle, actor: Unit, payloads: Any, shared: Any) -> list[dict]:
+        attack = actor.stat("attack")
+
+        def value(payload: dict) -> float:
+            cells = shared.positions(payload.get("cells"))
+            score = 0.0
+            for recipient in battle.effect_units_at_cells(cells):
+                hostile = recipient.player_id != actor.player_id
+                if recipient.magic_immunity or (hostile and recipient.is_stealthed()):
+                    continue
+                if recipient.total_shields():
+                    impact = 20.0
+                else:
+                    power = attack + max(0, battle.unit_hit_count_for_cells(recipient, cells) - 1)
+                    damage = min(recipient.current_hp,
+                                 battle.damage_rule.calculate_damage(power, recipient.stat("defense")))
+                    impact = damage * 100.0 + (90.0 if damage >= recipient.current_hp else 0.0)
+                score += impact if hostile else -1.3 * impact
+            return score
+
+        return sorted(payloads, key=value, reverse=True)[:4]
+
     def ai_direct_area_patterns(self, battle: Battle, actor: Unit):
         return self.patterns(battle,actor)
 
@@ -1804,7 +1843,11 @@ class MachineGunSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.chosen_line(battle, actor, payload)
-        for unit in battle.effect_units_at_cells(cells):
+        units = battle.effect_units_at_cells(cells)
+        if battle.is_declared_resolution(actor, payload, {"skill"}):
+            declared = set(battle.resolving_action.target_unit_ids)
+            units = [unit for unit in units if unit.unit_id in declared]
+        for unit in units:
             battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -2163,6 +2206,20 @@ class PassiveProtectionSkill(MultiTargetChainShieldSkill):
             return False, "当前动作没有影响到自己。"
         return True, ""
 
+    def can_react_with_payload(
+        self,
+        battle: Battle,
+        actor: HeroUnit,
+        queued_action: QueuedAction,
+        payload: Optional[dict[str, Any]] = None,
+    ) -> tuple[bool, str]:
+        proxy = battle.reaction_proxy_target(actor, queued_action)
+        if proxy is not None:
+            own_ids = {actor.unit_id, proxy.unit_id}
+            if any(unit_id not in own_ids for unit_id in battle.payload_target_unit_ids(payload or {})):
+                return False, "保护只能选择自身或实际承受该动作的坐骑。"
+        return super().can_react_with_payload(battle, actor, queued_action, payload)
+
     def apply_shields(self, battle: Battle, actor: HeroUnit, targets: list[HeroUnit]) -> None:
         for target in targets:
             if not target.can_gain_new_shields():
@@ -2246,7 +2303,7 @@ class PassiveEvasionSkill(Skill):
             return ok, reason
         if queued_action.payload.get("cannot_evade"):
             return False, "该动作无法回避。"
-        if queued_action.source_player_id == actor.player_id or actor.unit_id not in queued_action.target_unit_ids:
+        if queued_action.source_player_id == actor.player_id or actor.unit_id not in queued_action.reaction_target_unit_ids:
             return False, "当前不能回避。"
         if not self.evade_cells(battle, actor):
             return False, "没有可用于回避的落点。"
@@ -2344,7 +2401,7 @@ class BackstepShotSkill(Skill):
             return ok, reason
         if queued_action.source_player_id == actor.player_id:
             return False, "只能连锁敌方动作。"
-        if actor.unit_id not in queued_action.target_unit_ids:
+        if actor.unit_id not in queued_action.reaction_target_unit_ids:
             return False, "当前动作没有影响到自己。"
         if not self.retreat_cells(battle, actor):
             return False, "没有可用于撤步射击的落点。"
@@ -2477,6 +2534,19 @@ class BackstepShotSkill(Skill):
 
 
 class StealthSkill(SelfBuffSkill):
+    def next_enemy_basic_attack_is_lethal(self, battle: Battle, actor: Unit) -> bool:
+        from wujiang.tactical.rooms.ai import estimate_attack_damage
+
+        enemy = battle.peek_next_turn_unit()
+        if (enemy is None or not enemy.alive or enemy.banished or enemy.position is None
+                or enemy.player_id == actor.player_id or enemy.cannot_attack):
+            return False
+        if actor.unit_id not in battle.basic_attack_target_ids_for_payload(enemy):
+            return False
+        attack = {"type": "attack", "unit_id": enemy.unit_id, "target_unit_id": actor.unit_id}
+        return estimate_attack_damage(battle, enemy, actor, attack,
+                                      attack_power=enemy.stat("attack")) >= actor.current_hp
+
     def ai_self_buff_score(self, context: AISkillScoreContext) -> float:
         return max(context.profile.action_threshold + 1.0,
                    34.0 if context.actor.current_hp <= 0.75 else 18.0)

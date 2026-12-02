@@ -89,7 +89,8 @@ class IceEyeMarkTrait(Trait):
         if not _present(target):
             return
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=target.base_stats.defense + 1,
+            source=actor, target=target, attack_power=0,
+            raw_damage=target.base_stats.defense + 1,
             is_skill=True, action_name="冰眼八点冰爆", tags={"skill", "ice_eye_threshold"},
         ))
 
@@ -234,7 +235,8 @@ class FrostRetaliationField(BattleFieldEffect):
         if not _present(target):
             return
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=target.base_stats.defense + 1,
+            source=actor, target=target, attack_power=0,
+            raw_damage=target.base_stats.defense + 1,
             is_skill=True, action_name="极寒毒锁反噬",
             tags={"skill", "frost_venom_retaliation"},
         ))
@@ -254,7 +256,8 @@ class FrostVenomLockStatus(StatusEffect):
         owner = self.owner
         if destroyed_unit is not owner:
             return
-        killer_id = str(getattr(owner, "_destroying_source_unit_id", "") or "")
+        killer_id = str(getattr(owner, "_destroying_source_unit_id", "")
+                        or getattr(owner, "_last_destroying_source_unit_id", "") or "")
         killer = battle.units.get(killer_id)
         if killer is None or killer.player_id == owner.player_id:
             return

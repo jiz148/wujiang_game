@@ -89,8 +89,8 @@ class GoblinBegSkill(Skill):
             if (source is None or source.position is None
                     or battle.distance_between_units(actor, source) > actor.targeting_range()):
                 return False, "敌方攻技使用者不在哥布林当前范内。"
-        elif (actor.unit_id not in queued_action.target_unit_ids
-              and not set(battle.unit_cells(actor)).intersection(queued_action.target_cells)):
+        elif (actor.unit_id not in queued_action.reaction_target_unit_ids
+              and not set(battle.unit_cells(actor)).intersection(queued_action.reaction_target_cells)):
             return False, "本次攻击或技能没有影响哥布林。"
         return True, ""
 

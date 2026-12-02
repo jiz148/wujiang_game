@@ -208,11 +208,12 @@ class StimulantStatus(StatusEffect):
     def modify_stat(self, stat_name: str, value: float) -> float:
         return value + self.attack_change if stat_name == "attack" else value
 
-    def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
-        if active_unit is self.owner and self.attack_change > -4:
+    def on_owner_turn_start(self, battle: Battle) -> None:
+        owner = self.owner
+        if owner is not None and self.attack_change > -4:
             self.attack_change -= 1
-            battle.log_public_event(f"{active_unit.name} 的兴奋剂消退，攻变化现为{self.attack_change:+g}。",
-                                    target=active_unit)
+            battle.log_public_event(f"{owner.name} 的兴奋剂消退，攻变化现为{self.attack_change:+g}。",
+                                    target=owner)
 
     def to_public_dict(self, battle: Battle) -> dict[str, Any]:
         data = super().to_public_dict(battle)
@@ -270,6 +271,7 @@ class MedicalRitualStatus(StatusEffect):
 class MedicalRitualSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
         super().__init__("medical_ritual", "病医仪式",
@@ -282,8 +284,8 @@ class MedicalRitualSkill(Skill):
                        if battle.in_bounds(cell.offset(dx, dy))},
                       key=lambda cell: (cell.y, cell.x))
 
-    def allies(self, battle: Battle, actor: Unit) -> list[Unit]:
-        area = set(self.cells(battle, actor))
+    def allies(self, battle: Battle, actor: Unit, cells: list[Position] | None = None) -> list[Unit]:
+        area = set(self.cells(battle, actor) if cells is None else cells)
         return [unit for unit in battle.player_units(actor.player_id)
                 if _present(unit) and any(cell in area for cell in battle.unit_cells(unit))]
 
@@ -292,6 +294,26 @@ class MedicalRitualSkill(Skill):
         return {"cells": positions_to_dict(self.cells(battle, actor)),
                 "target_unit_ids": [unit.unit_id for unit in allies],
                 "secondary_cells": [], "requires_target": False}
+
+    def queued_payload_metadata(self, battle: Battle, actor: Unit,
+                                payload: dict[str, Any]) -> dict[str, Any]:
+        cells = self.cells(battle, actor)
+        return {"medical_ritual_cells": positions_to_dict(cells),
+                "medical_ritual_targets": [unit.unit_id for unit in self.allies(battle, actor, cells)]}
+
+    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Position]:
+        if "medical_ritual_cells" in payload:
+            return battle.payload_positions(payload, "medical_ritual_cells")
+        return self.cells(battle, actor)
+
+    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Unit]:
+        units = self.allies(battle, actor, self.get_target_cells_for_payload(battle, actor, payload))
+        if "medical_ritual_targets" not in payload:
+            return units
+        declared = set(payload["medical_ritual_targets"])
+        return [unit for unit in units if unit.unit_id in declared]
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -315,7 +337,7 @@ class MedicalRitualSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        for target in self.allies(battle, actor):
+        for target in self.get_target_units_for_payload(battle, actor, payload):
             if target.get_status("病医仪式") is not None:
                 continue
             target.current_hp = round(target.max_health / 16, 4)

@@ -165,7 +165,7 @@ class RangerQuantumTrain(PassiveEvasionSkill):
         ok, reason = Skill.can_react_to(self, battle, actor, queued_action)
         if not ok:
             return ok, reason
-        if queued_action.source_player_id == actor.player_id or actor.unit_id not in queued_action.target_unit_ids:
+        if queued_action.source_player_id == actor.player_id or actor.unit_id not in queued_action.reaction_target_unit_ids:
             return False, "当前没有影响自己的敌方动作。"
         return (True, "") if self.evade_cells(battle, actor) else (False, "没有四格合法落点。")
 

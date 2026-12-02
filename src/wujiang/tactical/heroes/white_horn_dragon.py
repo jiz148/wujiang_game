@@ -15,6 +15,9 @@ from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ORTHOGONAL_DIRECTIONS
 
 
+ATTACK_LOCK_STATUS = "黑色狂风锁攻"
+
+
 def _body_frame(battle: Battle, actor: Unit) -> tuple[int, int, int, int]:
     body = battle.unit_cells(actor)
     if not body:
@@ -80,7 +83,18 @@ class WhiteHornAreaSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
-        return list(battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload), ignore=actor))
+        return self.targets_at_cells(battle, actor, self.chosen_cells(battle, actor, payload))
+
+    def targets_at_cells(self, battle: Battle, actor: Unit, cells: list[Position]) -> list[Unit]:
+        return battle.effect_units_at_cells(cells, ignore=actor)
+
+    def settlement_targets(self, battle: Battle, actor: Unit, payload: dict[str, Any],
+                           cells: list[Position]) -> list[Unit]:
+        targets = self.targets_at_cells(battle, actor, cells)
+        if not battle.is_declared_resolution(actor, payload, {"skill"}):
+            return targets
+        declared = set(battle.resolving_action.target_unit_ids)
+        return [target for target in targets if target.unit_id in declared]
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
@@ -115,10 +129,11 @@ class WhiteHornAreaSkill(Skill):
         score = -12.0
         enemy_hit = False
         missing_health = max(0.0, actor.max_health - actor.current_hp)
-        for target in battle.effect_units_at_cells(cells, ignore=actor):
+        for target in self.targets_at_cells(battle, actor, cells):
             if target.magic_immunity:
                 continue
-            power = self.estimated_hit(battle, actor, target)
+            hits = battle.unit_hit_count_for_cells(target, cells)
+            power = self.estimated_hit(battle, actor, target, hits)
             if power <= 0:
                 continue
             impact = power * 200.0
@@ -134,7 +149,7 @@ class WhiteHornAreaSkill(Skill):
                     heal = min(0.25, missing_health)
                     score += heal * 80.0 + 6.0
                     missing_health -= heal
-                    if isinstance(self, WhiteMiracleSkill):
+                    if isinstance(self, WhiteMiracleSkill) and not actor.has_status(ATTACK_LOCK_STATUS):
                         score += 35.0
                     if power >= target.current_hp:
                         score += 60.0
@@ -143,8 +158,12 @@ class WhiteHornAreaSkill(Skill):
             score -= 25.0
         return score if enemy_hit and score > 0 else -1000.0
 
-    def estimated_hit(self, battle: Battle, actor: Unit, target: Unit) -> float:
-        return max(0.0, battle.damage_rule.calculate_damage(actor.stat("attack"), target.stat("defense")))
+    def power(self, actor: Unit) -> float:
+        return actor.stat("attack")
+
+    def estimated_hit(self, battle: Battle, actor: Unit, target: Unit, area_cell_hits: int) -> float:
+        power = self.power(actor) + max(0, area_cell_hits - 1)
+        return max(0.0, battle.damage_rule.calculate_damage(power, target.stat("defense")))
 
 
 class WhiteMiracleSkill(WhiteHornAreaSkill):
@@ -153,16 +172,15 @@ class WhiteMiracleSkill(WhiteHornAreaSkill):
                          "本人轮一次；范内选4×4，敌方各失结算时当前血量一半，破魔；每个真命中使本体攻+1。",
                          max_uses_per_turn=1, target_mode="cell")
 
-    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Unit]:
-        return [unit for unit in super().get_target_units_for_payload(battle, actor, payload)
+    def targets_at_cells(self, battle: Battle, actor: Unit, cells: list[Position]) -> list[Unit]:
+        return [unit for unit in super().targets_at_cells(battle, actor, cells)
                 if unit.player_id != actor.player_id]
 
     def ignores_shield_for_payload(self, battle: Battle, actor: Unit,
                                    payload: dict[str, Any]) -> bool:
         return True
 
-    def estimated_hit(self, battle: Battle, actor: Unit, target: Unit) -> float:
+    def estimated_hit(self, battle: Battle, actor: Unit, target: Unit, area_cell_hits: int) -> float:
         return target.current_hp / 2
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
@@ -171,13 +189,13 @@ class WhiteMiracleSkill(WhiteHornAreaSkill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        for target in self.get_target_units_for_payload(battle, actor, payload):
+        for target in self.settlement_targets(battle, actor, payload, cells):
             hit = battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=0, is_skill=True,
                 action_name=self.name, ignore_shield=True,
                 area_cell_hits=1, tags={"skill", self.code},
             ))
-            if hit.actual_damage > 0 and actor.alive:
+            if hit.actual_damage > 0 and actor.alive and not actor.has_status(ATTACK_LOCK_STATUS):
                 actor.base_stats.attack += 1
                 battle.log_public_event(f"{actor.name} 的白色奇迹命中 {target.name}，攻+1。",
                                         source=actor, target=target)
@@ -246,18 +264,21 @@ class FatalHornDrillSkill(WhiteHornDirectionSkill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         value = super().ai_payload_value(battle, actor, payload)
-        return value - max(0.0, min(3.0, actor.base_stats.attack - 1.0)) * 55.0 if value > 0 else value
+        if value > 0 and not actor.has_status(ATTACK_LOCK_STATUS):
+            value -= max(0.0, min(3.0, actor.base_stats.attack - 1.0)) * 55.0
+        return value
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        for target in battle.effect_units_at_cells(cells, ignore=actor):
+        for target in self.settlement_targets(battle, actor, payload, cells):
             battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=actor.stat("attack"), is_skill=True,
                 action_name=self.name, ignore_shield=True,
-                area_cell_hits=1, tags={"skill", self.code},
+                area_cell_hits=battle.unit_hit_count_for_cells(target, cells), tags={"skill", self.code},
             ))
-        actor.base_stats.attack = max(1.0, actor.base_stats.attack - 3.0)
-        battle.log_public_event(f"{actor.name} 使用必杀角钻后，攻降至 {actor.stat('attack'):g}。", source=actor)
+        if not actor.has_status(ATTACK_LOCK_STATUS):
+            actor.base_stats.attack = max(1.0, actor.base_stats.attack - 3.0)
+            battle.log_public_event(f"{actor.name} 使用必杀角钻后，攻降至 {actor.stat('attack'):g}。", source=actor)
 
 
 class WhiteHornGaleSkill(WhiteHornDirectionSkill):
@@ -269,14 +290,12 @@ class WhiteHornGaleSkill(WhiteHornDirectionSkill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        for target in battle.effect_units_at_cells(cells, ignore=actor):
+        for target in self.settlement_targets(battle, actor, payload, cells):
             battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=self.power(actor), is_skill=True,
-                action_name=self.name, area_cell_hits=1, tags={"skill", self.code},
+                action_name=self.name, area_cell_hits=battle.unit_hit_count_for_cells(target, cells),
+                tags={"skill", self.code},
             ))
-
-    def power(self, actor: Unit) -> float:
-        return actor.stat("attack")
 
 
 class SilverGaleSkill(WhiteHornGaleSkill):
@@ -290,8 +309,16 @@ class SilverGaleSkill(WhiteHornGaleSkill):
     def power(self, actor: Unit) -> float:
         return 4.0
 
-    def estimated_hit(self, battle: Battle, actor: Unit, target: Unit) -> float:
-        return max(0.0, battle.damage_rule.calculate_damage(4.0, target.stat("defense")))
+
+class WhiteHornAttackLockStatus(StatusEffect):
+    negative_effect = False
+
+    def __init__(self, attack: float) -> None:
+        super().__init__(ATTACK_LOCK_STATUS, f"本场攻击固定为 {attack:g}。")
+        self.attack = attack
+
+    def finalize_stat(self, stat_name: str, value: float) -> float:
+        return self.attack if stat_name == "attack" else value
 
 
 class BlackGaleSkill(WhiteHornGaleSkill):
@@ -299,8 +326,15 @@ class BlackGaleSkill(WhiteHornGaleSkill):
 
     def __init__(self) -> None:
         super().__init__("black_gale", "黑色狂风",
-                         "大招：本场一次；对身体周围及身前4×4按当前攻伤害，使用后攻不变。",
+                         "大招：本场一次；对身体周围及身前4×4按当前攻伤害，结算后本场攻击固定为当时数值。",
                          max_uses_per_battle=1)
+
+    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
+        super().execute(battle, actor, payload)
+        if actor.alive and not actor.has_status(ATTACK_LOCK_STATUS):
+            attack = actor.stat("attack")
+            actor.add_status(WhiteHornAttackLockStatus(attack), source=actor)
+            battle.log_public_event(f"{actor.name} 的攻击在本场固定为 {attack:g}。", source=actor)
 
 
 class WhiteHornGuardStatus(StatusEffect):

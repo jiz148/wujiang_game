@@ -20,7 +20,10 @@ def _present(unit: Unit | None) -> bool:
 
 class AbyssManaNineTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("魔上限9", "初始魔与魔上限均为9。")
+        super().__init__("魔上限9", "魔上限为9；初始魔仍为基础魔能力值。")
+
+    def modify_stat(self, stat_name: str, value: float) -> float:
+        return 9.0 if stat_name == "mana" else value
 
 
 class AbyssSquareAttackTrait(SquareAreaBasicAttackTrait):

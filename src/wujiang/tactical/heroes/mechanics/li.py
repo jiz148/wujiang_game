@@ -155,7 +155,7 @@ class ChainPullSkill(LiAreaScoring, Skill):
                 battle.log(f"{target.name} 已经在 {actor.name} 周围。")
                 return
             if battle.can_place_unit(target, destination, ignore=target):
-                battle.move_unit(
+                moved = battle.move_unit(
                     target,
                     destination,
                     via_skill=True,
@@ -163,7 +163,8 @@ class ChainPullSkill(LiAreaScoring, Skill):
                     max_distance=battle.width + battle.height,
                     tags={"chain_pull"},
                 )
-                battle.log(f"{actor.name} 用链条将 {target.name} 拉到身边。")
+                if not moved.cancelled:
+                    battle.log(f"{actor.name} 用链条将 {target.name} 拉到身边。")
                 return
         battle.log(f"{actor.name} 的链条击中了 {target.name}，但没有合法落点。")
 

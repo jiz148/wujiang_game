@@ -39,20 +39,25 @@ class MoonSpiritAttackTrait(Trait):
         self.arcana_points += 1
         battle.log_public_event(f"{owner.name} 的攻击被敌方连锁，奥义计数点变为 {self.arcana_points}。", source=owner)
 
-    def on_basic_attack_finished(self, battle: Battle, actor: Unit,
-                                 payload: dict[str, Any], damage_contexts: list[DamageContext],
-                                 missed: bool) -> None:
-        if actor is not self.owner or payload.get("basic_attack_cancelled"):
+    def redirect_queued_action(self, battle: Battle, queued: QueuedAction) -> None:
+        owner = self.owner
+        if owner is None or queued.actor_id != owner.unit_id or queued.action_type != "attack":
             return
-        already_hit = {ctx.target.unit_id for ctx in damage_contexts if not ctx.cancelled}
-        for target_id in payload.get("completed_evasion_unit_ids", []):
-            target = battle.units.get(str(target_id))
-            if not _present(target) or target.unit_id in already_hit or target.player_id == actor.player_id:
-                continue
-            if target.unit_id not in payload.get("declared_target_unit_ids", [payload.get("target_unit_id")]):
-                continue
-            battle.log_public_event(f"{actor.name} 的普攻追踪 {target.name} 的回避落点。", source=actor, target=target)
-            battle.resolve_attack_damage(actor, target, action_name="月下追踪普攻", payload=payload)
+        payload = queued.payload
+        target_id = payload.get("target_unit_id")
+        if target_id not in payload.get("completed_evasion_unit_ids", ()):
+            return
+        target = battle.units.get(target_id)
+        if not _present(target) or target.player_id == owner.player_id:
+            return
+        cell = battle.declared_cell_for_target(owner, target, {})
+        if cell is None:
+            return
+        # Redirect the single original attack before ordinary hit resolution.
+        # A late arrival on the vacated square is not an additional recipient.
+        payload.update(declared_target_x=cell.x, declared_target_y=cell.y, x=cell.x, y=cell.y)
+        queued.target_cells = battle.unit_cells(target)
+        battle.log_public_event(f"{owner.name} 的普攻追踪 {target.name} 的回避落点。", source=owner, target=target)
 
     def to_public_dict(self, battle: Battle) -> dict[str, Any]:
         data = super().to_public_dict(battle)
@@ -60,19 +65,41 @@ class MoonSpiritAttackTrait(Trait):
         return data
 
 
-def _arcana_trait(actor: Unit) -> MoonSpiritAttackTrait:
-    return next(item for item in actor.traits if isinstance(item, MoonSpiritAttackTrait))
+def _arcana_trait(actor: Unit) -> MoonSpiritAttackTrait | None:
+    return next((item for item in actor.traits if isinstance(item, MoonSpiritAttackTrait)), None)
+
+
+def _arcana_points(actor: Unit) -> int:
+    trait = _arcana_trait(actor)
+    return trait.arcana_points if trait is not None else 0
+
+
+def _queue_arcana_strike(battle: Battle, actor: Unit, target: Unit, cells: list[Position],
+                         power: float, index: int, hits: int) -> None:
+    battle.queue_skill_effect_action(
+        actor=actor, display_name=f"奥义第{index}击", effect_code="moon_arcana_segment",
+        effect_resolver=_arcana_strike, target_units=[target], target_cells=cells,
+        include_cell_units=False, payload={"power": power, "serial_arcana": True},
+        segment_index=index, segment_count=hits,
+    )
 
 
 def _arcana_strike(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
     for target_id in queued.target_unit_ids:
         target = battle.units.get(target_id)
-        if not _present(target) or target.player_id == actor.player_id:
+        if (not _present(target) or target.player_id == actor.player_id
+                or not battle.unit_hit_count_for_cells(target, queued.target_cells)):
             continue
+        power = float(queued.payload.get("power", actor.stat("attack")))
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=float(queued.payload.get("power", actor.stat("attack"))),
+            source=actor, target=target, attack_power=power,
             is_skill=True, action_name="奥义", tags={"skill", "moon_arcana"},
         ))
+        if queued.payload.get("serial_arcana") and _present(target) and _present(actor):
+            index = int(queued.payload["segment_index"])
+            hits = int(queued.payload["segment_count"])
+            if index < hits:
+                _queue_arcana_strike(battle, actor, target, queued.target_cells, power, index + 1, hits)
 
 
 class MoonArcanaSkill(Skill):
@@ -97,7 +124,7 @@ class MoonArcanaSkill(Skill):
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if _arcana_trait(actor).arcana_points <= 0:
+        if _arcana_points(actor) <= 0:
             return False, "没有奥义计数点。"
         target_ids = {unit.unit_id for unit in self.targets(battle, actor)}
         if not target_ids:
@@ -106,11 +133,19 @@ class MoonArcanaSkill(Skill):
             return False, "奥义目标不合法。"
         return True, ""
 
+    def prepay_resources(self, battle: Battle, actor: Unit, payload: dict[str, Any] | None = None) -> None:
+        super().prepay_resources(battle, actor, payload)
+        if payload is not None:
+            payload["declared_arcana_points"] = _arcana_points(actor)
+            trait = _arcana_trait(actor)
+            if trait is not None:
+                trait.arcana_points = 0
+
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         targets = self.targets(battle, actor)
         return {"cells": positions_to_dict([cell for unit in targets for cell in battle.unit_cells(unit)]),
                 "target_unit_ids": [unit.unit_id for unit in targets], "secondary_cells": [],
-                "requires_target": True, "hit_count": _arcana_trait(actor).arcana_points}
+                "requires_target": True, "hit_count": _arcana_points(actor)}
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
@@ -129,7 +164,7 @@ class MoonArcanaSkill(Skill):
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
         if target not in self.targets(battle, actor) or target.magic_immunity:
             return -1000.0
-        hits = max(0, _arcana_trait(actor).arcana_points - target.total_shields())
+        hits = max(0, _arcana_points(actor) - target.total_shields())
         damage = battle.damage_rule.calculate_damage(actor.stat("attack"), target.stat("defense"))
         return min(target.current_hp, damage * hits) * 100.0 - 30.0 if hits and damage > 0 else -1000.0
 
@@ -137,20 +172,19 @@ class MoonArcanaSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        target = battle.units.get(str(payload.get("target_unit_id") or ""))
+        target = battle.units.get(str(payload.get("resolved_target_unit_id") or payload.get("target_unit_id") or ""))
         if not _present(target):
             return
-        trait = _arcana_trait(actor)
-        hits = trait.arcana_points
-        trait.arcana_points = 0
-        power = actor.stat("attack")
-        for index in range(1, hits + 1):
-            battle.queue_skill_effect_action(
-                actor=actor, display_name=f"奥义第{index}击", effect_code="moon_arcana_segment",
-                effect_resolver=_arcana_strike, target_units=[target],
-                target_cells=battle.unit_cells(target), include_cell_units=False,
-                payload={"power": power}, segment_index=index, segment_count=hits,
-            )
+        hits = payload.get("declared_arcana_points")
+        if hits is None:
+            # Direct effect probes and already saved pre-payments may use
+            # the pre-declaration form of the request.
+            hits = _arcana_points(actor)
+            trait = _arcana_trait(actor)
+            if trait is not None:
+                trait.arcana_points = 0
+        if hits > 0:
+            _queue_arcana_strike(battle, actor, target, battle.unit_cells(target), actor.stat("attack"), 1, hits)
 
 
 class SilverMoonWingsStatus(StatusEffect):
@@ -214,6 +248,8 @@ class SilverMoonWingsSkill(Skill):
             return -1000.0
         in_reach = any(battle.distance_between_units(actor, unit) <= actor.targeting_range() + 1
                        for unit in enemies)
+        if not in_reach and actor.cannot_move:
+            return -1000.0
         return 45.0 if in_reach else 15.0
 
     def ai_priority_score(self, context: Any) -> float:

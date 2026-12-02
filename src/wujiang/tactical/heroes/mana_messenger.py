@@ -109,7 +109,11 @@ class MessengerBasicManaTrait(Trait):
                                  missed: bool) -> None:
         if actor is not self.owner:
             return
-        target = battle.units.get(str(payload.get("target_unit_id") or ""))
+        target_id = str(payload.get("target_unit_id") or "")
+        target = battle.units.get(target_id)
+        if target is None:
+            # A lethal hit may remove the target before completion hooks run.
+            target = next((ctx.target for ctx in damage_contexts if ctx.target.unit_id == target_id), None)
         if target is None or target.player_id == actor.player_id:
             return
         gained = actor.gain_mana(1)

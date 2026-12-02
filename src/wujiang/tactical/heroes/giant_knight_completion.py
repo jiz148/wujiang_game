@@ -359,8 +359,23 @@ class GiantRockHorseSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("giant_rock_horse", "岩石巨马",
-                         "每本人轮一次；在骑士身体周围选合法2×3落格召唤可行动1血飞行坐骑，毁后隔一本人轮再召。",
+                         "骑士开场已召唤并乘骑2×3巨马；马被毁后隔一本人轮可再次在身体周围召唤可行动1血飞行坐骑。",
                          max_uses_per_turn=1, target_mode="cell")
+
+    def on_enter_battle(self, battle: Battle) -> None:
+        actor = self.owner
+        if not _present(actor) or actor.role != "骑士":
+            return
+        if any(unit.hero_code == GiantRockHorse.hero_code and unit.summoner_id == actor.unit_id
+               for unit in battle.all_units() if _present(unit)):
+            return
+        horse = GiantRockHorse(actor.player_id)
+        horse.summoner_id = actor.unit_id
+        horse.mount_owner_id = actor.unit_id
+        horse.can_act_on_entry_turn = True
+        horse.turn_ready = True
+        battle.add_unit(horse, actor.position)
+        battle.set_mounted_state(actor, horse)
 
     def destinations(self, battle: Battle, actor: Unit) -> list[Position]:
         horse = GiantRockHorse(actor.player_id)

@@ -64,8 +64,9 @@ class SoulControlStatus(StatusEffect):
             return False, ""
         if not payload and skill.target_mode not in {"self", "none"}:
             return False, ""
+        payload = payload or {}
         try:
-            cells = list(skill.get_target_cells_for_payload(battle, actor, payload or {}))
+            cells = list(skill.get_target_cells_for_payload(battle, actor, payload))
         except (ActionError, KeyError, TypeError, ValueError):
             cells = []
         if not cells and payload.get("target_unit_id"):
@@ -265,6 +266,8 @@ class SoulStealthSuppressionTrait(Trait):
 
 
 class SoulStealthSkill(StealthSkill):
+    ai_can_hide_before_passing = StealthSkill.next_enemy_basic_attack_is_lethal
+
     def apply_to_self(self, battle: Battle, actor: HeroUnit) -> None:
         super().apply_to_self(battle, actor)
         for trait in actor.traits:

@@ -242,6 +242,9 @@ class PandemoniumSpeedTrait(Trait):
 
 
 class PandemoniumSkill(WeatherUltimateSkill):
+    ai_racial_weather_action_slots = 3
+    ai_weather_stationary_damage_skills = frozenset({"dragon_breath"})
+
     def __init__(self) -> None:
         super().__init__("pandemonium", "万魔殿", marker="魔")
 

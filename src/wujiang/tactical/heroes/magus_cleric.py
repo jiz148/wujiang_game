@@ -42,6 +42,9 @@ class MagusBlinkSkill(HellTeleportSkill):
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
+    def landing_is_available(self, battle: Battle, actor: Unit, destination: Position) -> bool:
+        return destination in self.available_cells(battle, actor)
+
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         if actor.position is None:
             return -1000.0
@@ -49,7 +52,7 @@ class MagusBlinkSkill(HellTeleportSkill):
             destination = payload_position(payload)
         except (ActionError, ValueError, TypeError, KeyError):
             return -1000.0
-        if destination not in self.available_cells(battle, actor):
+        if not self.landing_is_available(battle, actor, destination):
             return -1000.0
         enemies = [enemy for enemy in battle.enemy_units(actor.player_id) if _present(enemy)
                    and battle.unit_can_be_selected(enemy, actor=actor)[0]]

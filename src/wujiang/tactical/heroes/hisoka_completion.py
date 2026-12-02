@@ -12,9 +12,10 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.base import build_unit_id
+from wujiang.tactical.heroes.ai_policy import AIReactionScoreContext
 from wujiang.tactical.heroes.common import payload_position, positions_to_dict
-from wujiang.tactical.heroes.hisoka_r156 import HisokaEnemyControlSkill, _present
-from wujiang.tactical.heroes.mechanics.clone_split import maybe_swap_new_clones
+from wujiang.tactical.heroes.hisoka_r156 import HisokaControlSkill, _present
+from wujiang.tactical.heroes.mechanics.clone_split import CloneHealthLinkStatus, maybe_swap_new_clones
 
 
 def _copy_bound_component(component: Any) -> Any:
@@ -24,13 +25,13 @@ def _copy_bound_component(component: Any) -> Any:
     return replica
 
 
-class HisokaThreadSkill(HisokaEnemyControlSkill):
-    """The caster declares one enemy and the exact three-step ordinary path."""
+class HisokaThreadSkill(HisokaControlSkill):
+    """The caster declares a unit and the exact three-step ordinary path."""
 
     def __init__(self) -> None:
         super().__init__("hisoka_thread", "牵线",
                          "每本人轮一次；无伤命中后，西索指定被击中者恰好3步普通合法路径。",
-                         max_uses_per_turn=1, target_mode="enemy")
+                         max_uses_per_turn=1, target_mode="unit")
 
     def _path(self, battle: Battle, target: Unit,
               payload: dict[str, Any]) -> list[Position]:
@@ -63,7 +64,7 @@ class HisokaThreadSkill(HisokaEnemyControlSkill):
                 "target_unit_ids": [unit.unit_id for unit in targets],
                 "secondary_cells": [], "requires_target": True,
                 "selection": {"mode": "unit_path", "max_steps": 3,
-                              "subject_label": "牵线目标", "instruction": "先选敌方单位，再逐格指定恰好3步路径。",
+                              "subject_label": "牵线目标", "instruction": "先选单位，再逐格指定恰好3步路径。",
                               "candidates": [{"id": unit.unit_id, "name": unit.name,
                                               "position": unit.position.to_dict()}
                                              for unit in targets]}}
@@ -80,7 +81,7 @@ class HisokaThreadSkill(HisokaEnemyControlSkill):
         except ActionError:
             return  # A reaction can block the declared route; the paid skill remains spent.
         hit = battle.validate_target(actor, target, action_name=self.name,
-                                     is_skill=True, is_hostile=True,
+                                     is_skill=True, is_hostile=target.player_id != actor.player_id,
                                      tags={"skill", self.code})
         if hit.cancelled:
             return
@@ -117,6 +118,8 @@ class HisokaThreadSkill(HisokaEnemyControlSkill):
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         candidates = []
         for target in self.targets(battle, actor):
+            if target.player_id == actor.player_id:
+                continue
             for path in self._paths(battle, target):
                 payload = {"type": "skill", "unit_id": actor.unit_id,
                            "skill_code": self.code, "target_unit_id": target.unit_id,
@@ -165,9 +168,9 @@ class HisokaTrapSource(AbstractHero):
     hero_name = "奈落陷阱"
     base_stats = Stats(attack=1, defense=1, speed=1, attack_range=1, mana=0)
 
-    def __init__(self, owner: Unit, serial: int) -> None:
+    def __init__(self, owner: Unit, serial: int, *, unit_id: str | None = None) -> None:
         self.hero_name = "奈落陷阱"
-        super().__init__(owner.player_id, unit_id=f"{owner.unit_id}:naraka:{serial}", is_summon=True)
+        super().__init__(owner.player_id, unit_id=unit_id or f"{owner.unit_id}:naraka:{serial}", is_summon=True)
         self.is_terrain = True
 
     def build_skills(self) -> list[Skill]:
@@ -187,7 +190,8 @@ def _resolve_naraka_hit(battle: Battle, source: Unit, queued: QueuedAction) -> N
                  if isinstance(effect, HisokaNarakaTrap)
                  and effect.trap_source.unit_id == queued.payload.get("naraka_source_id")), None)
     source_unit = trap.trap_source if trap is not None else HisokaTrapSource(
-        source, int(queued.payload.get("naraka_serial") or 0))
+        source, int(queued.payload.get("naraka_serial") or 0),
+        unit_id=queued.payload.get("naraka_source_id"))
     attack = owner.stat("attack") if _present(owner) else float(queued.payload.get("naraka_attack") or 0)
     ctx = battle.resolve_damage(DamageContext(
         source=source_unit, target=target, attack_power=0, raw_damage=attack,
@@ -201,7 +205,7 @@ def _resolve_naraka_hit(battle: Battle, source: Unit, queued: QueuedAction) -> N
 
 class HisokaNarakaTrap(BattleFieldEffect):
     def __init__(self, owner: Unit, cell: Position, serial: int) -> None:
-        super().__init__("奈落陷阱", "己方轮末对停留格上的单位造成以西索当前攻计算的破魔技能伤并禁移；触发后消失。")
+        super().__init__("奈落陷阱", "西索本人回合结束时，对停留格上的单位造成以西索当前攻计算的破魔技能伤并禁移；触发后消失。")
         self.owner_unit_id = owner.unit_id
         self.player_id = owner.player_id
         self.cell = cell
@@ -216,7 +220,7 @@ class HisokaNarakaTrap(BattleFieldEffect):
         return "陷"
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
-        if ended_player_id != self.player_id:
+        if battle.current_turn_slot_unit_id() != self.owner_unit_id:
             return
         targets = [unit for unit in battle.effect_units_at_cells([self.cell]) if _present(unit)]
         if not targets:
@@ -423,10 +427,25 @@ class HisokaReactiveMove(Skill):
             return -1000.0
         if cell not in self.destinations(battle, actor):
             return -1000.0
+        return self.position_value(battle, actor, cell)
+
+    def position_value(self, battle: Battle, actor: Unit, cell: Position) -> float:
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
         before = min((battle.distance_between_units(actor, unit) for unit in enemies), default=20)
         after = min((battle.unit_distance_to_cell(unit, cell) for unit in enemies), default=20)
         return (before - after) * 13.0 - 7.0
+
+    def ai_reaction_score(self, context: AIReactionScoreContext) -> float:
+        destination = context.destination()
+        if destination is None:
+            return -1000.0
+        value = self.position_value(context.battle, context.actor, destination)
+        if (context.actor.unit_id not in context.queued_action.target_unit_ids
+                or not context.queued_action.target_cells):
+            return value
+        if context.destination_still_targeted(destination):
+            return min(0.0, value)
+        return value + context.threat(context.actor) + 18.0
 
     def ai_lightweight_reaction_score(self, battle: Battle, actor: Unit,
                                       queued_action: QueuedAction,
@@ -443,9 +462,11 @@ class HisokaReactiveMove(Skill):
         cell = payload_position(payload)
         if cell not in self.destinations(battle, actor):
             return
-        path = battle.find_path(actor, cell, max_distance=int(actor.stat("speed")),
+        distance = int(actor.stat("speed"))
+        path = battle.find_path(actor, cell, max_distance=distance,
                                 use_movement_cost=True)
-        battle.move_unit(actor, cell, path=path[1:])
+        battle.move_unit(actor, cell, path=path[1:], max_distance=distance,
+                         triggered_by_reaction=True)
 
 
 class HisokaEnemyTurnOptions(StatusEffect):
@@ -615,6 +636,17 @@ class HisokaMirageLink(BattleFieldEffect):
             if chosen in options:
                 victim = battle.units.get(chosen)
                 if victim is not None:
+                    if victim is caster:
+                        for status in caster.statuses:
+                            if isinstance(status, CloneHealthLinkStatus):
+                                status.clone_ids.discard(copy.unit_id)
+                        if copy._root_unit_id == caster.unit_id:
+                            mana = copy.current_mana
+                            copy._root_unit_id = None
+                            copy.current_mana = mana
+                        copy.summoner_id = caster.summoner_id
+                        copy.is_summon = caster.is_summon
+                        battle.replace_hero_turn_slot(caster.unit_id, copy.unit_id)
                     victim.alive = False
                     victim.current_hp = 0
                     battle.log_public_event(f"{victim.name} 被马戏幻影选择破坏。", source=caster, target=victim)
@@ -628,7 +660,7 @@ class HisokaMirageLink(BattleFieldEffect):
         victim = battle.units.get(choice)
         if victim is None:
             return -1000.0
-        # Destroy the weaker body; the original additionally anchors the shared mana pool.
+        # Prefer the original when the bodies offer similar durability.
         return -100.0 * victim.current_hp - victim.total_shields() * 20.0 - (30.0 if choice == self.caster_id else 0.0)
 
 
@@ -642,7 +674,7 @@ class HisokaCircusMirageSkill(Skill):
                          cooldown_turns=3, target_mode="cell")
 
     def _root_id(self, actor: Unit) -> str:
-        return getattr(actor, "_root_unit_id", actor.unit_id)
+        return getattr(actor, "_root_unit_id", None) or actor.unit_id
 
     def _probe(self, actor: Unit) -> Unit:
         # Placement reads body and occupancy only; copying the full acting kit

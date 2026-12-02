@@ -9,6 +9,7 @@ from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HeroUnit
 from wujiang.tactical.engine.core import Position
+from wujiang.tactical.engine.core import QueuedAction
 from wujiang.tactical.engine.core import Skill
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.engine.core import Unit
@@ -162,9 +163,19 @@ class ElectricWindSkill(Skill):
         return front_rectangle_patterns(battle, actor, depth=2, width=3)
 
     def chosen_cells(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Position]:
+        if "declared_electric_wind_cells" in payload:
+            return battle.payload_positions(payload, "declared_electric_wind_cells")
         return match_payload_pattern(payload, self.patterns(battle, actor))
 
-    def apply_to_units(self, battle: Battle, actor: HeroUnit, units: list[HeroUnit], *, action_name: str,
+    def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:
+        cells = self.chosen_cells(battle, actor, payload)
+        return {
+            "declared_electric_wind_cells": [cell.to_dict() for cell in cells],
+            "declared_electric_wind_targets": [unit.unit_id for unit in battle.effect_units_at_cells(cells)],
+        }
+
+    @staticmethod
+    def apply_to_units(battle: Battle, actor: HeroUnit, units: list[HeroUnit], *, action_name: str,
                        cells: list[Position] | None = None) -> None:
         for unit in battle.effect_units(units):
             if not unit.alive or unit.position is None or unit.banished:
@@ -190,7 +201,11 @@ class ElectricWindSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        self.apply_to_units(battle, actor, battle.effect_units_at_cells(cells), action_name="电风", cells=cells)
+        units = battle.effect_units_at_cells(cells)
+        if "declared_electric_wind_targets" in payload:
+            declared = set(payload["declared_electric_wind_targets"])
+            units = [unit for unit in units if unit.unit_id in declared]
+        self.apply_to_units(battle, actor, units, action_name="电风", cells=cells)
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
         preview = pattern_selection_preview(self.patterns(battle, actor))
@@ -209,6 +224,14 @@ class ElectricWindSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
         return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))  # type: ignore[return-value]
+
+
+def resolve_auto_electric_wind(battle: Battle, actor: Unit, action: QueuedAction) -> None:
+    declared = set(action.target_unit_ids)
+    targets = [unit for unit in battle.effect_units_at_cells(action.target_cells)
+               if unit.unit_id in declared]
+    ElectricWindSkill.apply_to_units(battle, actor, targets, action_name=action.display_name,
+                                    cells=action.target_cells)
 
 
 class AutoElectricWindTrait(Trait):
@@ -237,10 +260,14 @@ class AutoElectricWindTrait(Trait):
         if not targets:
             battle.log(f"{owner.name} 的【自动电风】没有合法目标，跳过。")
             return
-        wind.apply_to_units(battle, owner, targets, action_name="自动电风", cells=cells)
+        battle.queue_skill_effect_action(actor=owner, display_name="自动电风", effect_code="auto_electric_wind",
+                                         target_units=targets, target_cells=cells, include_cell_units=False,
+                                         speed=wind.chain_speed, effect_resolver=resolve_auto_electric_wind)
 
 
 class SkySanctuarySkill(WeatherUltimateSkill):
+    ai_racial_weather_action_slots = 3
+
     def __init__(self) -> None:
         super().__init__("sky_sanctuary", "天使的气息", weather_name="天空的圣域", marker="圣")
 

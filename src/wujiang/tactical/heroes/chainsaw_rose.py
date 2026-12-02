@@ -9,7 +9,7 @@ from wujiang.tactical.engine.core import (
     Position, QueuedAction, Skill, Trait, Unit,
 )
 from wujiang.tactical.heroes.common import (
-    match_payload_pattern, pattern_selection_preview, positions_to_dict,
+    pattern_selection_preview, payload_cells, positions_to_dict,
 )
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
 
@@ -81,13 +81,16 @@ class ChainsawStormField(BattleFieldEffect):
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         source = battle.units.get(self.source_id)
+        if source is None:
+            source = next((unit for unit in battle.destroyed_units if unit.unit_id == self.source_id), None)
         if source is not None:
             for unit in battle.current_turn_bundle_units():
                 if self.contains(battle, unit) and not _storm_immune(unit):
                     battle.queue_skill_effect_action(
                         actor=source, display_name="电锯风暴", effect_code="chainsaw_storm",
                         payload={"storm_target_id": unit.unit_id,
-                                 "ignore_magic_immunity": True},
+                                 "ignore_magic_immunity": True,
+                                 "after_death_effect": True},
                         target_units=[unit], include_cell_units=False,
                         hostile=unit.player_id != source.player_id,
                         effect_resolver=_storm_damage,
@@ -166,9 +169,22 @@ class _StormAreaSkill(Skill):
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         raise NotImplementedError
 
+    def allows_area(self, battle: Battle, actor: Unit, corner: Position) -> bool:
+        raise NotImplementedError
+
     def chosen_cells(self, battle: Battle, actor: Unit,
                      payload: dict[str, Any]) -> list[Position]:
-        return match_payload_pattern(payload, self.patterns(battle, actor))
+        cells = payload_cells(payload)
+        if len(cells) != 25:
+            raise ActionError("请选择完整合法的5×5落区。")
+        corner = Position(min(cell.x for cell in cells), min(cell.y for cell in cells))
+        opposite = Position(max(cell.x for cell in cells), max(cell.y for cell in cells))
+        # Unique cells filling these bounds form exactly one complete square.
+        if (opposite != Position(corner.x + 4, corner.y + 4)
+                or not battle.in_bounds(corner) or not battle.in_bounds(opposite)
+                or not self.allows_area(battle, actor, corner)):
+            raise ActionError("请选择完整合法的5×5落区。")
+        return sorted(cells, key=lambda cell: (cell.x, cell.y))
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -193,20 +209,16 @@ class _StormAreaSkill(Skill):
                                      payload: dict[str, Any]) -> list[Position]:
         return self.chosen_cells(battle, actor, payload)
 
-    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Unit]:
-        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))
-
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         if not self.can_use(battle, actor)[0]:
             return []
         ranked = []
         for cells in self.patterns(battle, actor):
-            payload = {"type": "skill", "unit_id": actor.unit_id,
-                       "skill_code": self.code, "cells": positions_to_dict(cells)}
-            value = self.ai_payload_value(battle, actor, payload)
+            value = self.area_value(battle, actor, cells)
             if value > 0:
+                payload = {"type": "skill", "unit_id": actor.unit_id,
+                           "skill_code": self.code, "cells": positions_to_dict(cells)}
                 ranked.append((value, payload))
         ranked.sort(key=lambda pair: pair[0], reverse=True)
         return [payload for _, payload in ranked[:24]]
@@ -223,6 +235,9 @@ class _StormAreaSkill(Skill):
             cells = self.chosen_cells(battle, actor, payload)
         except (ActionError, KeyError, TypeError, ValueError):
             return -1000.0
+        return self.area_value(battle, actor, cells)
+
+    def area_value(self, battle: Battle, actor: Unit, cells: list[Position]) -> float:
         score = -15.0
         for unit in battle.effect_units_at_cells(cells):
             if unit is actor:
@@ -258,6 +273,15 @@ class ChainsawStormSkill(_StormAreaSkill):
         return [cells for cells in remote_rectangle_patterns(
             battle, actor, 5, 5, attack_range=3) if len(cells) == 25]
 
+    def allows_area(self, battle: Battle, actor: Unit, corner: Position) -> bool:
+        if actor.position is None:
+            return False
+        # Range 3 intersects the full 5×5 square iff an occupied actor cell
+        # lies in that square expanded outward by 3 on every edge.
+        return any(corner.x - 3 <= cell.x <= corner.x + 4 + 3
+                   and corner.y - 3 <= cell.y <= corner.y + 4 + 3
+                   for cell in battle.unit_cells_at(actor, actor.position))
+
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
         existing = _storm_for(battle, actor)
@@ -279,9 +303,7 @@ class StormShiftSkill(_StormAreaSkill):
         current = _storm_for(battle, actor)
         if current is None:
             return []
-        left = min(cell.x for cell in current.cells)
-        top = min(cell.y for cell in current.cells)
-        old_center = Position(left + 2, top + 2)
+        old_center = self.center(current)
         patterns = []
         for x in range(0, battle.width - 4):
             for y in range(0, battle.height - 4):
@@ -292,6 +314,17 @@ class StormShiftSkill(_StormAreaSkill):
                 if frozenset(cells) != current.cells:
                     patterns.append(cells)
         return patterns
+
+    @staticmethod
+    def center(field: ChainsawStormField) -> Position:
+        return Position(min(cell.x for cell in field.cells) + 2, min(cell.y for cell in field.cells) + 2)
+
+    def allows_area(self, battle: Battle, actor: Unit, corner: Position) -> bool:
+        current = _storm_for(battle, actor)
+        if current is None:
+            return False
+        distance = Position(corner.x + 2, corner.y + 2).distance_to(self.center(current))
+        return 0 < distance <= 5
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)

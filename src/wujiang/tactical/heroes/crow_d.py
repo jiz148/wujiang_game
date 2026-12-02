@@ -112,7 +112,7 @@ class CrowCutSkill(Skill):
 
     @staticmethod
     def protected_allies(battle: Battle, actor: Unit, queued: QueuedAction) -> list[Unit]:
-        return [battle.units[unit_id] for unit_id in dict.fromkeys(queued.target_unit_ids)
+        return [battle.units[unit_id] for unit_id in dict.fromkeys(queued.reaction_target_unit_ids)
                 if unit_id in battle.units and battle.units[unit_id].player_id == actor.player_id
                 and battle.units[unit_id].alive and not battle.units[unit_id].banished]
 
@@ -281,7 +281,7 @@ class CrowCutSkill(Skill):
 
     @staticmethod
     def would_kill_actor(battle: Battle, actor: Unit, queued_action: QueuedAction) -> bool:
-        if queued_action.action_type not in {"attack", "skill"} or actor.unit_id not in queued_action.target_unit_ids:
+        if queued_action.action_type not in {"attack", "skill"} or actor.unit_id not in queued_action.reaction_target_unit_ids:
             return False
         with battle_state_rollback(battle), battle.suppress_logs():
             try:

@@ -109,6 +109,8 @@ class BattleChainMixin:
         cells = list(target_cells or [])
         resolved_payload = dict(payload or {})
         resolved_payload["effect_code"] = effect_code
+        if not include_cell_units:
+            resolved_payload["target_cells_are_geometry_only"] = True
         if self.resolving_action is not None:
             resolved_payload.setdefault("declaration_id", self.resolving_action.payload.get("declaration_id"))
             if self.resolving_action.payload.get("effect_source_unit_id"):
@@ -254,6 +256,10 @@ class BattleChainMixin:
         from wujiang.tactical.engine.core import (
             nullcontext,
         )
+        from wujiang.tactical.prediction import require_non_probe_execution
+
+        require_non_probe_execution()
+        queued_action.immediate_reaction_recipient_ids = None
         if queued_action.payload.get("target_must_occupy_declared_cell"):
             actor = self.units.get(queued_action.actor_id)
             queued_action.target_unit_ids = [unit_id for unit_id in queued_action.target_unit_ids

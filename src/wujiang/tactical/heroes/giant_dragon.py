@@ -32,10 +32,10 @@ class GiantFreeBreath(RemoteDragonBreathSkill):
         self.name = "远程龙息"
         self.description = "每本人轮第一次免费，之后费2魔；每轮最多2次，范内选2×2区域。"
 
-    def mana_cost_for_payload(self, battle: Battle, actor: Unit,
-                              payload: dict[str, Any] | None = None) -> float:
+    def base_mana_cost_for_payload(self, battle: Battle, actor: Unit,
+                                   payload: dict[str, Any] | None = None) -> float:
         self.sync_turn_scope(battle)
-        return 0.0 if self.uses_this_turn == 0 else super().mana_cost_for_payload(battle, actor, payload)
+        return 0.0 if self.uses_this_turn == 0 else super().base_mana_cost_for_payload(battle, actor, payload)
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         result = super().preview(battle, actor)
@@ -56,11 +56,20 @@ class GiantFreeBreath(RemoteDragonBreathSkill):
         except (ActionError, ValueError, TypeError):
             return -1000.0
         value = -15.0 if self.mana_cost_for_payload(battle, actor, payload) == 0 else -32.0
+        attack_power = actor.stat("attack")
+        full_pierce = self.ignores_shield_for_payload(battle, actor, payload)
+        half_pierce = any(getattr(component, "all_damage_half_pierce", False)
+                          for component in actor.iter_components())
         for target in battle.effect_units_at_cells(cells, ignore=actor):
+            if target.magic_immunity:
+                continue
+            target_attack_power = attack_power
+            if target.total_shields() and not full_pierce:
+                if not half_pierce:
+                    continue
+                target_attack_power = max(0.0, attack_power - 1)
             damage = min(target.current_hp, battle.damage_rule.calculate_damage(
-                actor.stat("attack"), target.stat("defense")))
-            if target.magic_immunity or target.total_shields():
-                damage = 0.0
+                target_attack_power, target.stat("defense")))
             value += damage * (110.0 if target.player_id != actor.player_id else -140.0)
         return value
 
@@ -97,6 +106,7 @@ class DragonGuardStatus(StatModifierStatus):
 class DragonGuardRoarSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
         super().__init__("giant_guard_roar", "龙吼。守",
@@ -174,12 +184,13 @@ class GiantRegenerationSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("giant_regeneration", "超强再生能力",
-                         "自身血-1/4；给范3内一名己方单位（可选自身）4本人轮额外自然回血和回魔。",
-                         target_mode="ally")
+                         "自身血-1/4；给范内一名单位（可选自身）4本人轮额外自然回血和回魔。",
+                         target_mode="unit")
 
     def _targets(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.player_units(actor.player_id)
+        return [unit for unit in battle.all_units()
                 if unit.alive and not unit.banished and unit.position is not None
+                and battle.unit_can_be_selected(unit, actor=actor)[0]
                 and battle.distance_between_units(actor, unit) <= actor.stat("attack_range")]
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -191,7 +202,7 @@ class GiantRegenerationSkill(Skill):
             return False, "超强再生能力需要超过1/4的当前血。"
         if payload and payload.get("target_unit_id"):
             if str(payload["target_unit_id"]) not in {target.unit_id for target in self._targets(battle, actor)}:
-                return False, "请选择范内己方单位。"
+                return False, "请选择范内单位。"
         return True, ""
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -205,7 +216,7 @@ class GiantRegenerationSkill(Skill):
         if target is None or target not in self._targets(battle, actor):
             return
         ctx = battle.validate_target(actor, target, action_name=self.name, is_skill=True,
-                                     is_hostile=False)
+                                     is_hostile=actor.player_id != target.player_id)
         if ctx.cancelled or actor.current_hp <= 0.25:
             return
         actor.take_damage_fraction(0.25)
@@ -219,14 +230,16 @@ class GiantRegenerationSkill(Skill):
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                 "target_unit_id": unit.unit_id} for unit in self._targets(battle, actor)]
+                 "target_unit_id": unit.unit_id} for unit in self._targets(battle, actor)
+                if unit.player_id == actor.player_id]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
-        if (target not in self._targets(battle, actor) or target.has_status("超强再生能力")
+        if (target is None or target.player_id != actor.player_id
+                or target not in self._targets(battle, actor) or target.has_status("超强再生能力")
                 or actor.current_hp <= 0.25):
             return -1000.0
         missing_hp = max(0.0, target.max_health - target.current_hp)
