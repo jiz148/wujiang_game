@@ -134,26 +134,9 @@ class AIAttackScoring:
         cats = {target.unit_id: target for target in targets if target.unit_id != actor.unit_id and self.services.has_cat_retaliation(target)}
         if not cats:
             return 0.0
-        remaining_active_options = sum(
-            1
-            for skill in actor.skills
-            if str(getattr(skill, "timing", "active")) in {"active", "instant"}
-            and int(getattr(skill, "cooldown_remaining", 0) or 0) <= 0
-            and (
-                getattr(skill, "max_uses_per_turn", None) is None
-                or int(getattr(skill, "uses_this_turn", 0) or 0) < int(skill.max_uses_per_turn)
-            )
-        )
-        can_still_move = actor.remaining_normal_move_distance(battle) > 0
-        lock_cost = (28.0 if can_still_move else 8.0) + min(3, remaining_active_options) * 14.0
-        mana_cost = min(1.0, actor.current_mana) * 30.0
-        penalty = 0.0
-        for cat in cats.values():
-            hostile_pull_cost = 0.0
-            if cat.player_id != actor.player_id:
-                hostile_pull_cost = 26.0 + cat.stat("attack") * cat.attack_actions_per_turn() * 6.0
-            penalty += mana_cost + lock_cost + hostile_pull_cost
-        return penalty
+        from wujiang.tactical.heroes.mechanics.cat_taunt import CatRetaliationTrait
+
+        return CatRetaliationTrait.ai_action_penalty(battle, actor, list(cats.values()))
 
 
     def messenger_crow_position_score(self, battle: Battle, actor: Unit, cell: Position, *, mana_cost: float,

@@ -302,6 +302,30 @@ class CatRetaliationTrait(Trait):
         super().__init__("猫叔反制", "任何单位攻击或技能影响猫叔时魔-1，并沿直线尽量被拉近，本回合不能移动或使用主动技能。")
         self.last_trigger_key: tuple[Any, ...] | None = None
 
+    @staticmethod
+    def ai_action_penalty(battle: Battle, actor: Unit, cats: list[Unit]) -> float:
+        """Price only the new consequences of the contemplated action."""
+        mana_cost = min(float(len(cats)), actor.current_mana) * 30.0
+        lock_cost = 0.0
+        if (actor.can_take_turn_actions(battle)
+                and not any(isinstance(status, CatRetaliationLockStatus) for status in actor.statuses)):
+            if not actor.cannot_move and actor.remaining_normal_move_distance(battle) > 0:
+                lock_cost += 28.0
+            if not actor.cannot_use_skills:
+                active_options = sum(
+                    1 for skill in actor.action_skills()
+                    if skill.timing == "active" and skill.cooldown_remaining <= 0
+                    and (skill.max_uses_per_turn is None or skill.uses_this_turn < skill.max_uses_per_turn)
+                    and (skill.max_uses_per_battle is None or skill.uses_this_battle < skill.max_uses_per_battle)
+                )
+                lock_cost += min(3, active_options) * 14.0
+        pull_cost = sum(
+            26.0 + cat.stat("attack") * cat.attack_actions_per_turn() * 6.0
+            for cat in cats
+            if cat.player_id != actor.player_id and battle.distance_between_units(actor, cat) > 1
+        )
+        return mana_cost + lock_cost + pull_cost
+
     def _trigger(
         self,
         battle: Battle,

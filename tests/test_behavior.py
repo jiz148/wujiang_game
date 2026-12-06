@@ -7255,6 +7255,42 @@ class HeroBatchH12AIDecisionTests(unittest.TestCase):
         self.assertEqual(action["type"], "attack")
         self.assertEqual(action["target_unit_id"], decoy.unit_id)
 
+    def test_standard_ai_uses_remaining_attack_after_cat_taunt_and_retaliation(self) -> None:
+        from wujiang.tactical.rooms.ai import cat_retaliation_action_penalty
+
+        battle = create_battle("excel_r142", "bard")
+        cat, bard = primary_hero(battle, 1), primary_hero(battle, 2)
+        cat.position, bard.position = Position(5, 4), Position(4, 4)
+        bard.base_attack_actions_per_turn = 2
+        skill_by_code(cat, "cat_taunt_roar").execute(battle, cat, {})
+        battle.configure_turn_order([bard.unit_id, cat.unit_id])
+        battle.start_current_turn()
+        bard.current_mana = 3
+        turn_number = battle.turn_number
+
+        first_attack = choose_turn_action(battle, bard, "standard")
+        self.assertEqual((first_attack["type"], first_attack["target_unit_id"]), ("attack", cat.unit_id))
+        battle.perform_action(first_attack)
+        resolve_pending_chain(battle)
+
+        self.assertEqual(battle.turn_number, turn_number)
+        self.assertTrue(bard.get_status("嘲讽之吼").requirement_satisfied)
+        self.assertTrue(bard.has_status("猫叔反制"))
+        self.assertTrue(bard.cannot_move)
+        self.assertFalse(skill_by_code(bard, "defend_twice").can_use(battle, bard)[0])
+        self.assertEqual(battle.action_snapshot_for(bard)["attacks_left"], 1)
+        self.assertEqual(bard.current_mana, 2)
+        self.assertEqual(cat_retaliation_action_penalty(battle, bard, [cat]), 30.0)
+
+        next_attack = choose_turn_action(battle, bard, "standard")
+        self.assertEqual((next_attack["type"], next_attack["target_unit_id"]), ("attack", cat.unit_id))
+        cat_hp = cat.current_hp
+        battle.perform_action(next_attack)
+        resolve_pending_chain(battle)
+        self.assertLess(cat.current_hp, cat_hp)
+        self.assertEqual(bard.current_mana, 1)
+        self.assertEqual(bard.attacks_used, 2)
+
     def test_solar_ai_prioritizes_sphinx_artillery_when_enemy_is_distant(self) -> None:
         battle = create_battle("excel_r126", "bard")
         solar = primary_hero(battle, 1)
