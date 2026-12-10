@@ -10,9 +10,18 @@ from wujiang.tactical.heroes.mechanics.weather_benefit import accepts_favorable_
 
 
 def ice_lineage(battle: Battle, unit: Unit) -> bool:
-    root_id = battle.controlling_hero_id(unit)
-    root = battle.units.get(root_id) if root_id else None
-    return getattr(root or unit, "attribute", None) == "冰"
+    visited = set()
+    ancestor = unit
+    while ancestor.is_summon and ancestor.unit_id not in visited:
+        visited.add(ancestor.unit_id)
+        parent_id = ancestor.summoner_id or ancestor.mount_owner_id
+        parent = battle.units.get(parent_id)
+        if parent is None and parent_id:
+            parent = next((old for old in battle.destroyed_units if old.unit_id == parent_id), None)
+        if parent is None:
+            break
+        ancestor = parent
+    return ancestor.attribute == "冰"
 
 
 class FrostWeatherEffect(SimpleGlobalWeatherEffect):
@@ -24,7 +33,6 @@ class FrostWeatherEffect(SimpleGlobalWeatherEffect):
 
     def modify_unit_stat(self, battle: Battle, unit: Unit,
                          stat_name: str, value: float) -> float:
-        value = super().modify_unit_stat(battle, unit, stat_name, value)
         if (stat_name == "speed" and battle.weather_effect_applies(self, unit)
                 and not unit.direct_effects_blocked()
                 and not ice_lineage(battle, unit)

@@ -1,4 +1,4 @@
-"""R087 李〇: escalating fixed strikes, rounded YUAN4, and chosen mortality."""
+"""R087 李〇: escalating fixed strikes, rounded YUAN4, and 嘻哈手势."""
 
 from __future__ import annotations
 
@@ -244,29 +244,8 @@ class HiphopGestureSkill(Skill):
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__("hiphop_gesture", "嘻哈手势", "本场一次；使用后本人可以被破坏。",
+        super().__init__("hiphop_gesture", "嘻哈手势", "本场一次。使用前后本人都可以被破坏。",
                          target_mode="self", max_uses_per_battle=1)
-
-    def limit_hp_loss(self, amount: float) -> float:
-        owner = self.owner
-        if owner is None or self.uses_this_battle > 0:
-            return amount
-        return min(amount, max(0.0, owner.current_hp - 0.0001))
-
-    def lethal_damage_remaining_hp(self, battle: Battle, ctx: DamageContext) -> float | None:
-        if ctx.target is self.owner and self.uses_this_battle == 0:
-            return 0.0001
-        return None
-
-    def on_owner_destruction_pending(self, battle: Battle) -> None:
-        owner = self.owner
-        if owner is None or self.uses_this_battle > 0 or owner.alive:
-            return
-        # This is a destruction veto, not healing; no-recovery must not block it.
-        object.__setattr__(owner, "current_hp", max(owner.current_hp, 0.0001))
-        owner.alive = True
-        battle.log_public_event(f"{owner.name} 尚未使用嘻哈手势，不能被破坏。",
-                                source=owner, target=owner)
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         return {"cells": positions_to_dict(battle.unit_cells(actor)),
@@ -287,4 +266,4 @@ class HiphopGestureSkill(Skill):
         return -1000.0
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        battle.log_public_event(f"{actor.name} 使用嘻哈手势，今后可以被破坏。", source=actor)
+        battle.log_public_event(f"{actor.name} 使用嘻哈手势。", source=actor)

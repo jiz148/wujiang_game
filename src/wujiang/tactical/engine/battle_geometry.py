@@ -15,14 +15,20 @@ class BattleGeometryMixin:
         return unit.footprint_cells_at(position)
 
 
+    def unit_has_board_presence(self, unit: Unit) -> bool:
+        return (unit.position is not None and unit.alive and not unit.banished
+                and not (getattr(unit, "attached_to_unit_id", None) and any(
+                    getattr(status, "removes_board_presence", False) for status in unit.statuses)))
+
+
     def unit_cells(self, unit: Unit) -> list[Position]:
-        if unit.position is None or not unit.alive or unit.banished:
+        if not self.unit_has_board_presence(unit):
             return []
         return self.unit_cells_at(unit, unit.position)
 
 
     def unit_occupies(self, unit: Unit, position: Position) -> bool:
-        if unit.position is None or not unit.alive or unit.banished:
+        if not self.unit_has_board_presence(unit):
             return False
         # Compare relative body offsets without allocating Position objects for
         # every occupant tested by movement, previews and area candidates.

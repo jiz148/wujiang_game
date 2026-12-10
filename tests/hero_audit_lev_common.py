@@ -43,7 +43,7 @@ class LevCommon(GoldHornAudit):
     def protection_free_choice(self):
         actor, ally, first, second = (create_hero(code, side) for code, side in
                                      (('excel_r157', 1), ('elite_soldier', 1),
-                                      ('excel_r102', 2), ('bard', 2)))
+                                      ('excel_r043', 2), ('bard', 2)))
         board = self.make_board([(actor, 5, 5), (ally, 6, 5), (first, 4, 5), (second, 5, 4)],
                                 (first, second, actor, ally))
         actor.current_hp, actor.current_mana = 0.25, 2

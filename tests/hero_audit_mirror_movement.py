@@ -63,7 +63,7 @@ class MirrorMovementAudit(GreatGodChoices):
             self.move(battle, mage, (7, 3))
         self.assertEqual((mage.position, recipient.position), (core.Position(6, 3), core.Position(9, 5)))
         mana = mage.current_mana, recipient.current_mana
-        # A (+1,+2) displacement needs a diagonal step followed by a straight step.
+        # The mirrored path preserves the diagonal step followed by a straight step.
         self.move(battle, mage, (7, 4), (7, 5))
         self.assertEqual((mage.position, recipient.position), (core.Position(7, 5), core.Position(10, 7)))
         self.assertEqual((recipient.normal_move_actions_used, recipient.normal_move_steps_used), (0, 0))

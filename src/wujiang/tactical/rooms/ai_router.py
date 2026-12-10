@@ -48,13 +48,24 @@ def choose_turn_bundle_action(
     difficulty: str,
 ) -> tuple[dict[str, Any], Optional[Unit]]:
     picker = _picker()
+    units = tuple(units)
     if picker is detailed:
         from wujiang.tactical.rooms.ai_parallel import take_turn_result
-        units = list(units)
-        prepared = take_turn_result(battle, units, difficulty)
+        prepared = take_turn_result(battle, list(units), difficulty)
         if prepared is not None:
             return prepared
-    return picker.choose_turn_bundle_action(battle, units, difficulty)
+        return picker.choose_turn_bundle_action(battle, units, difficulty)
+    action, actor = picker.choose_turn_bundle_action(battle, units, difficulty)
+    if action.get("type") in {"end_turn", "pass_unit"}:
+        passing_units = (actor,) if action["type"] == "pass_unit" and actor is not None else units
+        required, obligated = battle.required_turn_attack(passing_units)
+        if required is not None:
+            return required, obligated
+    elif action.get("type") == "attack" and actor is not None:
+        required, obligated = battle.required_turn_attack((actor,), preferred=action)
+        if required is not None:
+            return required, obligated
+    return action, actor
 
 
 def choose_instant_action(

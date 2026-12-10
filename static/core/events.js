@@ -4,6 +4,7 @@ import { refreshState, render } from '../core/render.js';
 import { state, ui } from '../core/state.js';
 import { directionOnlySelection, setStagedDirectionOnly, stagedDirectionOnly } from '../tactical/targeting.js';
 import { skillPathSelection, stagedSkillPath } from '../tactical/targeting.js';
+import { setStagedCellDirectionCode, setStagedSkillPaymentCode, stagedCellDirectionCode, stagedSkillPaymentCode } from '../tactical/targeting.js';
 import { setScreen, syncScreen } from '../core/ui.js';
 import { closeProfileModal, confirmProfile, effectiveProfileName, normalizeProfileName, openProfileModal, renderProfilePanel } from '../platform/auth.js';
 import { refreshRecentMatches } from '../platform/home.js';
@@ -440,6 +441,13 @@ export function bindEvents() {
       render();
       return;
     }
+    const paymentButton = target?.closest("[data-skill-payment]");
+    if (paymentButton) {
+      if (!canInteract()) return;
+      setStagedSkillPaymentCode(paymentButton.dataset.skillPayment);
+      render();
+      return;
+    }
     const statButton = target?.closest("[data-stat-choice]");
     if (statButton) {
       const action = selectedAction();
@@ -505,6 +513,13 @@ export function bindEvents() {
         dy: Number(cellDirectionButton.dataset.cellDirectionDy),
       });
       render();
+    }
+    const cellDirectionCodeButton = target?.closest("[data-cell-direction-code]");
+    if (cellDirectionCodeButton) {
+      if (!canInteract()) return;
+      setStagedCellDirectionCode(cellDirectionCodeButton.dataset.cellDirectionCode);
+      render();
+      return;
     }
     const reviveButton = target?.closest("[data-revive-unit-id]");
     if (reviveButton) {
@@ -645,6 +660,8 @@ export function bindEvents() {
       unit_id: state.selectedUnitId,
       skill_code: action.code,
     };
+    const paymentCode = stagedSkillPaymentCode(action);
+    if (paymentCode) payload.payment_code = paymentCode;
     if (patternSelection(action)) {
       payload.cells = stagedPatternCells(action);
       if (choicePatternSelection(action)) payload.choice_code = stagedPatternChoiceCode(action);
@@ -669,7 +686,9 @@ export function bindEvents() {
       const cell = stagedCellDirectionCell(action);
       payload.x = cell.x;
       payload.y = cell.y;
-      payload.direction = stagedCellDirection(action);
+      const choiceCode = stagedCellDirectionCode(action);
+      if (choiceCode) payload.choice_code = choiceCode;
+      else payload.direction = stagedCellDirection(action);
     } else if (statCellSelection(action)) {
       payload.stat_name = stagedStatName(action);
       payload.cells = stagedStatCells(action);

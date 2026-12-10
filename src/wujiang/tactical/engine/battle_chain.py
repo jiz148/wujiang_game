@@ -42,7 +42,8 @@ class BattleChainMixin:
                 self, actor, queued_action) for effect in self.field_effects)
         return actor.alive or bool(queued_action.payload.get("after_death_effect"))
 
-    def queue_followup_action(self, queued_action: QueuedAction) -> None:
+    def queue_followup_action(self, queued_action: QueuedAction, *,
+                              before: QueuedAction | None = None) -> None:
         # A reaction may declare a new, independently chainable action before
         # the action it answered. Its own followups must also finish first.
         if (self.resolving_action is not None
@@ -55,7 +56,11 @@ class BattleChainMixin:
                 queued_action.hostile = True
         resume_at = next((index for index, pending in enumerate(self.pending_followup_actions)
                           if pending.payload.get("_resume_after_reaction_action")), None)
-        if resume_at is None:
+        before_at = next((index for index, pending in enumerate(self.pending_followup_actions)
+                          if pending is before), None) if before is not None else None
+        if before_at is not None and (resume_at is None or before_at < resume_at):
+            self.pending_followup_actions.insert(before_at, queued_action)
+        elif resume_at is None:
             self.pending_followup_actions.append(queued_action)
         else:
             priority_at = getattr(self, "_priority_followup_insert_at", None)
@@ -273,7 +278,10 @@ class BattleChainMixin:
             actor = self.units.get(queued_action.actor_id)
             if actor is None and queued_action.payload.get("after_death_effect"):
                 actor = next((unit for unit in self.destroyed_units if unit.unit_id == queued_action.actor_id), None)
-            targets = self.effect_units_at_cells(queued_action.target_cells)
+            ignore = actor if queued_action.payload.get("refresh_cell_targets") == "others" else None
+            targets = self.effect_units_at_cells(queued_action.target_cells, ignore=ignore)
+            if queued_action.payload.get("refresh_cell_targets") == "enemies" and actor is not None:
+                targets = [unit for unit in targets if unit.player_id != actor.player_id]
             queued_action.target_unit_ids = [unit.unit_id for unit in targets]
             queued_action.hostile = actor is not None and any(
                 unit.player_id != actor.player_id
@@ -366,10 +374,13 @@ class BattleChainMixin:
                 recipients = ([crossed] if crossed is not None and
                               any(cell in self.unit_cells(crossed) for cell in cells) else [])
             for unit in recipients:
+                attack_delta = payload.get("live_attack_delta")
+                attack_power = (max(0.0, actor.stat("attack") + float(attack_delta))
+                                if attack_delta is not None else float(payload.get("attack_power", 0)))
                 self.resolve_damage(DamageContext(
                     source=actor,
                     target=unit,
-                    attack_power=float(payload.get("attack_power", 0)),
+                    attack_power=attack_power,
                     is_skill=False,
                     from_field_effect=True,
                     action_name=queued_action.display_name,
@@ -710,7 +721,9 @@ class BattleChainMixin:
                     description=payload.get("description", ""),
                 )
                 self.execute_reaction_option(option, source_action, reaction_payload)
-                if option.action_code == "evasion" and source_action.action_type == "attack":
+                if option.action_code == "evasion" and (
+                    source_action.action_type == "attack" or source_action.payload.get("track_evasion_movement")
+                ):
                     # The reconstructed source is a copy. Return only the completed move receipt.
                     payload["completed_evasion_unit_ids"] = list(source_action.payload.get("completed_evasion_unit_ids", []))
                 return

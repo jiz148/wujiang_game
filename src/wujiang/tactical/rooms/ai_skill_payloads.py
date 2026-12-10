@@ -44,12 +44,15 @@ class SkillPayloadBuilder:
         target_mode = str(action.get("target_mode") or "none")
         if code in self.services.MOVE_SKILL_CODES and actor.cannot_move:
             return []
+        candidate_policy = getattr(actor, "ai_policy", None)
         if battle.mounted_unit_for(actor) is not None and code in self.services.MOVE_SKILL_CODES and code != "mounted_leap":
-            return []
+            if candidate_policy is None:
+                return []
+            return candidate_policy.mounted_movement_skill_payloads(AISkillCandidateContext(
+                battle, actor, action, self.services._SHARED_CANDIDATE_GEOMETRY, self))
         base_payload = {"type": "skill", "unit_id": actor.unit_id, "skill_code": code}
         selection = dict(preview.get("selection") or {})
         mode = str(selection.get("mode") or "")
-        candidate_policy = getattr(actor, "ai_policy", None)
         if candidate_policy is not None:
             selected = candidate_policy.skill_candidate_payloads(
                 AISkillCandidateContext(battle, actor, action, self.services._SHARED_CANDIDATE_GEOMETRY, self))

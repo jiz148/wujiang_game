@@ -1,14 +1,40 @@
 # Hero Rule Index
 
+> 2026-12-10 R200 高傲的骑士。R200-Q003=B，神圣战骑召满最后一处合法落格后仍公开投一次。反面立即结束，正面而无合法落格时公开该结果并结束。现有结算符合答复，证据见本轮逐将报告。
+
+> 2026-12-10 R201 古纹的兽人。R201-Q001=A，复合技能的位移若会违反远古怒吼禁入，整招失效，包括独立于位移的伤害。规则和烈风对照见本轮逐将报告。
+
+> 2026-12-10 R202 星之罗宾。R202-Q004 确认星之挑战只给普攻和主动技能施加目标限制。区内敌人的受击保护按正常连锁结算，显式选自身或采用同一默认受体等效。规则依据为审计裁决表和最新武将 L202。
+
+> 2026-12-10 R229 电子龙核心。「电子多变龙」为受体增加攻守速范魔五项基础能力，每项最多补到10，原本达到或超过10的项保留原值。技能赠予独立结算。AI按实际增量及技能收益评分。动态待合批。
+
+> 2026-12-08 R087 李〇。用户确认使用「嘻哈手势」前也可以被破坏。手势前后均按普通规则判定，已移除先前推断出的不可破坏状态。规则未写明的破坏保护不额外添加。动态待合批。
+
+> 2026-12-07 R102 恶灵骑士。本体入场即乘骑自己的1×2僵尸马，入场和自走棋布阵预留两格。腐烂之宴的复制体走正常技能召马。动态待合批。
+
+> 2026-12-07 R267 超级白骨死亡留骨时同时继承原武将的轮槽和控制席位，确保房间能安排白骨行动和第三个本人轮的复活选择。房间级用例待合批。
+
+> 2026-12-07 R213 船鬼。夜叉。四脚巨船按骑士通则为2×2开场坐骑并已乘骑，本体仍占一格。入场及自走棋预留完整船体。每名夜叉限一艘，船毁后隔一本人轮选覆盖脚下的合法2×2重召并乘骑。动态待合批。
+> R213-AI001 选 B。四脚巨船普通移动保留所有合法落点记录，只让覆盖粗筛后的最多八个落点进入完整标准AI的原详细评分。存在时保留最强炮击机会及至少一个安全或撤退位。玩家合法移动、真炮击与战斗结算照旧；同一答复涵盖白玉龙与乔的指定飞行预筛。
+
+> R216 青冰白玉龙。R216-Q003 选 B，先走正常防御连锁，寒霜中每个仍会实际扣血的独立伤害段才在结算时公开判定一次三分之一免伤。盾等完全挡住的一段不掷骰。R213-AI001 选 B 用于白玉龙本体的2×2普通飞行，保留全部合法落点，最多详细评估八个，有机会时保留飞越阻挡后能接真实攻击的最强落点和一个安全或撤退落点。
+
+> R217 疾风鸟人。乔。R213-AI001 选 B 涵盖自身普通飞行。全部合法落点仍可走；标准AI至多细评八处，保留可用的有效攻击或羽毛扇位置及安全或撤退位置。R217-AI001 选 B 仅用于达阵保存远程龙吸，先核对各合法区域的可见受体、敌友、护盾、魔免和可回避，再选至多八区进入原详细评分；原技能预览、资源、正式结算仍按原规则。
+
+> 2026-12-07 R058 凤凰。开局限定的「新生」使用技能对象的开局优先和当前可见范围内的群体双攻与物免收益。本人轮初已付维持费，有可攻击目标时保留形态。初始魔5，魔上限15。验证从三路整轮选招入口检查是否真的先开新生，动态待合批。
+
 > 2026-12-03 R142 猫叔。嘲讽在声明普攻猫叔后满足。独立反制限制本回合移动与主动技能，剩余普攻及符合条件的瞬时技能仍可用。标准AI只计入新增反制代价，已经贴身和已经封锁后的普攻仍按实际收益评分。静态核对，动态测试待合批。
 
 > 2026-12-02 召唤、连锁与技能同步：R079 心眼判断可立即接上的攻击及目标实际反应。R102 腐尸牌和主动尸兵、R371 残岩、R372 残阴按当前范，R020 世界之种本体至少一格在范。R389 枪炮手按范并区分远距候选，1×5壕沟和5×5毒气可贴边裁切，棋盘内剩余格至少一格在范。壕沟以刷新前的位置做轮初豁免。R389 壕沟、R097 EA、R123 风魔陷阱、R155 锯刃暴风、R167 绳索和咏唱者延迟牌不因纯布置提前连锁。R315 电磁震荡、R170 世界树藤蔓按源表明确无伤，实际禁制和位移仍可连锁。动态测试待合批。
 
 > 2026-11-30 SEM-COMMON-SPLIT-BOND=A：普通分身复制数值时不预先叠加会入场重领的同一数值羁绊。保留模板的其他当前数值修正，并由分身按正常门槛领取弓箭、刺客和二级骑士数值。应龙旧签名实战是本体范5、分身范6，修订后预期各为5。应龙实测60秒已满，弓箭、刺客、人数门槛的正式对照尚未运行。
+> 2026-12-09 R161 按该答复实测。三弓箭时本体与三分身均范5，三刺客时本体与三分身均速5，两弓箭未达人数门槛时均范4。换位与不换位的普通分身结算显示同一条公开日志，敌方面板继续按本体投影。证据见 `reports/hero-rule-audit/current/reports/excel_r161.md`。
 
 > 2026-11-30 R160「残响。死灭」SEM-R160-01=A：饿魂回溯先归源，当前覆盖本体的场地随后照常修正。正式战斗记录经结果断言复核，大地裂变内回溯后速仍2，直接离区后实到4。AI评分改为比较同一结算下四项有效数值的实际变化，按原规则仍持续的减速不计收益。59.669秒已用，评分修订待实战。见 `reports/hero-rule-audit/current/reports/excel_r160.md`。
+> 2026-12-09 R160 按 SEM-R160-01=A 重跑手动与标准AI。持续裂变是唯一减速来源时回溯收益为零，AI跳过。实际已牺牲速度时AI使用，场内有效速度从1到2，离场恢复4，魔类资源保持。见 `reports/hero-rule-audit/current/reports/excel_r160.md`。
 
 > 2026-11-30 R157「战斗民族的使者。列夫」新裁决 SEM-R157-01 至 04：正式破坏施术者立即移除该源舞曲。序曲任选当前所在的一片，包含敌我来源，按原施术者轮次延长。木星仍从同片敌军锁定初始受体，以攻6按守结算，成功受伤后的禁离采用所有有效舞曲的覆盖范围。四项已改实现、规则说明、Excel 与复测入口，现有60秒账本已满，新实现尚待实战。报告见 `reports/hero-rule-audit/current/reports/excel_r157.md`。
+> 2026-12-09 R157 四条裁决已定向实测。舞曲来源真实阵亡立即撤掉原场地，序曲可选择敌友所在场地并按原来源轮次扩延。木星声明后仍按同片实际原受体结算，禁离范围动态包含之后实际新增的舞曲。骑乘组和连锁中重新骑乘均只伤实际坐骑一次。见 `reports/hero-rule-audit/current/reports/excel_r157.md`。
 
 > 2026-11-30 通用规则修订：每个普通分身在来源武将的本人回合都可按自身次数行动；早期“每根武将回合仅一个分身可动”和黑神普通移动共享预算记录已被用户明确改为独立行动。AI须让本体在尚不能攻击或使用有效技能时继续向敌方推进，不能只让分身靠近。能力值“魔上限”仅改变上限，进场当前魔取源表“魔”；“己方回合”指该武将本人回合。刚正面只比较当前可见的对方真武将守，召唤物仍可受伤。源表攻0的召唤物必须显式把最小攻设为0，否则通用单位构造会抬成攻1；飞靶已据此修正。
 
@@ -51,7 +77,11 @@
 > 2026-11-23 R086「白王。白薙」：`heroes/white_king.py`及精确kit拥有白风结界实时八格禁入/仅白王本人回合末扣魔、白风立场逐受体可连锁无伤破魔推离、先知梦从公开成功主动技暂夺三本人轮并独立计次、普攻吸血吸魔和声明时来源范1伤害限制。玩家预览与三路AI共用对象候选；10项定向、24项R177/R039受影响、2项名单门禁及三场28/81/114步有界对局通过，高信号/动作失败0。公开353/388、验收352/388、余35；`reports/new-batch-086-20261123-upkeep-corrected/acceptance_notes.md`，未跑全库。
 
 > 2026-11-23 R177「大将军。紫炎」：最新源177行新增「没有伤害」后，以源行和保存Q001/Q002锁设计。`heroes/ziyan_general.py`与精确kit拥有召马、移动11×11霞城、公开六面血骰、红狮转职、剑士双攻/致命盾及恰好两格后选敌的无伤害帝王决斗。命中单独排队、敌方可连锁，互锁状态三本人轮，伤害来源限制四本人轮，三轮内击毁给赢家攻魔血奖励。8项定向、2项公开门禁、三场23/59/23步有界对局通过，本将高信号/动作失败0；公开352/388、验收351/388、余36，`reports/new-batch-177-20261123-final/acceptance_notes.md`；未跑全库。
+
+> 2026-12-09 R177 裁决复测。SEM-R177-01=A，有合法普攻先声明一次；无合法普攻可交班。SEM-R177-02 按最新源表三轮锁定与隔伤；多人罕见配对并存时可以伤及任一当前配对对手，单对到期或击破不清理另一对。实际回避离开声明格可防止决斗命中。见 `reports/hero-rule-audit/current/reports/excel_r177.md`。
 > 2026-11-23 R169「神圣魔导王」：最新源169行、保存R169-Q001=b锁定后续召兽乘骑。`heroes/sacred_magus_king.py`与精确kit负责免费周期、兽当轮行动/普攻吸魔归主、同源留一兽、骰子回魔、冰墙五格先伤后造与可选携兽瞬移、次元魔爆及同文墙。11项定向、2项名单门禁和三场22/42/15步有界对局通过，R169高信号/动作失败0；公开351/388、验收350/388、余37；`reports/new-batch-169-20261123-rerun/acceptance_notes.md`，未跑全库。
+
+> 2026-12-09 R169 裁决复测。SEM-R169-01=A，空身可独自移入合法新增冰墙格，乘骑时携坐骑。全被占或新墙格均不可落时不弹落点，伤害及造墙照常。伤害应答与本体落点分开验证，魔免且无实效的受体不会取得额外回避。见 `reports/hero-rule-audit/current/reports/excel_r169.md`。
 
 > 2026-11-23 R258「巨盾将军」：最新第258行与R258-Q001～Q004锁定枪剑切换、后续召唤战马、双方同名号角及随机特赦。`heroes/giant_shield_general.py`和精确kit实现方向1～3发逐段连锁、剑两击/反击、坐骑近远减伤、号角清属性惩罚、后端公开三选一；AI直接试算不读取现场骰。10项定向、2项公开门禁及三场64/150/44步有界对局通过，目标高信号/动作失败0，五技能实用。公开348/388，验收347/388（R110待终审），余40；`reports/new-batch-258-20261123-rerun/acceptance_notes.md`，未跑全库。
 
@@ -69,7 +99,12 @@
 
 > 2026-11-23 R165「镜魔法师。银座」：最新源第165行及R165-Q001=a、R165-1=A锁定伤技含固定失血、本人重选原技能合法目标并独立付费/计次。`heroes/mirror_mage.py`和精确kit接镜面反应先于原声明及其受体连锁、四本人轮同向镜面移动；网页与标准／简单／倾向AI同源选择。13项定向、20项受影响龙息、2项名单门禁及三场139/66/59步有界对局通过，本将高信号/动作失败0。总审计一条提示归R317。公开340/388、验收339/388（R110待终审）、余48；见`reports/new-batch-165-20261123/acceptance_notes.md`，未跑全库。
 
+> 2026-12-09 R165 裁决复测。SEM-R165-01=B 按真实路径逐步牵引，无逐格路径按起终点方向。SEM-R165-02=A 保留镜面牵引继发，先让当前方向接力至边界再处理下一方向。已实测网页拐弯、闭合路径反向互绑的终止、破盾与牵引的真实防御窗口、镜反受保护时标准用光墙。见 `reports/hero-rule-audit/current/reports/excel_r165.md`。
+
+> R214「太刀斩。猿之助」的 R214-Q003、Q004 都选 B。风魔可沿合法普通移动路径转弯，必须走满四步。攻击朝向独立选择一次，到位后两段弧形普攻沿同一方向分别开连锁。R214-Q005 最新答复令每项斩术的1魔正常档和0魔威力−1档共用一次本人轮额度，覆盖R214-Q001早先的额外免费次数解释。
+
 > 2026-11-23 R212「战国最强。本多忠胜」：最新源与已答R212-1=B均要求解除限制只守−1。`heroes/sengoku_honda.py`与精确kit接四格飞行开局、三格强钻、逐格移动后周围单位各自可连锁普攻、非大招重置与满血、原身体单格变形、零魔费禁令和新增四技能。6项定向、2项名单门禁、三场11/29/63步有界对局通过，目标高信号/动作失败0；四动作实战出现，咆哮三路AI定向正式施放。公开339/388、验收338/388（R110终审待定）、余49；见`reports/new-batch-212-20261123/acceptance_notes.md`，未跑全库。
+> R212-Q005 选 A。战国突进起手先核完整合法四步，连锁使后续步不合法时停止，保留已完成的步和普通攻击。R212-AI001 同意简化共用龙吸（大）的标准评分，省略实际位移且存活受体的后续站位估价，合法性与其余即时结算及评分照旧。
 
 > 2026-11-23 R226「电子麒麟」：源行与R226-1/2已答锁定十点重分配与旧状态只停数值修正。`heroes/electronic_kirin.py`和精确kit接同属性电子传导、四步量子化、网页预览与三路AI；通用状态数值抑制同时被普通与AI直接查询读取。7项定向、31项属性查询、2项名单门禁和三场96/59/77步有界对局通过，高信号/动作失败0；三通用/专属技能有随机实用，传导由三路AI定向正式施放。公开338/388、验收337/388（R110终审待定）、余50；见`reports/new-batch-226-20261123/acceptance_notes.md`，未跑全库。
 
@@ -101,7 +136,9 @@
 
 > 2026-11-23 R152「精神力恶魔」：`heroes/mind_demon.py`及精确kit实现1–9魔对应正面1×1–9×9无伤压制、受体下一本人轮末解除、全场固定4伤爆裂、直推最多3格和三本人轮随时压制。变费、状态技能的通用连锁/三路AI、无常评分应龙双向普攻的合法方向均修复。8项定向、36项受影响、2项名单门禁及三场21/48/25步通过，整批高信号/动作失败0；七项技能均在实战出现。公开/验收294/388，余94。R226/R265尚待答并未列入游戏名单；全库未跑。见`reports/new-batch-152-20261123/acceptance_notes.md`。
 
-> 2026-11-23 R205「龙族三兄弟。魔星」答复 R205-1=A：`heroes/magic_dragon.py::DragonPlushAura._allowed` 汇总覆盖同一敌方的所有独立 DRPLUSH；敌方可以攻击或施技于任意一只。重叠受体定向检查增强，R205 11项通过，战斗实现未改。`reports/new-batch-205-answer-20261123/acceptance_notes.md`。
+> 2026-12-10 R205「龙族三兄弟。魔星」裁决：R205-Q001=A，受任一绒偶覆盖时可攻击或施主动技能于覆盖绒偶所属方任一原本可合法命中的绒偶，包括区外和该方其他武将召出的绒偶。R205-Q002把诱敌限定于普攻和主动技能，显式及默认自身的保护应同样结算。使用原地免费资格后按共用R203-Q001禁止同轮普通移动，位移技能照常。现行答复见 `docs/新武将规则答复.md`。
+
+> 2026-11-23 R205「龙族三兄弟。魔星」历史答复 R205-1=A：`heroes/magic_dragon.py::DragonPlushAura._allowed` 汇总覆盖同一敌方的所有独立 DRPLUSH；敌方可以攻击或施技于任意一只。重叠受体定向检查增强，R205 11项通过，战斗实现未改。`reports/new-batch-205-answer-20261123/acceptance_notes.md`。
 
 > 2026-11-23 R387「盾虫」按最新源行及R387-Q001验收：`heroes/wind_city_gate.py`和精确kit接完整合法甲片矩形选择、动态地形身份、飞行友军远射穿体+1、其他友军技能位移后攻守+2、三本人轮外围双方单位实伤−2；振翅复用R388。共享位移入口只给显式许可的地形单位放行技能位移，原地形规则保留。9项定向、三场39/57/26步通过，零目标高信号/动作失败；随机甲片4、守护1，振翅定向标准AI实施。公开290/388，已验收289/388，未验收99；R057已暂定实施但静步自身是否计入施技待答，8项定向及三场48/27/31步通过，未验收。未生成新问题表、未跑全库。见 `reports/new-batch-387-20261123/acceptance_notes.md`。
 
@@ -147,6 +184,10 @@
 
 > 2026-11-22 R168「月下的灵使」：`heroes/moon_spirit.py`与`kits/excel_r168.py`接9×9斜向普攻、可经组件授权直击骑手、实际回避追踪、敌连锁逐次蓄奥义、奥义分段伤害和银月飞翼三本人轮增益。共享攻击流程只在本体有组件资格时绕过坐骑承伤，技能直线规则不受普攻特性影响。8项定向、三场48/41/51步零本将高信号/动作失败；飞翼随机3次、奥义正式AI定向选择并施放。公开267/388，余121未公开、122待验收含R073；`reports/new-batch-168-20261122/acceptance_notes.md`。
 
+> 2026-12-09 R168 裁决复测。SEM-R168-01=A，同一实际普攻受到多名敌方连锁仅蓄一点，独立普攻另计。奥义沿直线点选范5内合法敌友，从实际伤害首段开放可用防御。现已正式验证同阵营回避后的追踪、友方连锁不蓄点、同盘标准 AI 偏好实际击破敌人。见 `reports/hero-rule-audit/current/reports/excel_r168.md`。
+
+> 2026-12-10 共用裁决 R203-Q001 已答「B，但是不限制位移技能，只限制移动」。R203 重锤、R204 冲锋与 R205 召唤只在消耗原地免费资格后锁定本轮普通移动，位移技能、技能自带位移和强制位移照常。周期免费和正常付费不触发限制。逐将保存正式复测，勿将一名武将的证据用于兄弟武将的验收。出处见 `docs/hero-audit-decisions.xlsx`。
+
 > 2026-11-22 R203「龙族三兄弟。锤星」：`heroes/hammer_dragon.py`和`kits/excel_r203.py`持双次可选2×2普攻、原地与每三本人轮各一次的独立免费DRSMASH、公开骰子逐段连锁伤害、5×5双方古龙及直属召唤物四轮守速/半破魔龙吼。只作预览的范围格须用`target_cells_are_geometry_only`，避免将友军误列进连锁受体。五项定向、三场92/17/18步有界对局通过，本将零高信号/动作失败，两项专属主动随机实用。公开244/388（Excel226/370），已验收243/388，余145待验收；`reports/new-batch-203-20261122/acceptance_notes.md`。全库未跑。
 
 > 2026-11-22 R170「天地的光藓」：`heroes/tree_moss.py`与`kits/excel_r170.py`持首宣告降守、每武将轮只受一次攻击/技能、可选3×3世界树、周围动态友方魔免、破魔藤蔓和超变硬。源片段`普攻破魔`虽标`common=False`，精确kit仍要显式装配。六项定向及三场17/150/50步有界对局通过，本将零高信号/动作失败，三项专属主动均随机实用；总报告一条R184既有候选告警。公开243/388（Excel225/370），已验收242/388，余146待验收；`reports/new-batch-170-20261122/acceptance_notes.md`。全库未跑。
@@ -191,10 +232,15 @@
 > 2026-11-21 R264飞翼查询/移动续轮：评分逻辑不变，原生组件字段校验、固定子对象发现、逐边默认步耗证明保留；后者9次捕获/5736次复用，新增钩子/容器/代码变化失效，活动连锁和召唤等回退。连锁目标特性压制需纳入原生组件发现，未知查询指纹不得默认批准。最终fe7beea49a309b59密集32三次中位592→484ms（-18.23%），仍未达200ms；9输入540技能/108移动分数及候选/选择/状态/RNG/编号一致，225定向通过。另有原新相同11结算红项/29未批准函数，未操作服务器。详`reports/ai-winged-queries-20261121/report.md`。
 
 > 2026-11-21 R043「钢钻甲的人形鼠」：钻地1魔，两次本人轮末各由拥有者选合法5格内落点；此前魔免/物免并禁其他位移，第三本人轮初选择7×7目标公开破魔袭击及存活目标身边落点。普攻只使本次连锁受体自身固有特性暂停，不禁友军支援或伤后触发。对象选择入口须显式标`ai_optional_choice_owned`，否则标准/简单/倾向AI会把必选提示误作可放弃。6项定向、3场有界对局通过，本将零高信号/动作失败，钻地随机3次。公开215/388、余173；报告`reports/new-batch-043-20261121-rerun`。
+> 2026-12-09 R043 定向复测。有五格落点必须走五格。第二本人轮末后的间轮仍同时免魔法、物理和外力移位，第三本人轮开始解除。真实连锁后的合法邻格仍由玩家选择。突袭锁定原格，实际回避离开原格后不会追击。标准 AI 会比较飞跃后当轮新增的合法普攻价值。无五格落点的处理见 SEM-R043-02。报告 `reports/hero-rule-audit/current/reports/excel_r043.md`。
+> SEM-R043-02=C 实测。窄廊可往返重复站格，提交的位移路径本身仍为五步；没有任何合法五步路径时原地停留，第三本人轮正常结束潜伏。回到原锚点的合法五步回路也按真实位移结算。见 `reports/hero-rule-audit/current/reports/excel_r043.md`。
 
 > 2026-11-21 R141「青鸟」：六个玩家逐格选位的普通分身；3×6可旋转荆棘炮按当前攻伤及区域双方并留下局部荆棘天气，区域内青鸟速+3、其他单位速-2至1且本人进攻轮初受一次可连锁威力3破魔伤。来源暂离暂停、真毁清除。羽链在范内单体声明破魔、连锁后沿合法直线拉近；三路AI只在牵引利大于近身风险时选用。8项定向、3场有界对局通过，随机局分身4次、炮3次，羽链定向正式动作留证。公开214/388、余174，报告`reports/new-batch-141-20261121-verified`。
 
 > 2026-11-21 R210「热血三叉戟。杏村」：1魔五格技能伤后尝试移动到第六格；两轮一次公开硬币正面回满魔；双普攻各覆盖身边5×5双方其他受体；同受体第二次被本体宣告为攻击/伤害对象后，其下一本人轮末结算一次1/4血追伤。7项定向及3场有界对局通过，目标零高信号/动作失败；狂笑随机局4次，冲刺定向正式动作留证。公开212/388、余176。
+> R210-Q003 后续裁决选 B。「1/4血」指固定扣0.25生命。照常在受体下一本人轮末打开正式追伤连锁，可用护盾及回避处理，结算后消费记号。旧实现按最大生命计算，最大16血、当前14血的回避对照仍保留于逐将审计。
+
+> R211「黄金之轮。吕村」的 R211-Q003 选 B。同一日轮历次焚照留下的余焰合并覆盖，重叠格只计一次，各片独有格继续生效。敌方轮末按合并范围打开一次连锁，同一原敌方受体按通用多格规则结算一次。护盾和回避照常，日轮真毁时清除所属余焰。
 
 > 2026-11-21 R264飞翼等价提速续轮：当前已简化的评分公式不变。补齐对象只读证明，避17次未消费位置基线；同完整检查点共享接敌值（1捕获6命中）；固定攻击范围只过滤必定不合法的起点，剩余原完整校验。密集32三次中位1418→550ms（-61.22%，首次779ms），22单位约342/349ms。9输入540技能/108移动评分与所有候选/选择/状态/RNG/编号全等，206项定向通过；旧结算11红项/25未批准函数在同源控制完全相同。StatView扩展无稳定收益已撤；尚未达200ms，未操作服务器。详`reports/ai-winged-hotpath-20261121/report.md`。
 
@@ -247,6 +293,7 @@
 > 2026-11-19 完整AI性能：卫星加农炮的裁剪3×3图案与选择签名由技能对象复用纯坐标，顺序、合法性、真实效果及评分不变；自定义/修改的方法仍走原路径。羁绊对象声明仅pierce为None时的空提供者分支，非空剑士技能保留完整发现。空投射证明独立于临时技能。9输入36次调用候选浮点位/行动等价、62项定向通过；交换未稳定提速，整场账本与四进程试验未保留。证据`reports/ai-performance-implementation-20261119/report.md`；不是逐将设计验收，也不改变公开计数。
 
 > 2026-11-19 R380忏悔者：神的宣言按在场种族、攻守速范、±2选项，全场受体有连锁窗口且逐个经盾/魔免防御；月之暗面由施法者选场上已有异种族，永久改写经通用入口保留心月临时形态的恢复种族；枷锁授常驻荆棘及速-2，普攻破魔命中后下受体本人轮未伤忏悔者阵营则血-1/2。对象在`penitent.py`/`kits/excel_r380.py`，网页option选择及三路AI接通。12项定向、3场有界审计零高信号/动作失败；公开171/388、余217，下一位R381。
+> 2026-12-09 R380 当前验收。月之暗面按 SEM-R222-01=A 改写永久种族，实际影响电子维修。旧格更换受体、种族改变的反应窗口、骑乘接收神宣一次、多格荆棘形状、吸魔阵营边界和标准AI枷锁取舍均有实测。见 `reports/hero-rule-audit/current/reports/excel_r380.md`。
 
 > 2026-11-19 R377北境大王：铁枷锁无伤、范5、只无视魔免；铁魂魄当轮行动、本体停手、继承技能/特性且普攻半破魔；伤害硬币在盾后公开，AI直接试算按正反各半估值。R378狼人医生。心月以当天新版工作簿为准：奇数变兽人，攻守速+2、范1；回血等量减血、回魔等量减魔，各自对应资源。两将16项定向、各3场有界审计零高信号/动作失败；公开170/388、余218，下一位R380。
 
@@ -546,8 +593,10 @@
 - R221 电子龙（2026-10-07新增，静态待验）：`excel_r221`卫星加农炮每本人轮一次、0魔，任意全图裁边3×3冻结旧格，对双方实际受体逐范围技能伤害。`ElectronicDragonTeleportTrait`在每个真实武将回合末可选己方单位含本人完整外邻合法格或放弃，位移连锁完成再切回合；AI以实际敌友净伤和留位安全比较。`NewBatch221222ElectronicDragonBehaviorTests`待用户验证。
 
 - R222 电子修理工厂（2026-10-07新增，静态待验）：保存R222-Q001=a固定2×2；`ElectronicRepairSkill`0魔每本人轮一次，在工厂完整外邻修复已破坏的真实机甲武将原对象。生命魔力满、清临时状态，保留原阵营/轮序/永久能力和额度，当回合待命；敌方尸体合法但AI不给正值。`NewBatch221222RepairFactoryBehaviorTests`待用户验证。
+- R222 2026-12-09 当前验收。按 SEM-R222-01=A 核对死亡时的永久种族，包括临时兽人形态仍在的遗骸。正式复测维修轮限、离子盾连续敌方回合复位、四格落位、原归属、禁回复活和两项标准AI取舍。见 `reports/hero-rule-audit/current/reports/excel_r222.md`。
 
 - R215 军神。上衫（2026-10-06新增，静态待验）：excel_r215的UesugiFlashSkill为0魔3轮一闪，八方向前5旧格双方破魔伤害，后第6格合法位移；UesugiEndDashTrait本人轮末可选恰六格穿人或放弃，R215-Q001=a逐次真实穿过单位按当前攻-1伤害，连锁完成再切回合。AI按正式敌友损益和落脚风险评分；NewBatch215219UesugiBehaviorTests待用户验证。
+- R215-Q006 确认轮末特性可穿人，无飞行时沿途仍按普通地形资格，实际获得飞行时按飞行通行资格。硬墙、终点占格和取消位移仍挡住穿行。R215-AI001 确认一闪和轮末穿行优先实伤，有误伤时计入代价。一闪无实伤路线时只考虑能接近并衔接伤害，轮末无有效伤害可放弃。
 
 - R219 正义盟军。次时代鸟人（2026-10-06新增，静态待验）：excel_r219的BirdDashSkill/BirdSoulSkill各有付费及独立两本人轮免费动作。疾走范3方向原格两次独立双方伤害；鸟人之魂选任意其他在场单位，R219-Q001=b搜索多格双合法落点，免费档破魔但不穿魔免。BirdSkillMoveBoostTrait仅本人因技能真实位移时赋予本轮及下本人轮攻守倍增，同名刷新不叠。AI分别计费用、两段与站位；NewBatch215219BirdBehaviorTests待用户验证。
 
@@ -832,7 +881,7 @@ Update this file whenever a hero, skill, trait, or durable gameplay rule changes
   - `excel_r126` / 太阳神: `solar_flame` is common Remote Dragon Breath under the source name 爆炎. `sphinx_cannon` is cooldown 2, deploys only in a legal surrounding cell, and summons range-7 artillery whose basic attack freely declares a remote edge-truncated `3*3` area rather than centering on a unit; because no side restriction is written, the area hits both sides, and its preview must expose both allied and enemy affected unit IDs. `solar_judgment` is a once-per-battle remote edge-truncated `10*10`, attack-power-6, half-piercing, magic-immunity-ignoring area that hits both sides. Both artillery fire and Judgment resolve unit damage first, then independently destroy terrain in the declared cells; an individual shield/evasion/immunity cancellation does not protect terrain, while whole-action cancellation prevents both. R126-Q001 defines terrain as both non-unit terrain (including board wall cells) and units explicitly treated as terrain; ordinary weather/fields are not terrain unless explicitly marked. The placement, free-area, and damage-then-terrain interpretations were design-inferred and locked on 2026-09-01 from the source/common rules and Solar God's artillery role, not from implementation. Judgment AI must discount enemies with a currently legal reaction that previews movement outside the locked area, and must hold the once-per-battle skill when projected allied defeats are equal to or greater than reliable enemy defeats.
   - `excel_r142` / 猫叔: 2026-10-23 source row 142 explicitly adds `没有伤害`. `cat_taunt_roar` is a once-per-turn non-damaging piercing control skill affecting allied and enemy units in the surrounding `7*7` but excluding the caster. It breaks one shield layer without HP loss or damage callbacks; magic immunity and evasion still apply. Each effectively hit unit may only move on its next own turn until declaring a basic attack against Cat Uncle. A forced allied target is exposed as a legal basic-attack target by the general required-target contract. AI must score control, shield use, and friendly control cost without estimating attack damage. Any allied or enemy attack/skill affecting Cat Uncle costs its source 1 mana once per declared action, pulls it along a legal straight line to the closest reachable position toward Cat, and locks ordinary movement plus active skills for the current turn without cancelling the locked original action. Direct area damage also triggers the reaction even when no single-target validation ran. Deduplication uses the enclosing queued action's resolution token, not effect/action-name strings, so damage and follow-up effects from one declaration share one reaction while genuinely nested declared actions remain distinct.
   - `excel_r198` / 三轮车人: every completed basic-attack declaration adds one normal-move action for the current turn. `summon_bicycle` is cooldown 2, has no same-name field cap, and creates a Bicycle in a legal surrounding cell. Each Bicycle independently resets ordinary movement after a basic attack and may use `summon_unicycle` once per turn; each Unicycle also resets ordinary movement after a basic attack. Both enter unable to act and are ordinary nested summons: direct-summoner removal cascades only through its own branch.
-  - `excel_r206` / 反击拳手: `ring_taunt` is once per turn and deals current-attack piercing skill damage to every allied or enemy unit in the surrounding eight cells. Each surviving hit unit with a basic-attack resource may only move on its next own turn until declaring a basic attack against Counter Boxer; allied forced targets are legal. The hero has ordinary Block/Counter plus optional `boxer_block_counter`, which adds defense +1 only for the current chain's next damage and immediately makes a basic-attack-style counter when the hostile speed-1 source is in range. Damaging counters trigger Attack Lifesteal; Pierce does not.
+  - `excel_r206` / 反击拳手: `ring_taunt` is once per turn and deals current-attack piercing skill damage to every allied or enemy unit in the surrounding eight cells. Under R206-Q001, each surviving hit unit checks for a currently legal basic attack against Counter Boxer when its next own turn starts. If offered, the engine automatically declares one such attack, spends the ordinary attack action, resolves the normal chain, and resumes the turn. If unavailable at the start, the turn continues without a lingering requirement. Allied forced targets are legal. The hero has ordinary Block/Counter plus optional `boxer_block_counter`, which adds defense +1 only for the current chain's next damage and immediately makes a basic-attack-style counter when the hostile speed-1 source is in range. Damaging counters trigger Attack Lifesteal; Pierce does not.
   - `excel_r291` / 机甲忍者。赤: `iron_chain_path` costs 0.5 mana after the first free use each turn, has no written per-turn cap, damages a front edge-truncated 5-cell line without friendly damage, and always pierces. The mandatory anchor is fixed before damage by scanning the declared line near-to-far: stable units of either side, terrain units, board walls, then explicitly terrain-marked fields. A legal move must stay within 5 cells on one straight path and end genuinely beside the saved anchor footprint; failure skips only movement. Only a non-terrain unit anchor grants +1 to Red's next direct damage against that unit in the current turn, even if the anchor dies during the line hit. R291-Q001 answer `a` makes the separate 1/2 attack/skill pierce roll backend-random once per declared action, public in logs, stored only in that action payload, and shared by every target of that action. The roll uses the public-event path so a stealthed target cannot suppress it. AI must score the forced anchor, actual landing exposure, and follow-up opportunity rather than line damage alone.
   - `excel_r356` / 强袭犀牛: on every true destruction, every other current ally gets non-stacking attack +1 / defense +1 for 3 of that ally's owner-turn ends, and the same life creates only one return tracker. A tracker waits 3 complete global fixed-turn-slot rings, then restores the same hero body at full hp/mana beside the first eligible allied Orc hero in fixed turn-slot order and the first stable legal surrounding cell; it keeps retrying if no Orc/body cell is available and logs that due-but-blocked wait. Return clears previous-life temporary states, preserves indefinite numeric modifiers plus battle-use/cooldown records and the original turn slot, grants no immediate action, and re-enables the next life to trigger Legacy and Return again. General AI regenerates candidates after each basic attack so Rhino can use its three attacks sequentially. Its audit action code is `shensu`, and a merely available Dragon Breath with no effective damage candidate is not an AI miss.
   - `excel_r337` / 湿地之主。缇娜: `回复` maps to common Heal, and `wetland_grassland` is a once-per-battle global weather marker `湿地草原` with no written duration. AI values the weather only while absent and enemies remain.
@@ -951,7 +1000,7 @@ Update this file whenever a hero, skill, trait, or durable gameplay rule changes
 ### 元素猎人 (`element_hunter`)
 
 - R02 reviewed 2026-09-09: source-only baseline resolves Earth Walker via common Split as three clones; backend/AI/frontend share three-cell selection. Burn/Blizzard damage is ordinary, non-damage control pierces one shield even through damage-only negation; magic immunity still applies. Remote areas lock declared cells. Water Wave cooldown is four own rounds and expiry clamps mana. Plant Growth checks full starting footprints, affects friends/flying and excludes skill/forced movement. AI compares new-control value, friendly terrain harm, and available attacks before ending the body turn. Thunder God reset remains enemy direct damage only. Static only; final tests pending.
-- Stats: level 7, 法师, 木, 精灵, 攻3 守3 速2 范2 魔5.
+- 2026-12-09 R007 已逐项复测。SEM-R007-01=B，土行者合法三格，按种子验证换位与不换位，下一己方回合前清理。完全燃烧和暴风雪锁定原受体，只结算仍在区域内的原受体。骑乘组实际受体只结算一次，雷神非法落格不消耗大招次数。见 `reports/hero-rule-audit/current/reports/element_hunter.md`。\n- Stats: level 7, 法师, 木, 精灵, 攻3 守3 速2 范2 魔5.
 - File: `src/wujiang/heroes/next_five.py`, class `ElementHunter`.
 - Skills:
   - `light_wall` / `LightWallSkill`: passive chain speed 2; pay 1 mana per threatened ally; each gains 1 temporary shield until chain end.
@@ -1324,6 +1373,8 @@ Update this file whenever a hero, skill, trait, or durable gameplay rule changes
 > 2026-11-19 R048「光子朗」/R050「复仇之种」：R048光子化三本人轮攻+2且生命伤归零；方向推进至首阻前，下一个己方队伍进攻轮禁主动移动；圣域逐友军玩家选合法邻格，AI以攻击可及性和安全性估值。R050敌方轮友方真将真毁使其专属复仇最终伤逐次+1，声明破魔不可回避；本体受伤先减1，余伤一半由来源单位承受，反弹独立可连锁且来源算本体。`photon_lang.py`、`revenge_seed.py`与对应kit；保存R048-Q001、R050-Q001/Q002。16项定向、各3场有界对局零高信号/动作失败；R048圣域随机局未用，正式选格定向通过。公开178/388、余210。
 
 > 2026-11-19 R063「D。毁灭小子」：破魔单敌纠缠三受体轮初按实际损失吸血魔、虚灵两受体轮禁普攻/物免并按保存答案加倍全部生命伤和正数回血回魔，见`ruin_child.py`/`kits/excel_r063.py`。R069「月面兽。正义盟军」：方向脉冲、3×3闪光弹三轮攻速减1及公开半数普攻失败、主动施技恢复普通行动、邻敌施技至下次本队轮末加攻、真毁一周可连锁普通伤，见`moon_beast.py`/`kits/excel_r069.py`。13项合并定向、两将各3场有界审计零高信号/动作失败；公开180/388、余208。
+> 2026-12-09 R069 定向复测。闪光弹按远程3×3逐格选区与棋边裁切，实际普攻仅结算一次公开硬币。濒毁后保留原扫圈和声明受体，留圈敌友都可能受伤。脉冲标准AI跳过纯魔免而实际选择可击破路线。机枪已按旧答复复跑，剩余站位预测耗时见待确认 AI-MACHINE-GUN-02。报告 `reports/hero-rule-audit/current/reports/excel_r069.md`。
+> AI-MACHINE-GUN-02 已批准并定向复测。机枪按原规则生成合法线路和至多四条细评，省去仍在场的存活受体实际位移以后的战术位置估值。原棋局的候选、分数、排序、选招和正式结算一致，吉娜真实救援的另一个同盘对照验证了可能改变所选射线。见 `reports/hero-rule-audit/current/reports/excel_r069.md`。
 
 > 2026-11-19 R061「豹头人」：奔袭至多6格、直到本队当前轮末对身边敌人全来源正数生命伤+1；其他友军由动态状态各自获得主动「结伴而行」，范6选豹头人和贴身落格瞬移。R068「狼王」：外邻召魔免狼、狼咬逐队伍轮失血、狼王移入同源狼格乘骑；狼王普攻最终伤和所骑狼受伤各有独立公开硬币。`leopard_man.py`、`wolf_king.py`和对应kit；通用单格坐骑移动重合绑定。11项定向、各3场有界对局零高信号/动作失败；R061一场150步未决。公开182/388、余206。
 # R082 超量机械王（2026-11-19）
@@ -1337,3 +1388,5 @@ Update this file whenever a hero, skill, trait, or durable gameplay rule changes
 - 专属`heroes/boxing_kangaroo.py`、装配`kits/excel_r077.py`。原源句飞跃（大）拆成两个片段，已合并为完整六格片段。第二次普攻声明破魔；兽化只于本人开局切换；闪避连锁后抵消本人下一次正数生命伤。用户明确地裂从身体朝选定方向延伸四格，逐实际受体以当时当前血量一半损血，区域在声明时固定且双方可连锁。10项定向、单将3场零高信号与动作失败。
 > 2026-11-21 R234「热辣辣武士」：可旋转2×4奇绝刃本场一次、本人轮末7×7热浪对双方其他受体威力4并刷新奇绝刃、敌方主动技能后可选合法落格瞬移。选格附加数据置于通用`choice_context`；技能无正收益选区时声明AI过滤原因。6项定向和3场有界对局通过，零目标高信号/动作失败；奇绝刃实际使用3次。公开213/388、余175。
 > 2026-11-23 R389「钢铁司令」按最新源行、保存Q001–Q003及Jinchi新答复验收：`heroes/steel_commander.py`专属枪炮手和永久壕沟／毒气；两本人轮窗口分别5／2次，区域满额替换最早者。壕沟按实际移动路径触发禁攻技、轮初在壕沟者例外；钢铁名单位1/3公开免伤并回魔，毒气动态减速及受体本人轮末四分之一血。精确kit、玩家预览、三路AI均接对象；9项定向及三场7/43/56步高信号/动作失败0，三主动实战5/5/3。累计公开/验收295/388，余93；实质待答将不上架，全库未跑。见 `reports/new-batch-389-20261123/acceptance_notes.md`。
+
+> 2026-12-09 R153 墙鬼定向复测。SEM-R153-01=A 保护现存单位完整普通移动路径的合法落点；SEM-R153-02=B 真跨越大石头或迷宫墙后增加实际普通移动。见 `reports/hero-rule-audit/current/reports/excel_r153.md`。

@@ -6,9 +6,21 @@ from time import perf_counter, process_time
 from hero_audit_nizo_common import NizoKnockbackReceipt
 from hero_audit_strawman_haste_harden import StrawmanHasteHardenAudit
 from wujiang.tactical.engine import core
+from wujiang.tactical.heroes.common import MagicImmunityStatus
 from wujiang.tactical.heroes.registry import create_hero
 from wujiang.tactical.rooms import ai
 from wujiang.tools.ai_stress import atomic_json
+
+
+class KnockbackLateImmunityWitness(core.Trait):
+    def __init__(self, target):
+        super().__init__('真实震开后才添加魔免的控制组')
+        self.target_id = target.unit_id
+
+    def on_chain_reaction_resolved(self, battle, declared, reaction):
+        if (declared.payload.get('skill_code') == 'machine_gun' and reaction.actor_id == self.target_id
+                and reaction.payload.get('action_code') == 'knockback'):
+            battle.get_unit(self.target_id).add_status(MagicImmunityStatus(duration=2), source=self.owner)
 
 
 class SpartacusCommonAudit(StrawmanHasteHardenAudit):
@@ -247,28 +259,34 @@ class SpartacusCommonAudit(StrawmanHasteHardenAudit):
                     verified_components=['knockback'], selection='真实致命普攻窗的标准震开，应答后实存活'))
 
     def unused_knockback_shield_expires_on_the_same_enemy_turn(self):
-        owner, aura, edge, friend, enemy = [create_hero(code, team) for code, team in (
-            ('excel_r196', 1), ('excel_r194', 1), ('bard', 1), ('bard', 1), ('elite_soldier', 2))]
-        board = self.make_board([(owner, 1, 3), (aura, 1, 1), (edge, 0, 3), (friend, 1, 4), (enemy, 4, 3)],
-                                (enemy, owner))
-        for unit in (owner, aura, friend, edge, enemy):
+        owner, edge, friend, enemy = [create_hero(code, team) for code, team in (
+            ('excel_r196', 1), ('bard', 1), ('bard', 1), ('elite_soldier', 2))]
+        board = self.make_board([(owner, 1, 3), (edge, 0, 3), (friend, 1, 4), (enemy, 4, 3)], (enemy, owner))
+        for unit in (owner, friend, edge, enemy):
             unit.current_mana = unit.shields = unit.dodge_charges = 0
         owner.current_mana, owner.current_hp = 1, 0.25
         enemy.base_stats.attack = 12
-        self.assertTrue(owner.magic_immunity)
-        beam = self.skill(enemy, 'machine_gun', cells=[dict(x=x, y=3) for x in (3, 2, 1)])
-        board.perform_action(beam)
+        enemy.traits.append(KnockbackLateImmunityWitness(owner).bind(enemy))
+        self.assertFalse(owner.magic_immunity)
+        attacking_turn = board.turn_number
+        incoming = self.skill(enemy, 'machine_gun', cells=[dict(x=x, y=3) for x in (3, 2, 1)])
+        board.perform_action(incoming)
+        while board.pending_chain is not None and board.pending_chain.current_unit_id() != owner.unit_id:
+            board.perform_action(dict(type='chain_skip'))
+        self.assertIsNotNone(board.pending_chain)
         self.assertEqual(board.pending_chain.current_unit_id(), owner.unit_id)
         self.assertEqual(board.pending_chain.queued_action.target_unit_ids, [owner.unit_id])
         reaction = dict(type='chain_react', unit_id=owner.unit_id, action_code='knockback')
         self.settle_declining_swap(board, owner, reaction)
         self.assertEqual((owner.current_hp, owner.current_mana, owner.total_shields()), (0.25, 0, 1))
+        self.assertTrue(owner.magic_immunity)
         self.assertEqual((friend.position, edge.position), (core.Position(1, 5), core.Position(0, 3)))
-        self.assertIs(board.current_turn_unit(), enemy)
+        self.assertEqual(board.turn_number, attacking_turn)
         self.play(board, dict(type='end_turn'))
         self.assertIs(board.current_turn_unit(), owner)
         self.assertEqual((owner.current_hp, owner.total_shields()), (0.25, 0))
-        atomic_json(Path('outcome.json'), dict(action=beam, paid_reaction=reaction, held_shield=1, after_turn=0))
+        atomic_json(Path('outcome.json'), dict(action=incoming, paid_reaction=reaction, late_magic_immunity=True,
+                    held_shield=1, after_turn=0))
 
     def standard_arc_hits_both_enemies_without_harming_the_friendly_cell(self):
         owner, friend = create_hero('excel_r196', 1), create_hero('bard', 1)

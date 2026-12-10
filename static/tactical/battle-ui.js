@@ -1,6 +1,6 @@
 // Battle screen rendering: board, units, action panel and log.
 import { $ } from '../core/dom.js';
-import { cellDirectionOptions, directionOnlySelection, stagedDirectionOnly } from '../tactical/targeting.js';
+import { cellDirectionOptions, directionOnlySelection, skillPaymentOnly, skillPaymentOptions, skillPaymentPending, stagedCellDirectionCode, stagedDirectionOnly, stagedSkillPaymentCode } from '../tactical/targeting.js';
 import { applyBoardCamera, boardBasePixels, clampBoardZoom } from '../core/events.js';
 import { activeBundles, activeOccupantAt, allUnits, backstepFollowUpTargetIds, boardPieceZIndex, boardUnits, bundleFor, canInteract, currentRespawnPrompt, hasBattle, hasRoom, hoveredUnit, inspectBoardUnit, inspectedUnit, isAiTakeover, isChainMode, isDamageChoiceMode, isGameOver, isReplayMode, isRespawnMode, selectedUnit, stagedBackstepRetreatCell, stagedTarget, unitById, unitFootprintBounds, unitHasLargeFootprint, unitOccupiedCells, unitsAtCell, viewerPlayerId, viewerTeamId, visibleUnitAt } from '../core/net.js';
 import { render } from '../core/render.js';
@@ -58,6 +58,22 @@ function renderBoardAlert() {
   }
 
   const action = selectedAction();
+  const paymentOptions = skillPaymentOptions(action);
+  const paymentCode = stagedSkillPaymentCode(action);
+  const paymentButtons = paymentOptions?.length > 1 ? paymentOptions.map((entry) => {
+    const selected = entry.code === paymentCode;
+    return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}"
+      data-skill-payment="${escapeStatusMarkup(entry.code)}" aria-pressed="${selected}">${escapeStatusMarkup(entry.label || entry.code)}</button>`;
+  }).join("") : "";
+  if (action && skillPaymentPending(action)) {
+    showBoardHint(actionTitle(action), paymentOptions.length ? "请选择免费或付费。" : "当前没有可用的施放方式。", paymentButtons);
+    return;
+  }
+  if (action && skillPaymentOnly(action)) {
+    showBoardHint(actionTitle(action), "点击“完成选择”施放。", paymentButtons);
+    return;
+  }
+
   if (action?.preview?.selection?.mode === "unit_skill_multi") {
     const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
     const selection = action.preview.selection;
@@ -381,11 +397,23 @@ function renderBoardAlert() {
   if (action && cellDirectionSelection(action)) {
     const cell = stagedCellDirectionCell(action);
     const direction = stagedCellDirection(action);
+    const directionCode = stagedCellDirectionCode(action);
     const buttons = cellDirectionOptions(action, cell).map((entry) => {
+      if (entry.code) {
+        if (!cell) return "";
+        const selected = entry.code === directionCode;
+        return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}"
+          data-cell-direction-code="${escapeStatusMarkup(entry.code)}" aria-pressed="${selected}">${escapeStatusMarkup(entry.label || entry.code)}</button>`;
+      }
       const selected = direction && direction.dx === Number(entry.dx) && direction.dy === Number(entry.dy);
       return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}" data-cell-direction-dx="${entry.dx}" data-cell-direction-dy="${entry.dy}">${entry.label || `${entry.dx},${entry.dy}`}</button>`;
     }).join("");
-    showBoardHint(actionTitle(action), cell ? "已选落点。请选择攻击方向，再点“完成选择”。" : "请先点击直线位移的合法落点，再选攻击方向。", buttons);
+    let hint = cell ? "已选落点。请选择攻击方向，再点“完成选择”。" : "请先点击直线位移的合法落点，再选攻击方向。";
+    if (cellDirectionOptions(action, cell).some((entry) => entry.code)) {
+      hint = cell ? (directionCode ? "已选落点和方向。点击“完成选择”施放。" : "已选落点。请选择攻击方向。")
+        : (cellDirectionSelection(action).prompt || "请先点击合法落点，再选攻击方向。");
+    }
+    showBoardHint(actionTitle(action), hint, `${paymentButtons}${buttons}`);
     return;
   }
 
@@ -393,12 +421,13 @@ function renderBoardAlert() {
     const chosenCells = stagedPatternCells(action);
     const canComplete = patternSelectionCanComplete(action, chosenCells);
     if (!chosenCells.length) {
-      showBoardHint(actionTitle(action), "请依次点击要覆盖的格子；若贴着边界导致剩余格子本应落在棋盘外，可以直接点“完成选择”，也可以随时取消。");
+      showBoardHint(actionTitle(action), "请依次点击要覆盖的格子；若贴着边界导致剩余格子本应落在棋盘外，可以直接点“完成选择”，也可以随时取消。", paymentButtons);
       return;
     }
     showBoardHint(
       actionTitle(action),
       `已选 ${chosenCells.length} 格。${canComplete ? "当前已经可以点击“完成选择”结算；若还想扩大到同一合法区域，可继续点蓝色高亮格子。" : "请继续点击蓝色高亮的剩余格子。"} 点击已选格子可撤回该格。`,
+      paymentButtons,
     );
     return;
   }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Iterable, Optional, Protocol
 from wujiang.tactical.engine.core import ActionError, Battle, Position, QueuedAction, Unit
 from wujiang.tactical.prediction import forecasting_active, note
@@ -118,31 +119,33 @@ class SkillCandidateBuilder:
             legal_payloads = (payload for payload in payloads if is_legal(payload))
             if shortlist is not None:
                 legal_payloads = shortlist(battle, actor, legal_payloads, self.services._CANDIDATE_PLAN_SERVICES)
-        for payload in legal_payloads:
-            if self.should_throttle_unlimited_nonhostile_skill(battle, actor, action, payload):
-                continue
-            if repr(payload) not in prequalified_payloads and self.services.skill_payload_requires_enemy_impact(battle, actor, action, payload) and not self.services.skill_payload_has_effective_enemy_impact(
-                battle,
-                actor,
-                action,
-                payload,
-            ):
-                continue
-            score = pre_scored[repr(payload)] if repr(payload) in pre_scored else self.services.score_skill_payload(battle, actor, action, payload, profile, instant_only=instant_only)
-            try:
-                skill = self.services.skill_from_ai_action(actor, action, code)
-                targets = self.services.skill_effect_units(battle, actor, skill, payload)
-            except (ActionError, KeyError, ValueError):
-                targets = []
-            chance = self.services.wuchang_action_success_probability(battle, actor, payload)
-            score = score * chance - (1.0 - chance) * float(action.get("mana_cost") or 0.0) * 12.0
-            score -= self.services.cat_retaliation_action_penalty(battle, actor, targets)
-            if (other_enemies and targets
-                    and all(target.player_id != actor.player_id
-                            and getattr(target, "ai_avoid_as_target", False)
-                            for target in targets)):
-                score -= 500.0
-            candidates.append(self.services.AICandidate(payload=payload, score=score, summary=f"skill:{action.get('code')}"))
+        score_scope = getattr(skill, "ai_candidate_score_scope", None)
+        with score_scope(battle, actor) if score_scope is not None else nullcontext():
+            for payload in legal_payloads:
+                if self.should_throttle_unlimited_nonhostile_skill(battle, actor, action, payload):
+                    continue
+                if repr(payload) not in prequalified_payloads and self.services.skill_payload_requires_enemy_impact(battle, actor, action, payload) and not self.services.skill_payload_has_effective_enemy_impact(
+                    battle,
+                    actor,
+                    action,
+                    payload,
+                ):
+                    continue
+                score = pre_scored[repr(payload)] if repr(payload) in pre_scored else self.services.score_skill_payload(battle, actor, action, payload, profile, instant_only=instant_only)
+                try:
+                    skill = self.services.skill_from_ai_action(actor, action, code)
+                    targets = self.services.skill_effect_units(battle, actor, skill, payload)
+                except (ActionError, KeyError, ValueError):
+                    targets = []
+                chance = self.services.wuchang_action_success_probability(battle, actor, payload)
+                score = score * chance - (1.0 - chance) * float(action.get("mana_cost") or 0.0) * 12.0
+                score -= self.services.cat_retaliation_action_penalty(battle, actor, targets)
+                if (other_enemies and targets
+                        and all(target.player_id != actor.player_id
+                                and getattr(target, "ai_avoid_as_target", False)
+                                for target in targets)):
+                    score -= 500.0
+                candidates.append(self.services.AICandidate(payload=payload, score=score, summary=f"skill:{action.get('code')}"))
         return candidates
 
 

@@ -43,6 +43,19 @@ class ZiyanDuelAudit(MirrorCommonAudit):
         self.assertEqual(source.role, '剑士')
         return board, source, target, third
 
+    def current_duel_board(self, target_code='excel_r031', *, outsider=False):
+        source, target = create_hero('excel_r177', 1), create_hero(target_code, 2)
+        pieces, slots = [(source, 5, 5), (target, 8, 5)], [source, target]
+        third = None
+        if outsider:
+            third = create_hero('elite_soldier', 2)
+            pieces.append((third, 10, 5))
+            slots.insert(1, third)
+        board = self.make_board(pieces, slots)
+        self.play(board, self.skill(source, 'red_lion_change'))
+        self.assertEqual((source.role, len(board.all_units())), ('剑士', 30))
+        return board, source, target, third
+
     def start_duel(self, board, source, target):
         board.perform_action(self.skill(source, self.duel, x=7, y=5))
         board.perform_action(self.choice(source, target.unit_id))
@@ -115,41 +128,68 @@ class ZiyanDuelAudit(MirrorCommonAudit):
         self.assertEqual(record['standard_result'], manual)
 
     def duel_chain_evasion_leaves_no_pair_and_does_not_break_a_shield(self):
-        board, source, enemy, _ = self.small_board('excel_r168')
-        enemy.current_mana, enemy.shields, enemy.magic_immunity = 0.5, 1, True
-        before = source.current_hp, enemy.current_hp
-        self.start_duel(board, source, enemy)
-        self.assertIsNotNone(board.pending_chain)
-        self.assertEqual(board.pending_chain.current_unit_id(), enemy.unit_id)
-        reaction = dict(type='chain_react', unit_id=enemy.unit_id, action_code='evasion', x=9, y=5)
-        self.play(board, reaction)
-        self.assertEqual((source.position, enemy.position), (core.Position(7, 5), core.Position(9, 5)))
-        self.assertEqual((source.current_hp, enemy.current_hp), before)
-        self.assertEqual((enemy.total_shields(), enemy.current_mana), (1, 0))
-        self.assertFalse(source.has_status(self.status) or enemy.has_status(self.status))
-        self.assertEqual(source.get_skill(self.duel).cooldown_remaining, 3)
-        atomic_json(Path('outcome.json'), dict(evasion=reaction, health=before, shield=1, paired=False))
+        outcomes = []
+        for x, y, ends_in_range in ((8, 6, True), (9, 5, False)):
+            with self.subTest(ends_in_range=ends_in_range):
+                board, source, enemy, _ = self.current_duel_board('excel_r168')
+                enemy.current_mana, enemy.shields, enemy.magic_immunity = 0.5, 1, True
+                before = source.current_hp, enemy.current_hp
+                self.start_duel(board, source, enemy)
+                self.assertIsNotNone(board.pending_chain)
+                self.assertEqual(board.pending_chain.current_unit_id(), enemy.unit_id)
+                self.assertEqual(board.pending_chain.queued_action.target_cells, [core.Position(8, 5)])
+                reaction = dict(type='chain_react', unit_id=enemy.unit_id, action_code='evasion', x=x, y=y)
+                self.play(board, reaction)
+                paired = bool(source.has_status(self.status) or enemy.has_status(self.status))
+                outcomes.append(dict(evasion=reaction, ends_in_range=ends_in_range,
+                                     health=[source.current_hp, enemy.current_hp],
+                                     shield=enemy.total_shields(), mana=enemy.current_mana, paired=paired))
+                self.assertEqual((source.position, enemy.position), (core.Position(7, 5), core.Position(x, y)))
+                self.assertEqual(board.distance_between_units(source, enemy) <= source.targeting_range(), ends_in_range)
+                self.assertEqual((source.current_hp, enemy.current_hp), before)
+                self.assertEqual((enemy.total_shields(), enemy.current_mana), (1, 0))
+                self.assertFalse(paired)
+                self.assertEqual(source.get_skill(self.duel).cooldown_remaining, 3)
+        atomic_json(Path('outcome.json'), dict(replays=outcomes))
 
     def duel_rejects_an_early_pass_when_the_required_attack_is_legal(self):
-        board, source, enemy, _ = self.small_board()
-        enemy.max_health = enemy.current_hp = 4
+        board, source, enemy, _ = self.current_duel_board()
+        source.max_health = source.current_hp = enemy.max_health = enemy.current_hp = 4
         self.start_duel(board, source, enemy)
         self.settle(board)
-        before = enemy.current_hp
-        self.assertIn(enemy.unit_id, board.basic_attack_target_ids_for_payload(source))
-        self.assertEqual(source.attacks_used, 0)
-        with self.assertRaises(core.ActionError):
-            board.perform_action({'type': 'end_turn'})
-        self.assertIs(board.current_turn_unit(), source)
-        self.assertEqual((source.attacks_used, enemy.current_hp), (0, before))
-        self.play(board, self.attack(source, enemy, choice_code='right'))
-        self.assertEqual(source.attacks_used, 1)
-        self.assertLess(enemy.current_hp, before)
-        self.advance(board, enemy)
-        self.assertIs(board.current_turn_unit(), enemy)
+        outcomes = []
+        for attacker, target, payload in ((source, enemy, self.attack(source, enemy, choice_code='right')),
+                                          (enemy, source, self.attack(enemy, source))):
+            before = target.current_hp
+            self.assertIs(board.current_turn_unit(), attacker)
+            self.assertEqual(board.build_queued_action(payload).target_unit_ids, [target.unit_id])
+            self.assertEqual(attacker.attacks_used, 0)
+            for unlawful in ({'type': 'end_turn'}, {'type': 'pass_unit', 'unit_id': attacker.unit_id}):
+                with self.assertRaises(core.ActionError):
+                    board.perform_action(unlawful)
+                self.assertTrue(attacker.turn_ready)
+                self.assertIs(board.current_turn_unit(), attacker)
+                self.assertEqual((attacker.attacks_used, target.current_hp), (0, before))
 
-    def duel_separates_three_turn_lock_and_four_turn_damage_protection(self):
-        board, source, enemy, third = self.small_board(outsider=True)
+            # An actual shielded declaration still fulfills the obligation.
+            if attacker is source:
+                target.shields = 1
+            self.play(board, payload)
+            self.assertEqual(attacker.attacks_used, 1)
+            if attacker is source:
+                self.assertEqual((target.current_hp, target.total_shields()), (before, 0))
+            else:
+                self.assertLess(target.current_hp, before)
+            self.play(board, {'type': 'pass_unit', 'unit_id': attacker.unit_id})
+            self.assertFalse(attacker.turn_ready)
+            self.advance(board, target)
+            self.assertIs(board.current_turn_unit(), target)
+            outcomes.append(dict(attack=payload, hp_before=before, hp_after=target.current_hp,
+                                 end_turn_blocked=True, pass_unit_blocked=True, passed_after_attack=True))
+        atomic_json(Path('outcome.json'), dict(replays=outcomes))
+
+    def duel_ends_lock_and_damage_protection_together_and_can_recast(self):
+        board, source, enemy, third = self.current_duel_board(outsider=True)
         for unit in (source, enemy):
             unit.max_health = unit.current_hp = 8
         source.current_mana, enemy.current_mana, third.current_mana = 2, 2, 0
@@ -158,12 +198,12 @@ class ZiyanDuelAudit(MirrorCommonAudit):
         self.settle(board)
         destination = self.skill(source, self.duel, x=9, y=5)
         history = []
-        for window in range(4):
-            self.assertEqual(source.get_status(self.status).lock_turns_left, max(0, 3 - window))
-            self.assertEqual(source.get_status(self.status).protection_turns_left, 4 - window)
-            self.assertEqual(enemy.get_status(self.status).protection_turns_left, 4 - window)
-            self.assertEqual(source.get_skill(self.duel).cooldown_remaining, max(0, 3 - window))
-            self.assertEqual(source.get_skill(self.duel).can_use(board, source, destination)[0], window == 3)
+        for window in range(3):
+            for duelist in (source, enemy):
+                status = duelist.get_status(self.status)
+                self.assertEqual((status.lock_turns_left, status.protection_turns_left), (3 - window, 3 - window))
+            self.assertEqual(source.get_skill(self.duel).cooldown_remaining, 3 - window)
+            self.assertFalse(source.get_skill(self.duel).can_use(board, source, destination)[0])
             if window == 0:
                 for invalid in (dict(type='move', unit_id=source.unit_id, x=6, y=5),
                                 self.skill(source, 'banner_march'), self.attack(source, third, choice_code='up')):
@@ -195,16 +235,33 @@ class ZiyanDuelAudit(MirrorCommonAudit):
         self.assertFalse(source.has_status(self.status) or enemy.has_status(self.status))
         self.assertTrue(board.action_snapshot_for(source)['can_move'])
         self.assertTrue(source.get_skill('banner_march').can_use(board, source)[0])
-        self.advance(board, third)
-        enemy_hp = enemy.current_hp
-        self.play(board, self.attack(third, enemy))
-        self.assertLess(enemy.current_hp, enemy_hp)
-        atomic_json(Path('outcome.json'), dict(protected_turns=history, after_expiry=[enemy_hp, enemy.current_hp]))
+        self.assertEqual(source.get_skill(self.duel).cooldown_remaining, 0)
+        self.assertTrue(source.get_skill(self.duel).can_use(board, source, destination)[0])
+        self.save_board(board, source, '第一场决斗已度过三轮，第四本人轮对照复施或承受第三方攻击')
+
+        # The same fourth-turn input shows either ordinary damage or recasting.
+        released = self.restore()
+        released_enemy, released_third = (released.get_unit(unit.unit_id) for unit in (enemy, third))
+        self.advance(released, released_third)
+        enemy_hp = released_enemy.current_hp
+        self.play(released, self.attack(released_third, released_enemy))
+        self.assertLess(released_enemy.current_hp, enemy_hp)
+
+        board.perform_action(destination)
+        self.assertIn(third.unit_id, board.pending_damage_choice['options'])
+        self.play(board, self.choice(source, third.unit_id))
+        self.assertFalse(enemy.has_status(self.status))
+        paired = [status for status in source.statuses if status.name == self.status]
+        self.assertEqual([(status.opponent_id, status.protection_turns_left) for status in paired], [(third.unit_id, 3)])
+        self.assertEqual(third.get_status(self.status).opponent_id, source.unit_id)
+        atomic_json(Path('outcome.json'), dict(protected_turns=history,
+                    after_expiry=[enemy_hp, released_enemy.current_hp], recast=destination,
+                    new_counterpart=third.unit_id, former_pair_ended=True))
 
     def duel_only_rewards_a_survivor_when_the_other_is_destroyed_within_three_turns(self):
         outcomes = []
         for late in (False, True):
-            board, source, enemy, _ = self.small_board()
+            board, source, enemy, _ = self.current_duel_board()
             source.max_health = source.current_hp = 8
             enemy.max_health = enemy.current_hp = 8
             self.start_duel(board, source, enemy)
@@ -214,6 +271,8 @@ class ZiyanDuelAudit(MirrorCommonAudit):
                 self.advance(board, enemy)
                 self.play(board, self.attack(enemy, source))
                 self.advance(board, source)
+            if late:
+                self.assertFalse(source.has_status(self.status) or enemy.has_status(self.status))
             self.play(board, self.attack(source, enemy, choice_code='right'))
             self.advance(board, enemy)
             source.current_hp = 0.125
@@ -226,7 +285,7 @@ class ZiyanDuelAudit(MirrorCommonAudit):
             self.assertEqual(actual, (before_attack, 0, 0.25) if late else (before_attack + 1, 1, 0.75))
             outcomes.append(dict(late=late, survivor=enemy.unit_id, attack=actual[0], mana=actual[1], hp=actual[2]))
 
-        board, source, enemy, _ = self.small_board(outsider=True)
+        board, source, enemy, _ = self.current_duel_board()
         source.current_hp, source.current_mana, enemy.current_hp = 0.25, 0, 0.125
         before_attack = source.base_stats.attack
         self.start_duel(board, source, enemy)
@@ -242,21 +301,33 @@ class ZiyanDuelAudit(MirrorCommonAudit):
                              mana=source.current_mana, hp=source.current_hp))
         atomic_json(Path('outcome.json'), dict(settled_defeats=outcomes))
 
-    def duel_observes_a_pass_with_an_unused_legal_attack(self):
-        board, source, enemy, _ = self.small_board()
+    def duel_allows_passing_when_no_required_attack_can_be_declared(self):
+        board, source, enemy, _ = self.current_duel_board()
         self.start_duel(board, source, enemy)
         self.settle(board)
         health = source.current_hp, enemy.current_hp
         self.assertIs(board.current_turn_unit(), source)
         self.assertEqual(source.get_status(self.status).lock_turns_left, 3)
-        declared_attack = board.build_queued_action(self.attack(source, enemy, choice_code='right'))
-        self.assertEqual(declared_attack.target_unit_ids, [enemy.unit_id])
-        self.assertEqual(source.attacks_used, 0)
-        self.play(board, dict(type='end_turn'))
+        # Isolate an impossible attack geometry after the real hit and mutual lock.
+        enemy.position = core.Position(11, 5)
+        self.assertGreater(board.distance_between_units(source, enemy), source.targeting_range())
+        with self.assertRaises(core.ActionError):
+            board.build_queued_action(self.attack(source, enemy, choice_code='right'))
+        self.assertNotIn(enemy.unit_id, board.basic_attack_target_ids_for_payload(source))
+        self.save_board(board, source, '双方仍在决斗锁定，但紫炎当前普攻无法抵达原对手')
+
+        unit_pass = self.restore()
+        paused = unit_pass.get_unit(source.unit_id)
+        self.play(unit_pass, {'type': 'pass_unit', 'unit_id': paused.unit_id})
+        self.assertFalse(paused.turn_ready)
+        self.assertIs(unit_pass.current_turn_unit(), paused)
+        self.assertEqual(paused.attacks_used, 0)
+
+        self.play(board, {'type': 'end_turn'})
         self.assertIs(board.current_turn_unit(), enemy)
         self.assertEqual((source.attacks_used, source.current_hp, enemy.current_hp), (0, *health))
         self.assertEqual(source.get_status(self.status).lock_turns_left, 2)
-        atomic_json(Path('outcome.json'), dict(passed=True, legal_attack=declared_attack.target_unit_ids,
+        atomic_json(Path('outcome.json'), dict(pass_unit_allowed=True, end_turn_allowed=True,
                     attacks_used=source.attacks_used, health_before=health,
                     health_after=[source.current_hp, enemy.current_hp], next_actor=enemy.unit_id))
 

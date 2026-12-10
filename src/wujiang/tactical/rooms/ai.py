@@ -5,6 +5,7 @@ import sys
 from copy import deepcopy
 from collections import deque
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
 from itertools import combinations
@@ -81,6 +82,10 @@ from wujiang.tactical.rooms.ai_skill_catalog import (
 from wujiang.tactical.rooms.ai_types import AICandidate, DifficultyProfile, difficulty_profile
 
 
+_hidden_skill_sources: ContextVar[tuple[Battle, dict[str, Unit]] | None] = ContextVar(
+    'ai_hidden_skill_sources', default=None)
+
+
 @contextmanager
 def ai_enemy_view(battle: Battle, player_id: int) -> Iterable[None]:
     if rules_enabled():
@@ -121,7 +126,11 @@ def ai_enemy_view(battle: Battle, player_id: int) -> Iterable[None]:
                 perceived._battle_ref = getattr(clone, "_battle_ref", None)
                 battle.units[clone.unit_id] = perceived
                 note("enemy_clones_disguised")
-            yield
+            token = _hidden_skill_sources.set((battle, {unit_id: unit for unit_id, unit in sources.items() if unit_id in hidden}))
+            try:
+                yield
+            finally:
+                _hidden_skill_sources.reset(token)
         return
     with _legacy_ai_enemy_view(battle, player_id):
         yield
@@ -306,6 +315,39 @@ from wujiang.tactical.rooms.ai_room_services import (
 _CANDIDATE_PLAN_SERVICES = _CandidatePlanServices(sys.modules[__name__])
 
 
+def _public_hidden_skill_targets(battle: Battle, actor: Unit, skill: Any) -> dict[str, Unit]:
+    captured = _hidden_skill_sources.get()
+    selector = getattr(skill, "ai_public_hidden_target", None)
+    if (captured is None or captured[0] is not battle or selector is None
+            or getattr(battle, "_ai_view_player_id", None) != actor.player_id):
+        return {}
+    return {unit_id: unit for unit_id, unit in captured[1].items()
+            if selector(battle, actor, unit)}
+
+
+@contextmanager
+def _expose_public_skill_targets(battle: Battle, targets: dict[str, Unit]) -> Iterable[None]:
+    visible = battle.units
+    battle.units = visible | targets
+    try:
+        yield
+    finally:
+        battle.units = visible
+
+
+def available_hidden_target_skill_action(battle: Battle, actor: Unit, code: str) -> dict[str, Any] | None:
+    captured = _hidden_skill_sources.get()
+    if captured is None or captured[0] is not battle or not captured[1]:
+        return None
+    skill = actor.skill_map().get(code)
+    targets = _public_hidden_skill_targets(battle, actor, skill)
+    if not targets:
+        return None
+    with _expose_public_skill_targets(battle, targets):
+        action = battle.skill_action_entry(actor, skill)
+    return action if action.get("available") else None
+
+
 @with_enemy_view("actor")
 def build_skill_candidates(
     battle: Battle,
@@ -315,7 +357,25 @@ def build_skill_candidates(
     *,
     instant_only: bool,
 ) -> list[AICandidate]:
-    return _AI_SKILLCANDIDATEBUILDER.build_skill_candidates(battle, actor, action, profile, instant_only=instant_only)
+    candidates = _AI_SKILLCANDIDATEBUILDER.build_skill_candidates(
+        battle, actor, action, profile, instant_only=instant_only)
+    captured = _hidden_skill_sources.get()
+    if instant_only or captured is None or captured[0] is not battle or not captured[1]:
+        return candidates
+    code = str(action.get("code") or "")
+    skill = actor.skill_map().get(code)
+    targets = _public_hidden_skill_targets(battle, actor, skill)
+    if targets:
+        score = skill.ai_public_hidden_target_score()
+        # Only actual declaration legality sees the hidden units. Generic
+        # forecasts still run on the normal player-scoped board above.
+        with _expose_public_skill_targets(battle, targets):
+            for unit_id in targets:
+                payload = {"type": "skill", "unit_id": actor.unit_id, "skill_code": code,
+                           "target_unit_id": unit_id}
+                if payload_is_legal(battle, payload):
+                    candidates.append(AICandidate(payload, score, f"skill:{code}"))
+    return candidates
 
 
 def dedupe_area_payloads_by_affected_units(

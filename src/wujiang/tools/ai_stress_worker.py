@@ -168,6 +168,8 @@ def execute_request(battle, actor, spec, progress):
             progress('skill.preview', active_skill=selected.code)
             action, reason = isolated_skill_action(battle, actor, selected)
             if not action.get('available'):
+                action = ai.available_hidden_target_skill_action(battle, actor, selected.code) or action
+            if not action.get('available'):
                 return {'__stress_blocked__': reason or 'Skill unavailable in this pressure state',
                         'scope': 'availability_and_preview_only'}, 0
             progress('skill.candidates', active_skill=selected.code)

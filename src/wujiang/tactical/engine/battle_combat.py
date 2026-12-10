@@ -86,6 +86,7 @@ class BattleCombatMixin:
                 ctx.reason = "目标不在战场上。"
                 self.log_public_event(ctx.reason, source=ctx.source, target=ctx.target)
                 return ctx
+            resolve_hit_defenses = not getattr(ctx, "hit_defenses_resolved", False)
 
             def notify_cancelled() -> None:
                 for effect in list(self.field_effects):
@@ -122,7 +123,7 @@ class BattleCombatMixin:
                 notify_cancelled()
                 return ctx
             if (
-                ctx.is_skill
+                resolve_hit_defenses and ctx.is_skill
                 and not ctx.from_field_effect
                 and ctx.target.magic_immunity
                 and not ctx.ignore_magic_immunity
@@ -139,7 +140,7 @@ class BattleCombatMixin:
                 notify_cancelled()
                 return ctx
             if (
-                not ctx.is_skill
+                resolve_hit_defenses and not ctx.is_skill
                 and not ctx.from_field_effect
                 and bool(getattr(ctx.target, "physical_immunity", False))
                 and not ctx.ignore_physical_immunity
@@ -155,7 +156,7 @@ class BattleCombatMixin:
                 self.log_public_event(ctx.reason, source=ctx.source, target=ctx.target)
                 notify_cancelled()
                 return ctx
-            if (direct_scoring() and ctx.target.total_shields() > 0
+            if (resolve_hit_defenses and direct_scoring() and ctx.target.total_shields() > 0
                     and not ctx.ignore_shield and ctx.forecast_shield_pierce_probability > 0):
                 from wujiang.tactical.direct_expectation import damage_chance, attack_change
                 if ctx.half_ignore_shield:
@@ -164,7 +165,7 @@ class BattleCombatMixin:
                 else:
                     damage_chance(ctx, ctx.forecast_shield_pierce_probability)
                 ctx.ignore_shield = True
-            if ctx.target.total_shields() > 0:
+            if resolve_hit_defenses and ctx.target.total_shields() > 0:
                 if ctx.ignore_shield:
                     protection_before = ctx.target.protection_shields
                     ctx.target.consume_one_shield()
@@ -202,11 +203,14 @@ class BattleCombatMixin:
                         target=ctx.target,
                     )
                 else:
+                    protection_before = ctx.target.protection_shields
                     ctx.target.consume_one_shield()
                     ctx.shield_consumed = True
                     self.record_shield_break_summary(ctx.source, ctx.target, ctx.action_name)
                     ctx.cancelled = True
                     ctx.modifier_receipts.add("shield_blocked_damage")
+                    if ctx.target.protection_shields < protection_before:
+                        ctx.modifier_receipts.add("protection_shield_blocked_damage")
                     ctx.reason = f"{ctx.target.name} 的护盾挡下了伤害。"
                     self.emit_defense_visual_event(
                         source=ctx.source,
@@ -217,7 +221,7 @@ class BattleCombatMixin:
                     self.log_public_event(ctx.reason, source=ctx.source, target=ctx.target)
                     notify_cancelled()
                     return ctx
-            if ctx.target.dodge_charges > 0 and not ctx.cannot_evade:
+            if resolve_hit_defenses and ctx.target.dodge_charges > 0 and not ctx.cannot_evade:
                 ctx.target.dodge_charges -= 1
                 ctx.cancelled = True
                 ctx.reason = f"{ctx.target.name} 闪避了伤害。"
@@ -544,20 +548,8 @@ class BattleCombatMixin:
             raise ActionError(block_reason)
         if actor.cannot_attack:
             raise ActionError(f"{actor.name} 当前不能攻击。")
-        for effect in list(self.field_effects):
-            ok, reason = effect.can_attack_target(self, actor, actor)
-            if not ok:
-                raise ActionError(reason)
         attack_payload = dict(resolved_payload)
         attack_payload["attack_cells"] = [cell.to_dict() for cell in area_cells]
-        actor.attacks_used += attack_cost
-        actor.actions_taken_this_turn.append("attack")
-        for component in list(actor.iter_components()):
-            if component.resolve_empty_basic_attack(self, actor, attack_payload):
-                actor.consume_attack_attempt_buffs(self)
-                actor.notify_basic_attack_finished(self, attack_payload, [], missed=True)
-                self.check_win_condition()
-                return
         affects_allies = all(
             component.basic_attack_area_affects_allies(self, actor, attack_payload)
             for component in actor.iter_components()
@@ -584,6 +576,18 @@ class BattleCombatMixin:
                 if not structure_hit_by_impact(self, unit, impact):
                     continue
             targets.append(unit)
+        for effect in list(self.field_effects):
+            ok, reason = effect.can_attack_area(self, actor, targets, settling=bool(attack_payload.get("queued_resolution")))
+            if not ok:
+                raise ActionError(reason)
+        actor.attacks_used += attack_cost
+        actor.actions_taken_this_turn.append("attack")
+        for component in list(actor.iter_components()):
+            if component.resolve_empty_basic_attack(self, actor, attack_payload):
+                actor.consume_attack_attempt_buffs(self)
+                actor.notify_basic_attack_finished(self, attack_payload, [], missed=True)
+                self.check_win_condition()
+                return
         if not targets:
             actor.consume_attack_attempt_buffs(self)
             attack_name = str(attack_payload.get("attack_name") or "普攻")
@@ -743,6 +747,13 @@ class BattleCombatMixin:
         execution_turn = self.turn_number
         succeeded = True
         try:
+            if skill.is_displacement_skill and self.field_effects:
+                from copy import deepcopy
+
+                from wujiang.tactical.heroes.ancient_orc import roar_invalidates_displacement
+
+                if roar_invalidates_displacement(self, lambda: skill.execute(self, actor, deepcopy(payload))):
+                    raise ActionMiss(f"【{skill.name}】与远古怒吼冲突，发动无效。")
             skill.execute(self, actor, payload)
         except ActionMiss as exc:
             succeeded = False

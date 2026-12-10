@@ -1015,11 +1015,17 @@ class BattleComponent(ABC):
 class Trait(BattleComponent):
     kind = "trait"
 
+    def reset_use_state_for_copy(self) -> None:
+        """Start the copied trait with the new owner's own usage state."""
+
 
 class StatusEffect(BattleComponent):
     kind = "status"
     stat_modifiers_suppressed = False
     negative_effect: Optional[bool] = None
+
+    def race_without_temporary_change(self, race: str) -> str:
+        return race
 
     def allows_unit_position(self, battle: "Battle", unit: "Unit", position: "Position") -> bool:
         """Whether this status permits a proposed landing or traversal cell."""
@@ -1102,6 +1108,12 @@ class StatusEffect(BattleComponent):
 
 class BattleFieldEffect(BattleComponent):
     kind = "field"
+
+    def can_attack_area(
+        self, battle: "Battle", actor: "Unit", targets: list["Unit"], *, settling: bool = False
+    ) -> tuple[bool, str]:
+        """Apply a field's attack restriction to a region and its actual recipients."""
+        return self.can_attack_target(battle, actor, actor)
 
     def permits_banished_source_action(self, battle: "Battle", actor: "Unit",
                                        queued_action: "QueuedAction") -> bool:
@@ -2052,6 +2064,7 @@ class DamageContext:
     forecast_damage_rows: Optional[tuple] = None
     forecast_kill_probability: float = 0.0
     forecast_shield_pierce_probability: float = 0.0
+    hit_defenses_resolved: bool = False
 
     @property
     def damage(self) -> float:
@@ -2536,6 +2549,13 @@ class Unit(ABC):
             if battle is not None:
                 battle.log(f"{self.name} 的状态【{status.name}】结束。")
 
+    @property
+    def permanent_race(self) -> str:
+        race = self.race
+        for status in reversed(self.statuses):
+            race = status.race_without_temporary_change(race)
+        return race
+
     def change_race_permanently(self, new_race: str) -> None:
         previous_race = self.race
         for component in tuple(self.iter_components()):
@@ -2923,7 +2943,7 @@ class Unit(ABC):
         if battle is not None:
             for effect in battle.field_effects:
                 value = effect.adjust_unit_targeting_range(battle, self, value)
-        return max(1, value)
+        return max(getattr(self, "targeting_range_minimum", 1), value)
 
     def is_enemy_of(self, other: "Unit") -> bool:
         return self.player_id != other.player_id
@@ -3640,11 +3660,11 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
                            or component.ignores_basic_attack_target_line(self, actor)
                            for component in actor.iter_components())
                        or any(effect.ignores_direct_unit_target_line(self, actor) for effect in self.field_effects))
-        if not declared_resolution and not area_attack and not ignore_line and not remote_target and not any(
-            origin.distance_to(cell) <= actor.targeting_range() and self.cells_are_straight_aligned(origin, cell)
-            for origin in origins for cell in target_cells
-        ):
-            return False, "目标不在普攻直线上。"
+        if not declared_resolution and not area_attack and not ignore_line and not remote_target:
+            reach = actor.targeting_range()
+            if not any(origin.distance_to(cell) <= reach and self.cells_are_straight_aligned(origin, cell)
+                       for origin in origins for cell in target_cells):
+                return False, "目标不在普攻直线上。"
         from wujiang.tactical.engine.siege import siege_min_attack_range
 
         min_range = siege_min_attack_range(actor)
@@ -4094,6 +4114,8 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
 
 
     def pass_turn(self, actor: Unit) -> None:
+        if self.required_turn_attack((actor,))[0] is not None:
+            raise ActionError("请先按当前效果声明一次合法普攻。")
         actor.turn_ready = False
         self.log(f"{actor.name} 结束了自己的行动。")
 

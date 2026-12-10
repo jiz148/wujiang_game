@@ -213,6 +213,15 @@ class BlackFlameGaleSkill(BlackFlameAreaSkill):
         super().__init__("black_flame_gale", "烈风", "本人轮一次；身前2×3伤害，被击中或挡住者尽量推出区域。",
                          max_uses_per_turn=1, target_mode="cell")
 
+    def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
+        value = super().ai_payload_value(battle, actor, payload)
+        if value > 0 and battle.field_effects:
+            from wujiang.tactical.heroes.ancient_orc import roar_invalidates_candidate
+
+            if roar_invalidates_candidate(battle, actor, self, payload):
+                return -1000.0
+        return value
+
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         if actor.position is None:
             return []

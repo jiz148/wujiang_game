@@ -49,6 +49,34 @@ export function sameCell(left, right) {
   return Boolean(left && right) && left.x === right.x && left.y === right.y;
 }
 
+export function skillPaymentOptions(action) {
+  const options = action?.preview?.payment_options;
+  return Array.isArray(options) ? options : null;
+}
+
+export function stagedSkillPaymentCode(action = selectedAction()) {
+  if (!action || state.selectedActionCode !== action.code) return "";
+  const options = skillPaymentOptions(action);
+  if (!options?.length) return "";
+  if (options.length === 1) return options[0].code;
+  const code = state.stagedPayload?.paymentCode;
+  return options.some((entry) => entry.code === code) ? code : "";
+}
+
+export function skillPaymentPending(action) {
+  return skillPaymentOptions(action) !== null && !stagedSkillPaymentCode(action);
+}
+
+export function skillPaymentOnly(action) {
+  return skillPaymentOptions(action) !== null && !action.preview.requires_target;
+}
+
+export function setStagedSkillPaymentCode(code) {
+  const action = selectedAction();
+  if (!skillPaymentOptions(action)?.some((entry) => entry.code === code)) return;
+  state.stagedPayload = { ...state.stagedPayload, paymentCode: code };
+}
+
 export function patternSelection(action) {
   const mode = action?.preview?.selection?.mode;
   return mode === "pattern_cells" || mode === "choice_pattern" ? action.preview.selection : null;
@@ -201,17 +229,34 @@ export function stagedCellDirection(action = selectedAction()) {
     : { dx: Number(direction.dx), dy: Number(direction.dy) };
 }
 
+export function stagedCellDirectionCode(action = selectedAction()) {
+  if (!stagedCellDirectionCell(action)) return "";
+  return state.stagedPayload?.cellDirectionCode || "";
+}
+
 export function setStagedCellDirectionCell(cell) {
+  const action = selectedAction();
+  const sameLanding = sameCell(cell, stagedCellDirectionCell(action));
   const direction = stagedCellDirection();
+  const code = sameLanding ? stagedCellDirectionCode(action) : "";
+  const paymentCode = stagedSkillPaymentCode(action);
   state.stagedPayload = { cell: { x: Number(cell.x), y: Number(cell.y) },
-    ...(direction ? { direction } : {}) };
+    ...(direction ? { direction } : {}), ...(code ? { cellDirectionCode: code } : {}),
+    ...(paymentCode ? { paymentCode } : {}) };
 }
 
 export function setStagedCellDirection(direction) {
   const cell = stagedCellDirectionCell();
   if (!cell) return;
-  state.stagedPayload = { cell,
+  state.stagedPayload = { ...state.stagedPayload,
     direction: { dx: Number(direction.dx), dy: Number(direction.dy) } };
+}
+
+export function setStagedCellDirectionCode(code) {
+  const action = selectedAction();
+  const cell = stagedCellDirectionCell(action);
+  if (!cell || !cellDirectionOptions(action, cell).some((entry) => entry.code === code)) return;
+  state.stagedPayload = { ...state.stagedPayload, cellDirectionCode: code };
 }
 
 export function stagedUnitDirectionTargetId(action = selectedAction()) {
@@ -313,15 +358,16 @@ export function stagedPatternChoiceCode(action = selectedAction()) {
   return String(state.stagedPayload?.choiceCode || "").trim();
 }
 
-function stagedPatternState({ choiceCode = "", cells = [], attackVariant = "" } = {}) {
+function stagedPatternState({ choiceCode = "", cells = [], attackVariant = "", paymentCode = "" } = {}) {
   const nextChoice = String(choiceCode || "").trim();
   const nextCells = normalizedPatternCells(cells);
   const nextVariant = String(attackVariant || "").trim();
-  if (!nextChoice && !nextCells.length && !nextVariant) return null;
+  if (!nextChoice && !nextCells.length && !nextVariant && !paymentCode) return null;
   return {
     ...(nextChoice ? { choiceCode: nextChoice } : {}),
     ...(nextCells.length ? { cells: nextCells } : {}),
     ...(nextVariant ? { attackVariant: nextVariant } : {}),
+    ...(paymentCode ? { paymentCode } : {}),
   };
 }
 
@@ -363,6 +409,7 @@ export function setStagedPatternChoice(choiceCode) {
     choiceCode: next,
     cells: keepCells,
     attackVariant: stagedAttackVariantCode(action),
+    paymentCode: stagedSkillPaymentCode(action),
   });
 }
 
@@ -377,6 +424,7 @@ export function setStagedPatternCells(cells) {
     choiceCode,
     cells: normalized,
     attackVariant: stagedAttackVariantCode(),
+    paymentCode: stagedSkillPaymentCode(),
   });
   state.stagedPayload = sealTarget ? { ...sealTarget, ...(next || {}) } : next;
 }
@@ -752,6 +800,9 @@ export function fieldEffectMarker(effect) {
 
 export function actionManaLabel(action) {
   if (action.kind !== "skill") return "";
+  const options = skillPaymentOptions(action);
+  if (options?.length > 1) return "可选免费或付费";
+  if (options?.length === 1 && options[0].label) return options[0].label;
   if (action.mana_cost_text) return action.mana_cost_text;
   return action.mana_cost > 0 ? `费 ${trimNumber(action.mana_cost)} 魔` : "不费魔";
 }
@@ -794,6 +845,9 @@ export function currentPreview() {
     };
   }
   const action = hoveredAction();
+  if (action && skillPaymentPending(action)) {
+    return { cellKeys: new Set(), targetIds: new Set(), secondaryCellKeys: new Set(), destinationCellKeys: new Set() };
+  }
   if (["mimic_skill", "ancient_fusion", "unit_skill_multi", "unit_skill_declare"].includes(action?.preview?.selection?.mode)) {
     return { cellKeys: new Set(), targetIds: new Set(), secondaryCellKeys: new Set(), destinationCellKeys: new Set() };
   }
@@ -992,11 +1046,15 @@ export function currentPreview() {
   }
   if (cellDirectionSelection(action)) {
     const cell = stagedCellDirectionCell(action);
+    const choiceCode = stagedCellDirectionCode(action);
+    const hitCells = choiceCode ? (action.preview?.direction_destinations || [])
+      .filter((entry) => sameCell(entry.landing, cell) && entry.choice_code === choiceCode)
+      .flatMap((entry) => entry.destination_cells || []) : [];
     return {
       cellKeys: positionsToSet(action.preview?.cells || []),
       targetIds: new Set(),
       secondaryCellKeys: positionsToSet(cell ? [cell] : []),
-      destinationCellKeys: new Set(),
+      destinationCellKeys: positionsToSet(hitCells),
     };
   }
   if (directionOnlySelection(action)) {
@@ -1099,7 +1157,7 @@ export function actionNeedsTarget(action) {
   if (!action) return false;
   if (isChainMode()) return Boolean(action.preview?.requires_target);
   if (action.kind === "move" || action.kind === "attack") return true;
-  return Boolean(action.preview?.requires_target);
+  return Boolean(action.preview?.requires_target || skillPaymentOptions(action));
 }
 
 export function hasCancelableTargetSelection() {
@@ -1119,6 +1177,8 @@ export function canCompleteTargetSelection() {
   if (!canInteract() || isRespawnMode()) return false;
   const action = selectedAction();
   if (!action) return false;
+  if (skillPaymentPending(action)) return false;
+  if (skillPaymentOnly(action)) return true;
   if (action.code === "backstep_shot" && isChainMode()) return backstepSelectionCanComplete(action);
   if (action.code === "heaven_punishment") {
     if (!patternSelectionCanComplete(action)) return false;
@@ -1165,9 +1225,14 @@ export function canCompleteTargetSelection() {
   }
   if (cellDirectionSelection(action)) {
     const cell = stagedCellDirectionCell(action);
+    if (!cell || !(action.preview?.cells || []).some((entry) => sameCell(entry, cell))) return false;
+    const options = cellDirectionOptions(action, cell);
+    const choiceCode = stagedCellDirectionCode(action);
+    if (options.some((entry) => entry.code)) {
+      return Boolean(choiceCode && options.some((entry) => entry.code === choiceCode));
+    }
     const direction = stagedCellDirection(action);
-    return Boolean(cell && direction && positionsToSet(action.preview?.cells || []).has(positionKey(cell))
-      && cellDirectionOptions(action, cell).some((entry) =>
+    return Boolean(direction && options.some((entry) =>
         Number(entry.dx) === direction.dx && Number(entry.dy) === direction.dy));
   }
   if (directionOnlySelection(action)) {

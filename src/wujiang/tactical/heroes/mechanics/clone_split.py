@@ -285,10 +285,9 @@ class SplitSkill(Skill):
                 raise ActionError("分身位置已被占用。")
             battle.summon_unit(clone, destination, summoner=actor)
             clones.append(clone)
-        exchanged = maybe_swap_new_clones(battle, actor, clones)
+        maybe_swap_new_clones(battle, actor, clones)
         actor.turn_ready = False
-        battle.log(f"{actor.name} 使用分身制造了 {self.clone_count} 个分身，"
-                   + ("并与一个己方同名分身交换了位置。" if exchanged else "本体留在原位。"))
+        battle.log(f"{actor.name} 使用分身制造了 {self.clone_count} 个分身。")
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
         return {

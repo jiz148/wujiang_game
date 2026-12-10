@@ -68,15 +68,13 @@ class DaoNebulaAudit(GreatGodChoices):
             self.assertEqual(action['target_unit_id'], target.unit_id)
             self.assertTrue(skill.can_use(board, actor, control)[0])
             self.assertEqual(board.damage_rule.calculate_damage(actor.stat('attack'), target.stat('defense')), 0.5)
+            original = board.build_queued_action(action)
+            self.assertEqual((original.action_type, original.payload['skill_code']), ('skill', 'dao_nebula'))
+            self.assertEqual(original.target_unit_ids, [target.unit_id])
+            before_resources = (target.current_hp, target.current_mana, target.total_shields())
             board.perform_action(action)
-            first_window = board.pending_chain
-            self.assertIsNotNone(first_window)
-            self.assertEqual((first_window.queued_action.action_type, first_window.queued_action.payload['skill_code']),
-                             ('skill', 'dao_nebula'))
-            self.assertEqual(first_window.queued_action.target_unit_ids, [target.unit_id])
-            self.assertIn(target.unit_id, first_window.pending_reactor_ids)
-            self.assertEqual(target.current_hp, 2)
-            self.assertFalse(any(isinstance(effect, NebulaDelay) for effect in board.field_effects))
+            self.assertIsNone(board.pending_chain)
+            self.assertEqual((target.current_hp, target.current_mana, target.total_shields()), before_resources)
             self.settle(board)
             delay = next(effect for effect in board.field_effects if isinstance(effect, NebulaDelay))
             self.assertEqual((delay.remaining_owner_starts, delay.victim_id, skill.cooldown_remaining),
@@ -120,7 +118,7 @@ class DaoNebulaAudit(GreatGodChoices):
             return dict(target=target.unit_id, declaration_attack=4, current_attack=6, hp=target.current_hp,
                         target_remaining_shields=target.total_shields(), target_mana=target.current_mana,
                         fifth_turn_target_position=target.position.to_dict(), countdown=[5, 4, 3, 2, 1, 0],
-                        original_reaction='skip', delayed_reaction='protection', ready_again=True)
+                        original_reaction='no_damage_window', delayed_reaction='protection', ready_again=True)
 
         self.compare(battle, dao, '已摆两把剑且已移动，远方主要敌将仍可被五轮星云破盾击伤', control, play)
 
@@ -194,6 +192,6 @@ class DaoNebulaAudit(GreatGodChoices):
             mark_target=mark.victim_id, mark_turns=mark.remaining_owner_starts,
         ))
         self.assertEqual((enemy.current_hp, mark.victim_id, mark.remaining_owner_starts), (before_hp, enemy.unit_id, 5))
-        self.assertEqual(enemy.total_shields(), 1)
-        self.assertIsNotNone(exposed)
-        self.assertIn(enemy.unit_id, reactors)
+        self.assertEqual((enemy.total_shields(), enemy.current_mana), (1, 2))
+        self.assertEqual(queued.target_unit_ids, [enemy.unit_id])
+        self.assertIsNone(exposed)

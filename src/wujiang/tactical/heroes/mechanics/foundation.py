@@ -104,6 +104,7 @@ class RemotePierceSkill(PierceSkill):
         patterns: list[list[Any]] = []
         seen: set[tuple[tuple[int, int], ...]] = set()
         directions = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
+        reach = actor.targeting_range()
         for x in range(battle.width):
             for y in range(battle.height):
                 start = type(actor.position)(x, y)
@@ -111,7 +112,7 @@ class RemotePierceSkill(PierceSkill):
                     cells = [start, start.offset(dx, dy)]
                     if any(not battle.in_bounds(cell) for cell in cells):
                         continue
-                    if not any(battle.unit_distance_to_cell(actor, cell) <= actor.targeting_range() for cell in cells):
+                    if not any(battle.unit_distance_to_cell(actor, cell) <= reach for cell in cells):
                         continue
                     key = tuple(sorted((cell.x, cell.y) for cell in cells))
                     if key in seen:

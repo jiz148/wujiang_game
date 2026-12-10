@@ -33,6 +33,9 @@ class WerewolfFormStatus(StatusEffect):
     def on_permanent_race_changed(self, previous_race: str, new_race: str) -> None:
         self.previous_race = new_race
 
+    def race_without_temporary_change(self, race: str) -> str:
+        return self.previous_race
+
 
 class WerewolfDiceTrait(Trait):
     def __init__(self) -> None:

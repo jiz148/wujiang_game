@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cache
 from itertools import combinations
 from typing import Any
 
@@ -10,14 +11,18 @@ from wujiang.tactical.engine.core import (
     Skill, StatusEffect, Trait, Unit,
 )
 from wujiang.tactical.heroes.common import (
-    match_payload_pattern, pattern_selection_preview, positions_to_dict,
+    match_payload_pattern, pattern_selection_preview, payload_direction, positions_to_dict,
 )
+from wujiang.tactical.heroes.mechanics.masamune import ARC_DIRECTION_CHOICES, ArcAttackTrait, arc_direction_cells
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
+from wujiang.tactical.heroes.mechanics.skill_magic_immunity import AllSkillsIgnoreMagicImmunityTrait
+from wujiang.tactical.skill_damage_catalog import skill_declares_damage
 
 
-BLADE_CODES = frozenset({"rose_cut", "thorn_cut", "lily_cut", "bellflower_cut", "wind_demon_cut"})
 DIRECTIONS = ((-1, -1), (-1, 0), (-1, 1), (0, -1),
               (0, 1), (1, -1), (1, 0), (1, 1))
+ARC_CODES = {direction: code for code, direction, _ in ARC_DIRECTION_CHOICES}
+ARC_DIRECTIONS = {code: direction for code, direction, _ in ARC_DIRECTION_CHOICES}
 
 
 def _present(unit: Unit | None) -> bool:
@@ -25,25 +30,20 @@ def _present(unit: Unit | None) -> bool:
 
 
 class BladeCadence(Trait):
-    """Each named slash has one extra free use; enemy chains fund next-turn evade."""
+    """Each slash has two payment choices; enemy chains fund next-turn evade."""
 
     def __init__(self) -> None:
-        super().__init__("五花斩术", "五斩术各有一次额外免费减威使用；受敌连锁转为下轮免费回避。")
-        self.free_used: dict[str, int] = {}
+        super().__init__("五花斩术", "五斩各轮可选免费减威或付魔原威，两档合计一次；受敌连锁转为下轮免费回避。")
         self.pending_evades = 0
         self.evades_this_turn = 0
 
     def extra_turn_skill_use_available(self, battle: Battle, actor: Unit, skill: Skill) -> bool:
-        if actor is not self.owner:
+        if actor is not self.owner or actor.innate_traits_suppressed():
             return False
-        if skill.code in BLADE_CODES:
-            return self.free_used.get(skill.code) != battle.turn_number
         return skill.code == "evasion" and self.evades_this_turn > 0
 
     def consume_extra_turn_skill_use(self, battle: Battle, actor: Unit, skill: Skill) -> None:
-        if skill.code in BLADE_CODES:
-            self.free_used[skill.code] = battle.turn_number
-        elif skill.code == "evasion" and self.evades_this_turn > 0:
+        if skill.code == "evasion" and self.evades_this_turn > 0:
             self.evades_this_turn -= 1
 
     def on_owner_turn_start(self, battle: Battle) -> None:
@@ -53,9 +53,16 @@ class BladeCadence(Trait):
     def on_action_chained(self, battle: Battle,
                           declared_action: QueuedAction, reaction: QueuedAction) -> None:
         owner = self.owner
-        if (owner is None or declared_action.actor_id != owner.unit_id
-                or reaction.actor_id == owner.unit_id or declared_action.action_type != "skill"
-                or declared_action.payload.get("skill_code") not in BLADE_CODES):
+        if owner is None or declared_action.actor_id != owner.unit_id:
+            return
+        if declared_action.action_type == "skill":
+            code = declared_action.payload.get("skill_code")
+        elif declared_action.payload.get("origin_action_type") == "skill":
+            code = declared_action.payload.get("origin_skill_code")
+        else:
+            return
+        skill = owner.skill_map().get(code)
+        if skill is None or skill.timing != "active" or not skill_declares_damage(skill):
             return
         reactor = battle.units.get(reaction.actor_id)
         if reactor is None or reactor.player_id == owner.player_id:
@@ -64,18 +71,45 @@ class BladeCadence(Trait):
         battle.log_public_event(f"{owner.name} 的斩术被敌方连锁，下轮免费回避+1。", source=owner)
 
 
-class BladeMagicPierceTrait(Trait):
-    """The five named slashes implement this source trait on their own damage contexts."""
-
+class BladeMagicPierceTrait(AllSkillsIgnoreMagicImmunityTrait):
     def __init__(self) -> None:
-        super().__init__("斩术无视魔免", "本人所有斩术伤害均无视魔法免疫。")
+        super().__init__("技能无视魔免")
+
+    def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        if ctx.source is self.owner and ctx.is_skill:
+            ctx.ignore_magic_immunity = True
 
 
-def _cadence(actor: Unit) -> BladeCadence:
-    result = next((trait for trait in actor.traits if isinstance(trait, BladeCadence)), None)
-    if result is None:
-        raise ActionError("猿之助的斩术次数特性未装配。")
-    return result
+class YuanosukeArcAttack(ArcAttackTrait):
+    score_selected_basic_attack_area = True
+
+    def basic_attack_area_affects_allies(self, battle: Battle, actor: Unit,
+                                         payload: dict[str, Any] | None = None) -> bool:
+        return True
+
+
+def _cadence(actor: Unit) -> BladeCadence | None:
+    return next((trait for trait in actor.traits if isinstance(trait, BladeCadence)), None)
+
+
+def _blade_power(actor: Unit, payload: dict[str, Any]) -> float:
+    penalty = payload.get("declared_blade_penalty")
+    if penalty is None:
+        return float(payload.get("declared_blade_power", actor.stat("attack")))
+    return max(0.0, actor.stat("attack") - penalty)
+
+
+def _area_recipients(battle: Battle, actor: Unit, cells: list[Position]) -> list[Unit]:
+    return [unit for unit in battle.effect_units_at_cells(cells, ignore=actor) if _present(unit)]
+
+
+def _reaction_opportunity(actor: Unit, target: Unit, code: str, cells: list[Position],
+                          *, ordinary: bool = False) -> QueuedAction:
+    return QueuedAction(
+        action_type="attack" if ordinary else "skill", actor_id=actor.unit_id, display_name=code, speed=1,
+        payload={"skill_code": code, "target_cells_are_geometry_only": True},
+        target_unit_ids=[target.unit_id], target_cells=cells, source_player_id=actor.player_id, hostile=True,
+    )
 
 
 class LostSkillStatus(StatusEffect):
@@ -102,16 +136,70 @@ class NoRecoveryStatus(StatusEffect):
         return 0.0 if amount > 0 else amount
 
 
-class BladeSkill(Skill):
+class BladePaymentSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
-    is_displacement_skill = False
 
     def __init__(self, code: str, name: str, description: str) -> None:
         super().__init__(code, name, description, mana_cost=1,
                          max_uses_per_turn=1, target_mode="cell")
 
+    @staticmethod
+    def has_free_payment(actor: Unit) -> bool:
+        return _cadence(actor) is not None and not actor.innate_traits_suppressed()
+
+    def payment_code(self, actor: Unit, payload: dict[str, Any] | None) -> str:
+        return (payload or {}).get("payment_code", "free" if self.has_free_payment(actor) else "paid")
+
+    def payment_spent(self, battle: Battle, actor: Unit) -> bool:
+        # Old battles kept free uses separate from the regular counter.
+        old_free_uses = getattr(_cadence(actor), "free_used", {})
+        return ((self._uses_turn_number == battle.turn_number and self.uses_this_turn >= 1)
+                or old_free_uses.get(self.code) == battle.turn_number)
+
+    def can_use(self, battle: Battle, actor: Unit,
+                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
+        payment = self.payment_code(actor, payload)
+        if payment not in ("free", "paid"):
+            return False, "请选择免费的减威档或付魔档。"
+        if payment == "free" and not self.has_free_payment(actor):
+            return False, "当前不能使用免费的减威档。"
+        if self.payment_spent(battle, actor):
+            return False, "该斩术本回合已使用。"
+        return super().can_use(battle, actor, payload)
+
+    def base_mana_cost_for_payload(self, battle: Battle, actor: Unit,
+                                   payload: dict[str, Any] | None = None) -> float:
+        return 0.0 if self.payment_code(actor, payload) == "free" else self.mana_cost
+
+    def mana_cost_for_payload(self, battle: Battle, actor: Unit,
+                              payload: dict[str, Any] | None = None) -> float:
+        if self.payment_code(actor, payload) == "free":
+            return 0.0
+        return super().mana_cost_for_payload(battle, actor, payload)
+
+    def payment_options(self, battle: Battle, actor: Unit) -> dict[str, Any]:
+        choices = []
+        if not self.payment_spent(battle, actor):
+            if self.has_free_payment(actor):
+                choices.append({"code": "free", "label": "免费，攻−1"})
+            paid = self.mana_cost_for_payload(battle, actor, {"payment_code": "paid"})
+            if self.mana_payer(battle, actor).can_pay_mana(paid):
+                choices.append({"code": "paid", "label": f"付{paid:g}魔，原攻"})
+        return {"payment_options": choices, "free_uses_remaining": int(any(c["code"] == "free" for c in choices))}
+
+    def payment_metadata(self, actor: Unit, payload: dict[str, Any]) -> dict[str, Any]:
+        payment = self.payment_code(actor, payload)
+        penalty = int(payment == "free")
+        return {"payment_code": payment, "declared_blade_penalty": penalty,
+                "declared_blade_power": max(0.0, actor.stat("attack") - penalty)}
+
+    def directly_damages_on_use(self) -> bool:
+        return True
+
+
+class BladeSkill(BladePaymentSkill):
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         raise NotImplementedError
 
@@ -137,13 +225,11 @@ class BladeSkill(Skill):
         patterns = self.patterns(battle, actor)
         covered = {cell for pattern in patterns for cell in pattern}
         result = pattern_selection_preview(patterns)
-        result.update({"target_unit_ids": [unit.unit_id for unit in battle.enemy_units(actor.player_id)
-                                           if _present(unit) and any(
-                                               cell in battle.unit_cells(unit)
-                                               for cell in covered)],
+        result.update({"target_unit_ids": [unit.unit_id for unit in battle.all_units()
+                                           if unit is not actor and _present(unit)
+                                           and not covered.isdisjoint(battle.unit_cells(unit))],
                        "secondary_cells": [], "requires_target": True,
-                       "free_uses_remaining": int(_cadence(actor).extra_turn_skill_use_available(
-                           battle, actor, self))})
+                       **self.payment_options(battle, actor)})
         return result
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
@@ -152,25 +238,21 @@ class BladeSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
-        return [unit for unit in battle.effect_units_at_cells(self.chosen(battle, actor, payload))
-                if _present(unit) and unit.player_id != actor.player_id]
-
-    def ignores_magic_immunity_for_payload(self, battle: Battle, actor: Unit,
-                                           payload: dict[str, Any]) -> bool:
-        return True
+        return _area_recipients(battle, actor, self.chosen(battle, actor, payload))
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
-        return {"declared_blade_cells": positions_to_dict(self.chosen(battle, actor, payload)),
-                "declared_blade_target_ids": [unit.unit_id for unit in
-                                              self.get_target_units_for_payload(battle, actor, payload)],
-                "declared_blade_power": max(0.0, actor.stat("attack") -
-                    int(_cadence(actor).extra_turn_skill_use_available(battle, actor, self)))}
+        cells = self.chosen(battle, actor, payload)
+        return {"declared_blade_cells": positions_to_dict(cells),
+                "declared_blade_target_ids": [unit.unit_id for unit in _area_recipients(battle, actor, cells)],
+                **self.payment_metadata(actor, payload)}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
+        options = self.payment_options(battle, actor)["payment_options"]
         payloads = [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                     "cells": positions_to_dict(pattern)} for pattern in self.patterns(battle, actor)]
+                     "cells": positions_to_dict(pattern), "payment_code": option["code"]}
+                    for pattern in self.patterns(battle, actor) for option in options]
         return sorted(payloads, key=lambda item: self.ai_payload_value(battle, actor, item),
                       reverse=True)[:24]
 
@@ -179,14 +261,34 @@ class BladeSkill(Skill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         try:
-            targets = self.get_target_units_for_payload(battle, actor, payload)
+            cells = self.chosen(battle, actor, payload)
         except (ActionError, TypeError, ValueError):
             return -1000.0
-        power = max(0.0, actor.stat("attack") - int(
-            _cadence(actor).extra_turn_skill_use_available(battle, actor, self)))
-        score = sum(min(target.current_hp, battle.damage_rule.calculate_damage(
-            power, target.stat("defense"))) * 90.0 + 10.0 for target in targets)
-        return score - self.mana_cost_for_payload(battle, actor, payload) * 12.0 - 8.0 if targets else -1000.0
+        power = self.payment_metadata(actor, payload)["declared_blade_power"]
+        cannot_evade = self.cannot_evade_for_payload(battle, actor, payload)
+        ignore_immunity = self.ignores_magic_immunity_for_payload(battle, actor, payload)
+        selected = set(cells)
+        score = 0.0
+        for target in _area_recipients(battle, actor, cells):
+            if not ignore_immunity and target.magic_immunity:
+                continue
+            if target.total_shields() > 0:
+                impact = 12.0
+            elif target.dodge_charges > 0 and not cannot_evade:
+                impact = 6.0
+            else:
+                hits = battle.unit_hit_count_for_cells(target, cells)
+                damage = battle.damage_rule.calculate_damage(power + max(0, hits - 1), target.stat("defense"))
+                impact = min(target.current_hp, damage) * 90.0 + (65.0 if damage >= target.current_hp else 0.0)
+                evade = target.skill_map().get("evasion")
+                if (not cannot_evade and target.player_id != actor.player_id and evade is not None
+                        and hasattr(evade, "evade_cells") and evade.can_react_to(
+                            battle, target, _reaction_opportunity(actor, target, self.code, cells))[0]
+                        and any(selected.isdisjoint(battle.unit_cells_at(target, end))
+                                for end in evade.evade_cells(battle, target))):
+                    impact *= 0.2
+            score += impact if target.player_id != actor.player_id else -1.4 * impact
+        return score - self.mana_cost_for_payload(battle, actor, payload) * 12.0 - 8.0
 
     def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,
                                   payload: dict[str, Any], targets: list[Unit] | None = None,
@@ -200,15 +302,18 @@ class BladeSkill(Skill):
         return None
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        cells = set(self.chosen(battle, actor, payload))
-        power = float(payload.get("declared_blade_power", actor.stat("attack")))
+        cells = self.chosen(battle, actor, payload)
+        selected = set(cells)
+        cannot_evade = self.cannot_evade_for_payload(battle, actor, payload)
+        ignore_immunity = self.ignores_magic_immunity_for_payload(battle, actor, payload)
         for unit_id in payload.get("declared_blade_target_ids", []):
             target = battle.units.get(unit_id)
-            if not _present(target) or not any(cell in cells for cell in battle.unit_cells(target)):
+            if not _present(target) or selected.isdisjoint(battle.unit_cells(target)):
                 continue
             result = battle.resolve_damage(DamageContext(
-                source=actor, target=target, attack_power=power, is_skill=True,
-                action_name=self.name, ignore_magic_immunity=True, tags={"skill", self.code},
+                source=actor, target=target, attack_power=_blade_power(actor, payload), is_skill=True,
+                action_name=self.name, ignore_magic_immunity=ignore_immunity, tags={"skill", self.code},
+                cannot_evade=cannot_evade, area_cell_hits=battle.unit_hit_count_for_cells(target, cells),
             ))
             if not result.cancelled and result.actual_damage > 0 and _present(target):
                 self.after_hit(battle, actor, target)
@@ -220,6 +325,9 @@ class RoseCut(BladeSkill):
         self.target_mode = "self"
 
     def chosen(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Position]:
+        cached = battle.payload_positions(payload, "declared_blade_cells")
+        if cached:
+            return cached
         patterns = self.patterns(battle, actor)
         return patterns[0] if patterns else []
 
@@ -269,8 +377,14 @@ class LilyCut(BladeSkill):
         super().__init__("lily_cut", "天斩。百合", "选2×2技能伤；使用后公开随机回魔1或回血1/4。")
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
-        return [cells for cells in remote_rectangle_patterns(battle, actor, 2, 2)
-                if len(cells) == 4]
+        return remote_rectangle_patterns(battle, actor, 2, 2)
+
+    def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
+        value = super().ai_payload_value(battle, actor, payload)
+        cost = self.mana_cost_for_payload(battle, actor, payload)
+        hp = min(0.25, max(0.0, actor.max_health - actor.current_hp))
+        mana = min(1.0, max(0.0, actor.max_mana() - actor.current_mana + cost))
+        return value + hp * 150.0 + mana * 9.0
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         super().execute(battle, actor, payload)
@@ -280,8 +394,9 @@ class LilyCut(BladeSkill):
             gained = actor.gain_mana(1)
             battle.log_public_event(f"{actor.name} 的百合回复魔 {gained:g}。", source=actor)
         else:
-            battle.heal(HealContext(source=actor, target=actor, amount=0.25,
-                                    action_name="百合回复生命"))
+            before = actor.current_hp
+            battle.heal(HealContext(source=actor, target=actor, amount=0.25, action_name="百合回复生命"))
+            battle.log_public_event(f"{actor.name} 的百合回复生命 {actor.current_hp - before:g}。", source=actor)
 
 
 class BellflowerCut(BladeSkill):
@@ -292,9 +407,8 @@ class BellflowerCut(BladeSkill):
         if actor.position is None:
             return []
         body = set(battle.unit_cells(actor))
-        return [Position(x, y) for y in range(battle.height) for x in range(battle.width)
-                if Position(x, y) not in body
-                and battle.unit_distance_to_cell(actor, Position(x, y)) <= actor.targeting_range()]
+        return [cell for cell in battle.cells_within_distance(actor, actor.targeting_range())
+                if cell not in body]
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         return [list(group) for group in combinations(self.legal_cells(battle, actor), 3)]
@@ -311,7 +425,7 @@ class BellflowerCut(BladeSkill):
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = Skill.can_use(self, battle, actor, payload)
+        ok, reason = BladePaymentSkill.can_use(self, battle, actor, payload)
         if not ok:
             return ok, reason
         if len(self.legal_cells(battle, actor)) < 3:
@@ -326,13 +440,11 @@ class BellflowerCut(BladeSkill):
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         cells = self.legal_cells(battle, actor)
         return {"cells": positions_to_dict(cells),
-                "target_unit_ids": [unit.unit_id for unit in battle.enemy_units(actor.player_id)
-                                    if _present(unit) and any(cell in battle.unit_cells(unit) for cell in cells)],
+                "target_unit_ids": [unit.unit_id for unit in _area_recipients(battle, actor, cells)],
                 "secondary_cells": [], "requires_target": True,
                 "selection": {"mode": "pattern_cells", "ordered": False,
                               "required_cells": 3, "patterns": []},
-                "free_uses_remaining": int(_cadence(actor).extra_turn_skill_use_available(
-                    battle, actor, self))}
+                **self.payment_options(battle, actor)}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -347,8 +459,10 @@ class BellflowerCut(BladeSkill):
             for targets in combinations(enemy_cells[:9], count):
                 filler = [cell for cell in legal if cell not in targets][:3 - count]
                 patterns.add(tuple(sorted((*targets, *filler), key=lambda cell: (cell.y, cell.x))))
+        options = self.payment_options(battle, actor)["payment_options"]
         payloads = [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                     "cells": positions_to_dict(cells)} for cells in patterns]
+                     "cells": positions_to_dict(cells), "payment_code": option["code"]}
+                    for cells in patterns for option in options]
         return sorted(payloads, key=lambda item: self.ai_payload_value(battle, actor, item),
                       reverse=True)[:24]
 
@@ -356,84 +470,142 @@ class BellflowerCut(BladeSkill):
                                  payload: dict[str, Any]) -> bool:
         return True
 
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        cells = set(self.chosen(battle, actor, payload))
-        power = float(payload.get("declared_blade_power", actor.stat("attack")))
-        for unit_id in payload.get("declared_blade_target_ids", []):
-            target = battle.units.get(unit_id)
-            if _present(target) and any(cell in cells for cell in battle.unit_cells(target)):
-                battle.resolve_damage(DamageContext(
-                    source=actor, target=target, attack_power=power, is_skill=True,
-                    action_name=self.name, ignore_magic_immunity=True, cannot_evade=True,
-                    tags={"skill", self.code},
-                ))
+
+def _wind_area(battle: Battle, actor: Unit, landing: Position, dx: int, dy: int) -> list[Position]:
+    if any(isinstance(trait, ArcAttackTrait) for trait in actor.iter_components()):
+        cells = arc_direction_cells(landing, ARC_CODES[(dx, dy)])
+    else:
+        cells = [landing.offset(dx, dy)] if actor.targeting_range() >= 1 else []
+    return [cell for cell in cells if battle.in_bounds(cell)]
 
 
 def _wind_segment(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
     if not _present(actor):
         return
-    power = float(queued.payload.get("declared_blade_power", actor.stat("attack")))
-    cells = set(queued.target_cells)
-    for unit_id in queued.target_unit_ids:
-        target = battle.units.get(unit_id)
-        if _present(target) and target.player_id != actor.player_id and any(
-                cell in cells for cell in battle.unit_cells(target)):
-            battle.resolve_damage(DamageContext(
-                source=actor, target=target, attack_power=power, is_skill=True,
-                action_name="妖斩。风魔", ignore_magic_immunity=True,
-                tags={"skill", "wind_demon_cut"},
-            ))
+    if actor.cannot_attack:
+        actor.notify_basic_attack_finished(battle, queued.payload, [], missed=True)
+        return
+    power = _blade_power(actor, queued.payload)
+    payload = {**queued.payload, "attack_power_override": power, "area_attack": True,
+               "attack_cells": positions_to_dict(queued.target_cells), "queued_resolution": True}
+    def strike_area() -> list[DamageContext]:
+        damage = []
+        for target in _area_recipients(battle, actor, queued.target_cells):
+            result = battle.resolve_attack_damage(
+                actor, target, action_name="妖斩。风魔", tags={"attack", "area_attack", "wind_demon_cut"},
+                payload=payload,
+            )
+            if result is not None:
+                damage.append(result)
+        return damage
+
+    damage = battle.resolve_from_declared_origin(actor, queued.payload, strike_area)
+    actor.notify_basic_attack_finished(battle, payload, damage, missed=not damage)
 
 
-class WindDemonCut(Skill):
-    ai_payload_value_owned = True
-    ai_enemy_impact_requirement = False
-    target_cells_are_geometry_only = True
+class WindDemonCut(BladePaymentSkill):
     is_displacement_skill = True
+    resolves_from_current_position = True
 
     def __init__(self) -> None:
         super().__init__("wind_demon_cut", "妖斩。风魔",
-                         "选一方向直线移动4格，随后沿该方向各作一次可连锁技能伤害，共两次。",
-                         mana_cost=1, max_uses_per_turn=1, target_mode="cell")
+                         "按合法路径移动整4格，再选一个方向作两次独立可连锁的普攻。")
 
     def routes(self, battle: Battle, actor: Unit) -> dict[Position, list[Position]]:
-        if actor.position is None:
+        if actor.position is None or actor.cannot_move:
             return {}
-        result = {}
+        origin = actor.position
+        result: dict[Position, list[Position]] = {}
+        # Retain a straight route when it is legal, including old end-only commands.
         for dx, dy in DIRECTIONS:
-            route = [actor.position.offset(dx * step, dy * step) for step in range(1, 5)]
-            if all(battle.can_place_unit(actor, cell, ignore=actor, mover=actor) for cell in route):
-                result[route[-1]] = route
+            end = origin.offset(dx * 4, dy * 4)
+            try:
+                if battle.can_place_unit(actor, end, ignore=actor, mover=actor):
+                    result[end] = battle.find_path(actor, end, max_distance=4, exact_distance=4,
+                                                   straight_only=True, use_movement_cost=True)[1:]
+            except ActionError:
+                pass
+        through_units = battle.unit_passes_through_units(actor)
+
+        @cache
+        def steps_from(cell: Position, final: bool) -> tuple[Position, ...]:
+            return tuple(candidate for candidate in battle.neighbors(cell)
+                         if battle.terrain_step_allowed(actor, cell, candidate)
+                         and battle.can_traverse_position(actor, candidate, ignore_units=through_units and not final)
+                         and battle.normal_movement_step_cost(actor, cell, candidate) == 1
+                         and (not final or battle.can_place_unit(actor, candidate, ignore=actor, mover=actor)))
+
+        paths = {origin: []}
+        for step in range(4):
+            next_paths: dict[Position, list[Position]] = {}
+            for previous, path in paths.items():
+                for cell in steps_from(previous, final=step == 3):
+                    next_paths.setdefault(cell, [*path, cell])
+            paths = next_paths
+        for end, path in paths.items():
+            result.setdefault(end, path)
         return result
+
+    def route(self, battle: Battle, actor: Unit, end: Position, payload: dict[str, Any]) -> list[Position]:
+        if (actor.position is None or actor.cannot_move
+                or not battle.can_place_unit(actor, end, ignore=actor, mover=actor)):
+            raise ActionError("所选风魔落格不合法。")
+        if "path" in payload:
+            steps = battle.payload_positions(payload, "path")
+            if len(steps) != 4 or steps[-1] != end:
+                raise ActionError("风魔路线必须逐格走满四步到达落格。")
+            return battle.explicit_path(actor, steps, max_distance=4, exact_distance=4, use_movement_cost=True)[1:]
+        route = self.routes(battle, actor).get(end)
+        if route is None:
+            raise ActionError("没有能走满四步到达所选落格的风魔路线。")
+        return route
+
+    @staticmethod
+    def heading(payload: dict[str, Any], route: list[Position]) -> tuple[int, int]:
+        if "choice_code" in payload:
+            heading = ARC_DIRECTIONS.get(str(payload["choice_code"]))
+            if heading is None:
+                raise ActionError("请选择一个合法的风魔攻击方向。")
+            return heading
+        if "direction" in payload or "dx" in payload:
+            return payload_direction(payload)
+        # Saved actions from before the direction selector follow their last step.
+        return route[-1].x - route[-2].x, route[-1].y - route[-2].y
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        routes = self.routes(battle, actor)
-        if not routes:
-            return False, "没有可直线移动四格的风魔路线。"
-        if payload and payload.get("x") is not None and Position(
-                int(payload["x"]), int(payload["y"])) not in routes:
-            return False, "所选风魔落格不合法。"
-        return True, ""
+        if payload and payload.get("x") is not None:
+            try:
+                end = Position(int(payload["x"]), int(payload["y"]))
+                self.heading(payload, self.route(battle, actor, end, payload))
+            except (ActionError, KeyError, TypeError, ValueError) as exc:
+                return False, str(exc)
+            return True, ""
+        return (True, "") if self.routes(battle, actor) else (False, "没有可走满四步的风魔路线。")
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         routes = self.routes(battle, actor)
-        hit_cells = {cell for end, path in routes.items()
-                     for cell in (end.offset((path[0].x - actor.position.x) * step,
-                                             (path[0].y - actor.position.y) * step)
-                                  for step in range(1, actor.targeting_range() + 1))
-                     if battle.in_bounds(cell)}
+        hit_cells = set()
+        destinations = []
+        for end in routes:
+            for code, (dx, dy), _ in ARC_DIRECTION_CHOICES:
+                cells = _wind_area(battle, actor, end, dx, dy)
+                if cells:
+                    hit_cells.update(cells)
+                    destinations.append({"landing": end.to_dict(), "choice_code": code,
+                                         "destination_cells": positions_to_dict(cells)})
         return {"cells": positions_to_dict(routes),
-                "target_unit_ids": [unit.unit_id for unit in battle.enemy_units(actor.player_id)
-                                    if _present(unit) and any(cell in hit_cells
-                                                              for cell in battle.unit_cells(unit))],
+                "target_unit_ids": [unit.unit_id for unit in battle.all_units() if unit is not actor
+                                    and _present(unit) and not hit_cells.isdisjoint(battle.unit_cells(unit))],
                 "secondary_cells": positions_to_dict(sorted(hit_cells, key=lambda cell: (cell.y, cell.x))),
-                "requires_target": True,
-                "free_uses_remaining": int(_cadence(actor).extra_turn_skill_use_available(
-                    battle, actor, self))}
+                "requires_target": True, "direction_destinations": destinations,
+                "selection": {"mode": "cell_direction", "prompt": "选择落格，再选两击共同的方向。",
+                              "directions": [{"code": code, "label": label}
+                                             for code, _, label in ARC_DIRECTION_CHOICES]},
+                **self.payment_options(battle, actor)}
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
@@ -441,61 +613,89 @@ class WindDemonCut(Skill):
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
-        return {"declared_blade_power": max(0.0, actor.stat("attack") -
-                    int(_cadence(actor).extra_turn_skill_use_available(battle, actor, self)))}
-
-    def ignores_magic_immunity_for_payload(self, battle: Battle, actor: Unit,
-                                           payload: dict[str, Any]) -> bool:
-        return True
+        cells = self.get_target_cells_for_payload(battle, actor, payload)
+        if not cells:
+            raise ActionError("请选择风魔落格。")
+        route = self.route(battle, actor, cells[0], payload)
+        return {"declared_wind_path": positions_to_dict(route), "choice_code": ARC_CODES[self.heading(payload, route)],
+                **self.payment_metadata(actor, payload)}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                 "x": end.x, "y": end.y} for end in self.routes(battle, actor)]
+        options = self.payment_options(battle, actor)["payment_options"]
+        payloads = [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
+                     "x": end.x, "y": end.y, "path": positions_to_dict(route),
+                     "choice_code": code, "payment_code": option["code"]}
+                    for end, route in self.routes(battle, actor).items()
+                    for code, _, _ in ARC_DIRECTION_CHOICES for option in options]
+        return sorted(payloads, key=lambda payload: self.ai_payload_value(battle, actor, payload), reverse=True)
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         cells = self.get_target_cells_for_payload(battle, actor, payload)
-        route = self.routes(battle, actor).get(cells[0]) if cells else None
-        if route is None:
+        if not cells or actor.cannot_attack:
             return -1000.0
-        end = route[-1]
-        dx, dy = route[0].x - actor.position.x, route[0].y - actor.position.y
-        hit = [end.offset(dx * step, dy * step) for step in range(1, actor.targeting_range() + 1)]
-        power = max(0.0, actor.stat("attack") - int(
-            _cadence(actor).extra_turn_skill_use_available(battle, actor, self)))
-        damage = sum(min(target.current_hp, battle.damage_rule.calculate_damage(
-            power, target.stat("defense"))) for target in battle.enemy_units(actor.player_id)
-            if _present(target) and any(cell in battle.unit_cells(target) for cell in hit))
-        return damage * 180.0 - 8.0 if damage else -1000.0
+        end = cells[0]
+        try:
+            route = [] if "choice_code" in payload or "direction" in payload or "dx" in payload else self.route(
+                battle, actor, end, payload)
+            dx, dy = self.heading(payload, route)
+        except (ActionError, KeyError, TypeError, ValueError):
+            return -1000.0
+        hit = _wind_area(battle, actor, end, dx, dy)
+        power = self.payment_metadata(actor, payload)["declared_blade_power"]
+        value = 0.0
+        for target in _area_recipients(battle, actor, hit):
+            if target.physical_immunity:
+                continue
+            enemy = target.player_id != actor.player_id
+            shields = target.total_shields()
+            protection = target.skill_map().get("protection")
+            if (enemy and protection is not None and protection.can_react_to(
+                    battle, target, _reaction_opportunity(actor, target, self.code, hit, ordinary=True))[0]):
+                shields += 2
+            hits = battle.unit_hit_count_for_cells(target, hit)
+            damage = max(0, 2 - shields - target.dodge_charges) * battle.damage_rule.calculate_damage(
+                power + max(0, hits - 1), target.stat("defense"))
+            effect = min(shields, 2) * 8.0 + min(target.current_hp, damage) * 90.0
+            if damage >= target.current_hp:
+                effect += 65.0
+            value += effect if enemy else -1.4 * effect
+        return value - self.mana_cost_for_payload(battle, actor, payload) * 12.0 - 8.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.get_target_cells_for_payload(battle, actor, payload)
-        route = self.routes(battle, actor).get(cells[0]) if cells else None
-        if route is None:
-            battle.log_public_event("妖斩。风魔的直线落格已被堵住。", source=actor)
+        declared_source = battle.declared_source_position(payload)
+        if not cells or (declared_source is not None and actor.position != declared_source):
             return
-        dx, dy = route[0].x - actor.position.x, route[0].y - actor.position.y
-        battle.move_unit(actor, route[-1], via_skill=True, straight_only=True,
-                         max_distance=4, path=route, tags={self.code})
-        if actor.position != route[-1]:
+        try:
+            frozen = battle.payload_positions(payload, "declared_wind_path")
+            route = self.route(battle, actor, cells[0], {"path": positions_to_dict(frozen)} if frozen else payload)
+            dx, dy = self.heading(payload, route)
+            movement = battle.move_unit(actor, route[-1], via_skill=True, max_distance=4, exact_distance=4,
+                                        path=route, tags={self.code})
+        except ActionError:
+            battle.log_public_event("妖斩。风魔的原路线已无法通过。", source=actor)
             return
-        hit = [actor.position.offset(dx * step, dy * step)
-               for step in range(1, actor.targeting_range() + 1)
-               if battle.in_bounds(actor.position.offset(dx * step, dy * step))]
-        targets = [unit for unit in battle.effect_units_at_cells(hit)
-                   if unit.player_id != actor.player_id and _present(unit)]
+        if movement.cancelled or actor.position != route[-1]:
+            return
+        hit = _wind_area(battle, actor, actor.position, dx, dy)
+        targets = _area_recipients(battle, actor, hit)
+        frozen_payment = {key: payload[key] for key in ("declared_blade_power", "declared_blade_penalty") if key in payload}
         for index in (1, 2):
-            battle.queue_skill_effect_action(
+            attack = battle.build_skill_effect_action(
                 actor=actor, display_name=f"妖斩。风魔第{index}击",
                 effect_code="wind_demon_segment", effect_resolver=_wind_segment,
                 target_units=targets, target_cells=hit, include_cell_units=False,
-                payload={"declared_blade_power": payload.get("declared_blade_power", actor.stat("attack")),
-                         "origin_skill_code": self.code},
+                payload={**frozen_payment, "type": "attack", "unit_id": actor.unit_id,
+                         "attack_cost": 0, "movement_followup_attack": True, "origin_skill_code": self.code,
+                         "origin_action_type": "skill", "refresh_cell_targets": "others", "area_attack": True},
                 segment_index=index, segment_count=2,
             )
+            attack.action_type = "attack"
+            battle.queue_followup_action(attack)

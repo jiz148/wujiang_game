@@ -10,6 +10,7 @@ from wujiang.tactical.heroes.common import MachineGunSkill, positions_to_dict
 
 
 _STATS = ("attack", "defense", "speed", "attack_range", "mana")
+_STAT_CAP = 10
 
 
 def _present(unit: Unit | None) -> bool:
@@ -87,9 +88,13 @@ class ElectronicMultiformDragonSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("electronic_multiform_dragon", "电子多变龙",
-                         "使范内另一名己方机甲的攻守速范魔各增加本单位相应能力，并额外取得本单位原有技能的独立使用入口。",
+                         "使范内另一名己方机甲的攻守速范魔各增加本单位相应能力，每项最高到10，并可每回合额外使用本单位的技能。",
                          target_mode="ally")
         self.source_definitions: list[Skill] = []
+
+    def _stat_gains(self, actor: Unit, recipient: Unit) -> dict[str, float]:
+        return {name: max(0, min(actor.stat(name), _STAT_CAP - getattr(recipient.base_stats, name)))
+                for name in _STATS}
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.player_units(actor.player_id)
@@ -136,9 +141,10 @@ class ElectronicMultiformDragonSkill(Skill):
         if target not in self.targets(battle, actor):
             return -1000.0
         survival = min(1.0, max(0.15, target.current_hp / max(target.max_health, 0.01)))
-        stat_value = (actor.stat("attack") * 35 + actor.stat("defense") * 30
-                      + actor.stat("speed") * 24 + actor.stat("attack_range") * 16
-                      + actor.stat("mana") * 5)
+        gains = self._stat_gains(actor, target)
+        stat_value = (gains["attack"] * 35 + gains["defense"] * 30
+                      + gains["speed"] * 24 + gains["attack_range"] * 16
+                      + gains["mana"] * 5)
         skill_value = 28.0 * len(self.source_definitions or _printed_core_skills(actor))
         return (stat_value + skill_value) * survival - 24.0
 
@@ -160,7 +166,7 @@ class ElectronicMultiformDragonSkill(Skill):
             battle.log_public_event(outcome.reason or f"{target.name} 未接受电子多变龙。",
                                     source=actor, target=target)
             return
-        bonuses = {name: actor.stat(name) for name in _STATS}
+        bonuses = self._stat_gains(actor, recipient)
         definitions = self.source_definitions or _printed_core_skills(actor)
         grant_number = int(getattr(recipient, "_electronic_core_grants", 0)) + 1
         recipient._electronic_core_grants = grant_number
@@ -169,5 +175,6 @@ class ElectronicMultiformDragonSkill(Skill):
         for skill in definitions:
             recipient.skills.append(_fresh_borrowed_skill(skill, recipient, grant_number, actor.unit_id))
         battle.record_skill_effect(recipient)
-        battle.log_public_event(f"{recipient.name} 受到电子多变龙增幅，五项能力提升并获得额外技能。",
+        growth = "，能力值提升" if any(bonuses.values()) else ""
+        battle.log_public_event(f"{recipient.name} 受到电子多变龙增幅{growth}，获得额外技能。",
                                 source=actor, target=recipient)

@@ -6,9 +6,10 @@ from contextvars import copy_context
 from copy import deepcopy
 from functools import cache
 from typing import TYPE_CHECKING, Any, Iterable, Optional, Protocol
-from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, Position, Unit, battle_state_rollback
+from wujiang.tactical.engine.core import ActionError, Battle, BattleComponent, Position, Unit, battle_state_rollback
 from wujiang.tactical.prediction import direct_scoring, expected_local, record_candidates
 from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
+from wujiang.tactical.rooms.ai_late_scoring import uesugi_damage_score, uesugi_damage_state
 from wujiang.tactical.rooms.ai_targets import living_hostile_combatants
 
 if TYPE_CHECKING:
@@ -18,12 +19,14 @@ if TYPE_CHECKING:
 PositionReach = dict[str, tuple[int, tuple[Position, ...], int]]
 
 
-def _position_reach(battle: Battle, units: Iterable[Unit]) -> PositionReach:
+def _position_reach(battle: Battle, units: Iterable[Unit], *, include_movement: bool = True) -> PositionReach:
     result = {}
     for unit in units:
         cells = tuple(battle.unit_cells(unit))
         if cells:
-            reach = unit.normal_move_distance() + unit.targeting_range()
+            reach = unit.targeting_range()
+            if include_movement:
+                reach += unit.normal_move_distance()
             result[unit.unit_id] = (unit.player_id, cells, reach)
     return result
 
@@ -51,11 +54,57 @@ def _coarse_position_value(geometry: PositionReach, unit_id: str) -> float:
     return max(0.0, 6.0 - max(0.0, distance - reach))
 
 
+def _custom_basic_attack_targets(battle: Battle, units: Iterable[Unit]) -> dict[str, set[str]]:
+    result = {}
+    for unit in units:
+        if not unit.alive or unit.banished or unit.position is None or unit.cannot_attack:
+            continue
+        # Ordinary attacks already fit the footprint/range test. A component
+        # can supply extra origins or an attack area extending beyond it.
+        if any(type(component).basic_attack_preview is not BattleComponent.basic_attack_preview
+               or type(component).basic_attack_area_cells is not BattleComponent.basic_attack_area_cells
+               or type(component).basic_attack_origins is not BattleComponent.basic_attack_origins
+               or type(component).allows_remote_basic_attack_target is not BattleComponent.allows_remote_basic_attack_target
+               or component.ignores_direct_unit_target_line(battle, unit)
+               or component.ignores_basic_attack_target_line(battle, unit)
+               for component in unit.iter_components()) or any(
+                   effect.ignores_direct_unit_target_line(battle, unit) for effect in battle.field_effects):
+            result[unit.unit_id] = set(battle.basic_attack_target_ids_for_payload(unit, {}))
+    return result
+
+
+def _changed_immediate_positions(
+    battle: Battle,
+    before: PositionReach,
+    after: PositionReach,
+    before_custom: dict[str, set[str]],
+    after_custom: dict[str, set[str]],
+    affected: set[str],
+) -> set[str]:
+    def reaches(source: str, target: str, geometry: PositionReach, custom: dict[str, set[str]]) -> bool:
+        if source not in geometry or target not in geometry or geometry[source][0] == geometry[target][0]:
+            return False
+        if source in custom:
+            return target in custom[source]
+        _, cells, limit = geometry[source]
+        return any(left.distance_to(right) <= limit and battle.cells_are_straight_aligned(left, right)
+                   for left in cells for right in geometry[target][1])
+
+    scope = set(affected)
+    for other in (before.keys() | after.keys()) - affected:
+        if any(reaches(other, unit_id, before, before_custom) != reaches(other, unit_id, after, after_custom)
+               or reaches(unit_id, other, before, before_custom) != reaches(unit_id, other, after, after_custom)
+               for unit_id in affected):
+            scope.add(other)
+    return scope
+
+
 class DecisionServices(Protocol):
     AICandidate: Any
     DifficultyProfile: Any
     ai_enemy_view: Any
     alexander_magic_coverage_value: Any
+    available_hidden_target_skill_action: Any
     best_candidate: Any
     best_unit_candidate: Any
     build_attack_candidates: Any
@@ -91,12 +140,14 @@ class AIDecisionCoordinator:
             return best_move.payload
         if best_non_move is not None and best_non_move.score > 0:
             return best_non_move.payload
-        return {"type": "end_turn"}
+        required, _ = battle.required_turn_attack((actor,))
+        return required or {"type": "end_turn"}
 
 
     def choose_turn_bundle_action(self, battle: Battle, units: Iterable[Unit], difficulty: str) -> tuple[dict[str, Any], Optional[Unit]]:
         self.services.clear_follow_anchor_cache(battle)
         profile = self.services.difficulty_profile(difficulty)
+        units = tuple(units)
         non_move_candidates: list[tuple[Unit, self.services.AICandidate]] = []
         move_candidates: list[tuple[Unit, self.services.AICandidate]] = []
         fallback_candidates: list[tuple[Unit, self.services.AICandidate]] = []
@@ -122,7 +173,8 @@ class AIDecisionCoordinator:
         chosen = self.services.best_unit_candidate(fallback_candidates)
         if chosen is not None:
             return chosen[1].payload, chosen[0]
-        return {"type": "end_turn"}, None
+        required, actor = battle.required_turn_attack(units)
+        return (required or {"type": "end_turn"}), actor
 
 
     def turn_action_candidates(self,
@@ -138,9 +190,13 @@ class AIDecisionCoordinator:
             for action in actor.actions_taken_this_turn
         )
         for action in action_snapshot.get("actions", []):
-            if not action.get("available"):
-                continue
             kind = str(action.get("kind") or "")
+            if not action.get("available"):
+                if kind != "skill" or preserve_new_stealth:
+                    continue
+                action = self.services.available_hidden_target_skill_action(battle, actor, str(action["code"]))
+                if action is None:
+                    continue
             if kind == "move":
                 move_candidates.extend(self.services.build_move_candidates(battle, actor, action, profile))
             elif preserve_new_stealth:
@@ -168,6 +224,13 @@ class AIDecisionCoordinator:
                     if hide_before_passing is not None and hide_before_passing(battle, actor):
                         useful_candidates.append(candidate)
                 candidates = useful_candidates
+        policy = getattr(actor, "ai_policy", None)
+        if policy is not None and move_candidates:
+            preparation = policy.preparatory_move(battle, actor, candidates, move_candidates, profile)
+            if preparation is not None:
+                move, score = preparation
+                candidates.append(self.services.AICandidate(move.payload, score, move.summary))
+                move_candidates = [candidate for candidate in move_candidates if candidate is not move]
         record_candidates(actor, candidates, move_candidates)
         return candidates, move_candidates
 
@@ -447,12 +510,14 @@ class AIDecisionCoordinator:
         units = list(battle.all_units())
         original_units = {candidate.unit_id: candidate for candidate in units}
         kind = prompt.get("kind")
+        local_optional = (kind in {"optional_swap", "optional_placement"}
+                          and getattr(unit.ai_policy, "ai_local_optional_position_scoring", False))
         local_attack_swap = kind == "attack_swap" and any(
             getattr(component, "ai_local_attack_swap_position_scoring", False)
             for component in unit.iter_components()
         )
         local_positions = (
-            local_attack_swap or kind == "rotation" and any(
+            local_optional or local_attack_swap or kind == "rotation" and any(
                 getattr(component, "code", None) == "battle_rotation"
                 and getattr(component, "ai_local_position_scoring", False)
                 for component in unit.iter_components()
@@ -461,7 +526,10 @@ class AIDecisionCoordinator:
                 for component in unit.iter_components()
             )
         )
-        original_geometry = _position_reach(battle, units) if local_positions else {}
+        original_geometry = _position_reach(battle, units, include_movement=not local_optional) if local_positions else {}
+        original_attacks = _custom_basic_attack_targets(battle, units) if local_optional else {}
+        original_combat_stats = {candidate.unit_id: (candidate.stat("attack"), candidate.stat("defense"))
+                                 for candidate in units if candidate.unit_id in original_geometry} if local_optional else {}
         compare_surviving_targets = kind in {"rotation", "formation"} or (
             unit.hero_code == "excel_r196" and kind in {"optional_swap", "optional_placement"}
         )
@@ -497,6 +565,8 @@ class AIDecisionCoordinator:
             placement_attack = None
             after_position = {}
             affected = {unit.unit_id, choice.partition("@")[0]}
+            if local_optional and (source_id := prompt["action_payload"].get("unit_id")):
+                affected.add(source_id)
             with battle_state_rollback(battle, ai_probe=False):
                 # The outer enemy-view context is itself a probe; replay the real
                 # damage hooks against that visible view, then restore every state.
@@ -535,16 +605,23 @@ class AIDecisionCoordinator:
                         if local_attack_swap and magic_gain:
                             affected.add(candidate.unit_id)
                 if local_positions:
-                    geometry = _position_reach(battle, units)
+                    geometry = _position_reach(battle, units, include_movement=not local_optional)
                     affected.update(candidate_id for candidate_id in original_geometry.keys() | geometry.keys()
                                     if original_geometry.get(candidate_id) != geometry.get(candidate_id))
-                    scope = (_directly_related_positions(original_geometry, affected)
-                             | _directly_related_positions(geometry, affected))
+                    if local_optional:
+                        affected.update(candidate.unit_id for candidate in units if candidate.unit_id in geometry
+                                        and original_combat_stats.get(candidate.unit_id)
+                                        != (candidate.stat("attack"), candidate.stat("defense")))
+                        scope = _changed_immediate_positions(battle, original_geometry, geometry, original_attacks,
+                                                             _custom_basic_attack_targets(battle, units), affected)
+                    else:
+                        scope = (_directly_related_positions(original_geometry, affected)
+                                 | _directly_related_positions(geometry, affected))
                     after_position = {
                         candidate.unit_id: self.services.reviewed_r17_position_value(battle, unit, candidate)
                         for candidate in units if candidate.unit_id in scope and candidate.unit_id in geometry
                     }
-                    if local_attack_swap:
+                    if local_attack_swap or local_optional:
                         for candidate_id in geometry:
                             if candidate_id in scope:
                                 continue
@@ -590,28 +667,27 @@ class AIDecisionCoordinator:
         if trait is None:
             return {"type": "damage_choice", "unit_id": unit.unit_id, "target_unit_id": "decline"}
         routes = trait.routes(battle, unit)
-        best = (8.0, "decline")
+        best = (0.0, "decline")
+        before = uesugi_damage_state(battle)
         for choice in prompt.get("options", []):
             path = routes.get(choice)
             if path is None:
                 continue
             with ai_probe_rollback(battle):
-                before = self.services.r23_action_state(battle)
-                position_before = self.services.reviewed_r17_position_value(battle, unit, unit)
                 try:
-                    battle.move_unit(unit, path[-1], forced=True, ignore_units=True, path=path[1:],
-                                     max_distance=6, exact_distance=6, straight_only=True,
-                                     tags={"uesugi_end_dash", f"source:{unit.unit_id}"})
-                    for target, _ in battle.path_crossing_events(unit, path):
-                        if unit.alive and target.alive:
-                            battle.resolve_damage(DamageContext(
-                                source=unit, target=target, attack_power=max(0.0, unit.stat("attack") - 1),
-                                is_skill=False, from_field_effect=True, action_name="轮末穿人伤害",
-                                tags={"movement", "pass_through_damage"}))
+                    battle.pending_damage_choice = None
+                    if not trait.execute_route(battle, unit, path):
+                        continue
+                    battle.advance_followup_actions()
+                    battle.resolve_automatic_reaction_choices()
+                    while battle.pending_chain is not None and battle.pending_damage_choice is None:
+                        reactor = battle.get_unit(battle.pending_chain.current_unit_id())
+                        options = battle.reaction_snapshot_for(reactor)["actions"]
+                        reaction = self.choose_chain_reaction(battle, reactor, options, "standard")
+                        battle.perform_action(reaction or {"type": "chain_skip"})
                 except (ActionError, KeyError, TypeError, ValueError):
                     continue
-                score = self.services.r23_action_delta(unit, before)
-                score += 0.9 * (self.services.reviewed_r17_position_value(battle, unit, unit) - position_before)
+                score = uesugi_damage_score(unit, before)
                 if score > best[0]:
                     best = (score, choice)
         return {"type": "damage_choice", "unit_id": unit.unit_id, "target_unit_id": best[1]}

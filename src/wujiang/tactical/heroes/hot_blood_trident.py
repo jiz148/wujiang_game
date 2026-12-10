@@ -7,9 +7,99 @@ from typing import Any
 from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, Position, QueuedAction, Skill, StatusEffect, Trait, Unit,
 )
-from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
+from wujiang.tactical.heroes.ai_policy import AISkillScoreContext, HeroAIPolicy
 from wujiang.tactical.heroes.common import payload_direction, positions_to_dict
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS, square_around_cells
+from wujiang.tactical.skill_damage_catalog import skill_declares_damage
+
+
+def _wide_attack_cells(battle: Battle, actor: Unit, origin: Position) -> list[Position]:
+    body = set(battle.unit_cells_at(actor, origin))
+    return [cell for cell in square_around_cells(battle, body, radius=2) if cell not in body]
+
+
+class TridentAIPolicy(HeroAIPolicy):
+    def skill_score_bonus(self, battle: Battle, actor: Unit, action: dict,
+                          payload: dict, score: float) -> float:
+        if payload.get("skill_code") != "pierce":
+            return 0.0
+        free = actor.skill_map().get("chess_synergy_pierce")
+        if free is None:
+            return 0.0
+        equivalent = {**payload, "skill_code": free.code}
+        if (free.can_use(battle, actor, equivalent)[0]
+                and free.mana_cost_for_payload(battle, actor, equivalent)
+                < actor.get_skill("pierce").mana_cost_for_payload(battle, actor, payload)):
+            return -1e-6
+        return 0.0
+
+    @staticmethod
+    def _wide_targets(battle: Battle, actor: Unit, payload: dict) -> tuple[dict, list[Unit]]:
+        resolved = battle.resolved_basic_attack_payload(actor, payload)
+        if not resolved.get("trident_wide_attack"):
+            return resolved, []
+        cells = battle.payload_positions(resolved, "attack_cells")
+        hits_allies = all(component.basic_attack_area_affects_allies(battle, actor, resolved)
+                          for component in actor.iter_components())
+        targets = [target for target in battle.effect_units_at_cells(cells, ignore=actor)
+                   if hits_allies or target.player_id != actor.player_id]
+        return resolved, targets
+
+    @staticmethod
+    def _wide_value(battle: Battle, actor: Unit, payload: dict, targets: list[Unit]) -> tuple[float, float, bool]:
+        from wujiang.tactical.rooms.ai_attack_scoring import scored_kill_probability
+        from wujiang.tactical.rooms.ai_damage_probes import (
+            estimate_attack_damage, estimate_attack_non_hp_value, has_non_hp_damage_value,
+        )
+        from wujiang.tactical.rooms.ai_weather_scoring import friendly_fire_penalty, hostile_unit_value
+
+        enemy_value = friendly_cost = 0.0
+        lethal_collateral = False
+        attack_power = battle.basic_attack_preview_power(actor, payload)
+        for target in targets:
+            damage = estimate_attack_damage(battle, actor, target, payload, attack_power=attack_power)
+            kill = scored_kill_probability(damage, target.current_hp - 1e-9)
+            impact = min(damage, target.current_hp) * 100.0
+            if has_non_hp_damage_value(target):
+                impact += estimate_attack_non_hp_value(battle, actor, target, payload, attack_power=attack_power)
+            if target.player_id == actor.player_id:
+                friendly_cost += impact * 1.2 + (friendly_fire_penalty(target) + 95.0) * kill
+                lethal_collateral |= kill > 0
+            elif impact > 0:
+                enemy_value += impact + 95.0 * kill + hostile_unit_value(target) * 0.65
+        return enemy_value, friendly_cost, lethal_collateral
+
+    def late_attack_score(self, battle: Battle, actor: Unit, target: Unit | None,
+                          payload: dict, profile: Any, shared: Any) -> float | None:
+        resolved, targets = self._wide_targets(battle, actor, payload)
+        if not resolved.get("trident_wide_attack"):
+            return None
+        value, collateral, _ = self._wide_value(battle, actor, resolved, targets)
+        required = shared.required_attack_target(battle, actor)
+        obligation = 500.0 if required in targets else 0.0
+        return value - collateral + obligation + profile.aggressive_bonus
+
+    def preparatory_move(self, battle: Battle, actor: Unit, candidates: list,
+                         moves: list, profile: Any) -> tuple[object, float] | None:
+        attack = next((candidate.payload for candidate in candidates
+                       if candidate.payload.get("type") == "attack"), None)
+        if attack is None:
+            return None
+        resolved, targets = self._wide_targets(battle, actor, attack)
+        if not any(target.player_id == actor.player_id for target in targets):
+            return None
+        value, _, lethal_collateral = self._wide_value(battle, actor, resolved, targets)
+        if not lethal_collateral or value <= 0:
+            return None
+        enemies = {target.unit_id for target in targets if target.player_id != actor.player_id}
+        plan_value = value + profile.aggressive_bonus - 1.0
+        for move in sorted(moves, key=lambda candidate: candidate.score, reverse=True):
+            destination = Position(move.payload["x"], move.payload["y"])
+            cells = _wide_attack_cells(battle, actor, destination)
+            new_targets = battle.effect_units_at_cells(cells, ignore=actor)
+            if {target.unit_id for target in new_targets} == enemies:
+                return move, plan_value
+        return None
 
 
 class FlameChargeSkill(Skill):
@@ -163,7 +253,7 @@ class FlameChargeSkill(Skill):
         if not actor.alive or actor.banished or actor.position is None:
             return
         origin = Position(**payload["charge_origin"]) if payload.get("charge_origin") else actor.position
-        if actor.position != origin:
+        if getattr(actor, "_resolution_actual_position", actor.position) != origin:
             return
         dx, dy = ((destination.x - origin.x) // self.landing_distance,
                   (destination.y - origin.y) // self.landing_distance)
@@ -189,7 +279,8 @@ class HeatedLaughSkill(Skill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
-        return 45.0 * max(0.0, actor.max_mana() - actor.current_mana) - 7.0
+        expected_refill = 0.5 * max(0.0, actor.max_mana() - actor.current_mana)
+        return 45.0 * expected_refill - 7.0
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -212,15 +303,13 @@ class TridentWideAttackTrait(Trait):
                                 payload: dict[str, Any] | None = None) -> list[Position] | None:
         if actor.position is None or (payload or {}).get("reaction_attack"):
             return None
-        body = set(battle.unit_cells(actor))
-        return [cell for cell in square_around_cells(battle, battle.unit_cells(actor), radius=2)
-                if cell not in body]
+        return _wide_attack_cells(battle, actor, actor.position)
 
     def basic_attack_payload_metadata(self, battle: Battle, actor: Unit,
                                       payload: dict[str, Any] | None = None) -> dict[str, Any]:
         cells = self.basic_attack_area_cells(battle, actor, payload)
         return {"attack_cells": positions_to_dict(cells), "area_attack": True,
-                "single_hit_per_recipient": True} if cells else {}
+                "single_hit_per_recipient": True, "trident_wide_attack": True} if cells else {}
 
     def basic_attack_preview(self, battle: Battle, actor: Unit,
                              payload: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -235,17 +324,18 @@ class TridentWideAttackTrait(Trait):
 def _resolve_trident_pursuit(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
     for unit_id in queued.target_unit_ids:
         target = battle.units.get(unit_id)
-        if target is not None and target.alive and target.position is not None:
+        if target is not None and target.alive and not target.banished and target.position is not None and (
+                not queued.target_cells or any(cell in queued.target_cells for cell in battle.unit_cells(target))):
             battle.resolve_damage(DamageContext(
                 source=actor, target=target, attack_power=0,
-                raw_damage=target.max_health / 4, is_skill=False,
+                raw_damage=0.25, is_skill=False,
                 action_name="热血三叉戟追伤", tags={"trait", "trident_pursuit"},
             ))
 
 
 class TridentPursuitMark(StatusEffect):
     def __init__(self, source: Unit, created_turn: int) -> None:
-        super().__init__("杏村追击记号", "被杏村两次选为攻击或伤害对象后，下个本人轮末受到最大生命1/4伤害。")
+        super().__init__("杏村追击记号", "被杏村两次选为攻击或伤害对象后，下个本人轮末受到0.25点伤害。")
         self.source_unit_id = source.unit_id
         self.count = 1
         self.armed_turn = -1
@@ -257,11 +347,12 @@ class TridentPursuitMark(StatusEffect):
             return
         source = battle.units.get(self.source_unit_id) or next(
             (unit for unit in battle.destroyed_units if unit.unit_id == self.source_unit_id), None)
-        if source is not None and owner.alive and owner.position is not None:
+        cells = battle.unit_cells(owner)
+        if source is not None and cells:
             battle.queue_skill_effect_action(
                 actor=source, display_name="热血三叉戟追伤", effect_code="trident_pursuit",
                 effect_resolver=_resolve_trident_pursuit,
-                payload={"after_death_effect": True}, target_units=[owner],
+                payload={"after_death_effect": True}, target_units=[owner], target_cells=cells,
                 include_cell_units=False, hostile=source.player_id != owner.player_id,
             )
         owner.remove_status(self, battle)
@@ -269,20 +360,25 @@ class TridentPursuitMark(StatusEffect):
 
 class TridentPursuitTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("杏村追击", "同一单位两次成为本体的普攻或伤害对象后，在该受体下一本人轮末追伤1/4血。")
+        super().__init__("杏村追击", "同一单位两次成为本体的普攻或伤害对象后，在该受体下一本人轮末造成0.25点追伤。")
 
     def on_owner_action_declared(self, battle: Battle, action_type: str,
                                  payload: dict[str, Any]) -> None:
         owner = self.owner
         if owner is None:
             return
+        skill = None
         if action_type == "skill":
             skill = owner.get_skill(str(payload.get("skill_code") or ""))
-            if skill is None or not (skill.directly_damages_on_use() or skill.code == "pierce"):
+            if not skill_declares_damage(skill):
                 return
-            targets = skill.get_target_units_for_payload(battle, owner, payload)
         elif action_type != "attack":
             return
+        declared = getattr(battle, "_currently_declaring_action", None)
+        if declared is not None and declared.actor_id == owner.unit_id and declared.action_type == action_type:
+            targets = [battle.units.get(target_id) for target_id in declared.target_unit_ids]
+        elif skill is not None:
+            targets = skill.get_target_units_for_payload(battle, owner, payload)
         else:
             cells = battle.payload_positions(payload, "attack_cells")
             targets = (battle.effect_units_at_cells(cells) if cells else

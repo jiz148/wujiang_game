@@ -67,13 +67,13 @@ def _award_counter(battle: Battle, chooser: Unit, *, reason: str) -> None:
 def _firework_hit(battle: Battle, source: Unit, queued: QueuedAction) -> None:
     if not _present(source):
         return
-    power = float(queued.payload.get("firework_damage", 0))
+    power = float(queued.payload.get("attack_power", queued.payload.get("firework_damage", 0)))
     for unit_id in queued.target_unit_ids:
         target = battle.units.get(unit_id)
         if not _present(target) or target.player_id == source.player_id:
             continue
         battle.resolve_damage(DamageContext(
-            source=source, target=target, attack_power=0, raw_damage=power,
+            source=source, target=target, attack_power=power,
             is_skill=True, action_name=queued.display_name, ignore_shield=True,
             tags={"skill", "lonely_firework", str(queued.payload.get("firework_kind"))},
         ))
@@ -143,30 +143,32 @@ class FireworkNature(Trait):
                 if isinstance(effect, FireworkAura) and effect.source_unit_id == owner.unit_id:
                     battle.remove_field_effect(effect)
 
-    def retaliate(self, battle: Battle, target: Unit, amount: float) -> None:
+    def retaliate(self, battle: Battle, target: Unit, steps: int = 1) -> None:
         owner = self.owner
-        if not _present(owner) or not _present(target) or target.player_id == owner.player_id or amount <= 0:
+        if not _present(owner) or not _present(target) or target.player_id == owner.player_id or steps <= 0:
             return
+        power = FIREWORKS[self.firework_kind][2] * steps
         battle.queue_skill_effect_action(
             actor=owner, display_name=f"{owner.name}反噬", effect_code="lonely_firework_hit",
             effect_resolver=_firework_hit, target_units=[target], include_cell_units=False,
-            payload={"firework_damage": amount, "firework_kind": self.firework_kind,
+            description=f"以威力{power}结算一次破魔伤害。",
+            payload={"attack_power": power, "firework_kind": self.firework_kind,
                      "ignore_shield": True},
         )
 
     def on_any_skill_declared(self, battle: Battle, actor: Unit, skill: Skill) -> None:
         if self.firework_kind == "skill":
-            self.retaliate(battle, actor, 2)
+            self.retaliate(battle, actor)
 
     def on_any_basic_attack_finished(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any], damage_contexts: list[DamageContext],
                                      missed: bool) -> None:
         if self.firework_kind == "attack":
-            self.retaliate(battle, actor, 2)
+            self.retaliate(battle, actor)
 
     def on_unit_moved(self, battle: Battle, ctx: MoveContext) -> None:
         if self.firework_kind == "move" and not ctx.cancelled:
-            self.retaliate(battle, ctx.unit, max(0, len(ctx.path) - 1))
+            self.retaliate(battle, ctx.unit, steps=len(ctx.path) - 1)
 
     def on_unit_destroyed(self, battle: Battle, destroyed_unit: Unit) -> None:
         if destroyed_unit is self.owner:

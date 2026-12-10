@@ -1,7 +1,7 @@
 """Exact source-row assembly for R216 青冰白玉龙."""
 
 from wujiang.tactical.heroes.frost_dragon import (
-    FrostDragonWeatherTrait, FrostGaleSkill, FrostRemoteDragonLeech,
+    FrostDragonAIPolicy, FrostDragonWeatherTrait, FrostGaleSkill, FrostRemoteDragonLeech,
     FrostWeatherSkill, IceThornSkill,
 )
 from wujiang.tactical.heroes.hero_kit import FragmentMappedHeroKit, register_hero_kit
@@ -19,6 +19,7 @@ def install(r) -> None:
         traits={
             "此单位在寒霜中速+1，并且有1/3的几率令伤害无效化": FrostDragonWeatherTrait,
         },
+        ai_policy=FrostDragonAIPolicy(),
         attributes={"footprint_width": 2, "footprint_height": 2,
                     "entry_footprint_width": 2, "entry_footprint_height": 2},
     ))

@@ -5,6 +5,17 @@ from itertools import combinations
 import json
 from pathlib import Path
 
+
+def _read_reviewed_inventory(filename: str, expected: str, error: str):
+    # Git may check these JSON inventories out with Windows line endings.
+    # Keep the exact content pin and accept only that line-ending translation.
+    data = Path(__file__).with_name(filename).read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        data = data.replace(b"\r\n", b"\n")
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise RuntimeError(error)
+    return json.loads(data)
+
 # Whole-file SHA-256 anchors both sides of each reviewed change. All other
 # runtime, machine, binary, rule and test hashes still have to match.
 REAL_WINDOW = ('src/wujiang/tools/ai_stress_fixtures.py',
@@ -764,10 +775,11 @@ IRO_EYE_AND_PIERCE_FIXES = (
 def iro_reviewed_yaichi_receipts():
     # The previously pinned cohorts and these 33 Yaichi receipts were all
     # rescreened for Iro/Eye in their signed boards and executed test scope.
-    data = Path(__file__).with_name('hero_audit_r181_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '51feebd284d83dd09aa22881f188548afeb9fc3d6bb9b01e35086071d74f7a9a':
-        raise RuntimeError('R181 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r181_receipts.json',
+        '51feebd284d83dd09aa22881f188548afeb9fc3d6bb9b01e35086071d74f7a9a',
+        'R181 reviewed receipt inventory changed',
+    )
 
 
 @cache
@@ -775,50 +787,55 @@ def firegate_reviewed_disjoint_receipts():
     # Each signature was current before the Firegate edit and was screened
     # using its signed artifacts and exact executed test scope. The single
     # Ziyan receipt supplies two shared Pierce assertions for Iro.
-    data = Path(__file__).with_name('hero_audit_r182_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'e9d4bc96fb605b1ecb3bd231a1323759119bfa30adff11ca44301cc4e4ce90e5':
-        raise RuntimeError('R182 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r182_receipts.json',
+        'e9d4bc96fb605b1ecb3bd231a1323759119bfa30adff11ca44301cc4e4ce90e5',
+        'R182 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def nizo_reviewed_disjoint_receipts():
     # The signed tests and saved boards omit Nizo. Retain the one shared
     # Ziyan Pierce receipt as well as receipts from the earlier gates.
-    data = Path(__file__).with_name('hero_audit_r183_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '4fb898daa5dfd94d37914501cf26ba1edc5c49292d5fefdd9099a8908c1061e6':
-        raise RuntimeError('R183 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r183_receipts.json',
+        '4fb898daa5dfd94d37914501cf26ba1edc5c49292d5fefdd9099a8908c1061e6',
+        'R183 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def ashigaru_reviewed_disjoint_receipts():
     # The earlier gates and the one shared Pierce case used signed tests
     # and boards without Ashigaru or the revised Gather behavior.
-    data = Path(__file__).with_name('hero_audit_r184_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '60775dd7170d67fbbee20e4c217b895cc526b30bf651a7b37817b8ae8002e86c':
-        raise RuntimeError('R184 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r184_receipts.json',
+        '60775dd7170d67fbbee20e4c217b895cc526b30bf651a7b37817b8ae8002e86c',
+        'R184 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def orca_reviewed_disjoint_receipts():
     # The earlier gates and shared Pierce case did not contain the Orca carrier
     # or craft in the reviewed test sources or signed battle snapshots.
-    data = Path(__file__).with_name('hero_audit_r185_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '739461ce5d6933684969de9e39ca415fe5471ef7a431f5420a9f1e6aacafcfe1':
-        raise RuntimeError('R185 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r185_receipts.json',
+        '739461ce5d6933684969de9e39ca415fe5471ef7a431f5420a9f1e6aacafcfe1',
+        'R185 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def beetle_reviewed_prior_receipts():
     # Earlier gates use reviewed signatures. The few boards that contain
     # R172 use its unchanged rules or Sword tag, without its updated AI.
-    data = Path(__file__).with_name('hero_audit_r172_approved_ai_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '08d7d72cbea82b1b980b24a066aacaa0ab4a646e23ba0f5f81eab4cef2a10f36':
-        raise RuntimeError('R172 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r172_approved_ai_receipts.json',
+        '08d7d72cbea82b1b980b24a066aacaa0ab4a646e23ba0f5f81eab4cef2a10f36',
+        'R172 reviewed receipt inventory changed',
+    )
 
 
 @cache
@@ -827,10 +844,11 @@ def blazing_sun_reviewed_prior_receipts():
     # the opt-in Sky Fire scorer. Live turn filtering and every other
     # weather scorer are unchanged. The Sea Emperor linked fixture used
     # Fire Vortex and formal turns, with no Sky Fire or AI selection.
-    data = Path(__file__).with_name('hero_audit_r173_approved_ai_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '9fb6eea9c046858bf315635e3da594aeabc1a05e6865a6edad536c5766c35b56':
-        raise RuntimeError('R173 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r173_approved_ai_receipts.json',
+        '9fb6eea9c046858bf315635e3da594aeabc1a05e6865a6edad536c5766c35b56',
+        'R173 reviewed receipt inventory changed',
+    )
 
 
 @cache
@@ -838,39 +856,43 @@ def sea_emperor_shortlist_reviewed_prior_receipts():
     # The shortlist is owned by R176 and reached only by its two area spells.
     # Orca uses generic Water Wave. The R178 shared board uses R176 only
     # as a manually reacting Knockback defender, so its evidence carries.
-    data = Path(__file__).with_name('hero_audit_r176_approved_ai_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '08675b0dd5e9bd6ec74fd176812185815ab842e23765d217fc8b0ddfe084dc3d':
-        raise RuntimeError('R176 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r176_approved_ai_receipts.json',
+        '08675b0dd5e9bd6ec74fd176812185815ab842e23765d217fc8b0ddfe084dc3d',
+        'R176 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def blazing_sun_immediate_reviewed_prior_receipts():
     # Only Sky Fire reachably uses the changed window estimate. The linked
     # R176 receipt uses a manually declared Fire Vortex and formal turns.
-    data = Path(__file__).with_name('hero_audit_r173_immediate_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '7f13ab263abe2b2d4083566b9018bb1530095bc3500dcfaced3fc296d46ffc39':
-        raise RuntimeError('R173 immediate reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r173_immediate_receipts.json',
+        '7f13ab263abe2b2d4083566b9018bb1530095bc3500dcfaced3fc296d46ffc39',
+        'R173 immediate reviewed receipt inventory changed',
+    )
 
 
 @cache
 def opossum_reviewed_prior_receipts():
     # Exact signed scope verified against the R186 fixes and unchanged shared defaults.
-    data = Path(__file__).with_name('hero_audit_r186_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'cdcfe155fc11b67f06840ac569931cc5440b0f75b6e38ca6c9892206e7c9f94a':
-        raise RuntimeError('R186 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r186_receipts.json',
+        'cdcfe155fc11b67f06840ac569931cc5440b0f75b6e38ca6c9892206e7c9f94a',
+        'R186 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def pandemonium_breath_reviewed_prior_receipts():
     # Only the Pandemonium weather action opts into the additional stationary
     # Dragon Breath score. These receipts cannot reach that scored action.
-    data = Path(__file__).with_name('hero_audit_r187_breath_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '57a3a90f979cad1bed16e6b9397b740497c19f80bed041360ed0a514e88f2773':
-        raise RuntimeError('R187 Dragon Breath reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r187_breath_receipts.json',
+        '57a3a90f979cad1bed16e6b9397b740497c19f80bed041360ed0a514e88f2773',
+        'R187 Dragon Breath reviewed receipt inventory changed',
+    )
 
 
 @cache
@@ -878,175 +900,194 @@ def locked_shensu_reviewed_prior_receipts():
     # Legal candidates and settlement are unchanged. The added guard only
     # lowers the score of a currently locked unit whose Shensu was unusable
     # for moving. Any affected rule-case winner was a different positive skill.
-    data = Path(__file__).with_name('hero_audit_r187_shensu_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'b6c04e56e90305c99d13dba58c129879157db78ed84bb1e2be518ca4a2293207':
-        raise RuntimeError('R187 Shensu reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r187_shensu_receipts.json',
+        'b6c04e56e90305c99d13dba58c129879157db78ed84bb1e2be518ca4a2293207',
+        'R187 Shensu reviewed receipt inventory changed',
+    )
 
 
 @cache
 def jela_local_reviewed_prior_receipts():
     # Ordinary R18 and formal native blast effects retain their behavior.
     # These exact receipts did not score a changed blast or travel, or restore a donor.
-    data = Path(__file__).with_name('hero_audit_r188_local_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'eeed68a99d270e72abef8b9aa9b5ad7a9049fcb02b9362af6ce95a13412c4fa8':
-        raise RuntimeError('R188 local reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r188_local_receipts.json',
+        'eeed68a99d270e72abef8b9aa9b5ad7a9049fcb02b9362af6ce95a13412c4fa8',
+        'R188 local reviewed receipt inventory changed',
+    )
 
 
 @cache
 def straw_local_reviewed_prior_receipts():
     # Only the R189 native skills and damage trigger can access these changes.
     # Every reviewed signed board or exact case scope excludes those objects.
-    data = Path(__file__).with_name('hero_audit_r189_prior_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '0a90f3e87f896d7c4d37d0043334ccb28664e6f21b3bff5688d39b116a9f2593':
-        raise RuntimeError('R189 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r189_prior_receipts.json',
+        '0a90f3e87f896d7c4d37d0043334ccb28664e6f21b3bff5688d39b116a9f2593',
+        'R189 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def white_horn_local_reviewed_prior_receipts():
     # Only the R190 native Miracle, Drill and Gales can access these changes.
     # Eight R154 boards use R190 as recipient or background without scoring or executing the patched actions.
-    data = Path(__file__).with_name('hero_audit_r190_prior_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'd55f84709e0376f52c4cee8e21946540ea699bed93f1e6b68b39c46208ef8474':
-        raise RuntimeError('R190 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r190_prior_receipts.json',
+        'd55f84709e0376f52c4cee8e21946540ea699bed93f1e6b68b39c46208ef8474',
+        'R190 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def gladiator_declaration_reviewed_prior_receipts():
     # Exact reviewed prior receipts exclude changed Gladiator settlement or cooperation access.
-    data = Path(__file__).with_name('hero_audit_r191_prior_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '3c9d6f14e2dabfdd8d0263f2dda07967b0918734ada1c5e5356a71d1eef8a1de':
-        raise RuntimeError('R191 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r191_prior_receipts.json',
+        '3c9d6f14e2dabfdd8d0263f2dda07967b0918734ada1c5e5356a71d1eef8a1de',
+        'R191 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def andrew_cooperation_reviewed_prior_receipts():
     # Exact earlier receipts reviewed for disjoint Andrew allied cooperation behavior.
-    data = Path(__file__).with_name('hero_audit_r192_prior_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '2ddb8586e0c42495cb7298c9ea068a59ebda9dd2d88ade7b851ca2ece6a1f4a6':
-        raise RuntimeError('R192 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r192_prior_receipts.json',
+        '2ddb8586e0c42495cb7298c9ea068a59ebda9dd2d88ade7b851ca2ece6a1f4a6',
+        'R192 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def sektoru_soul_cooperation_reviewed_prior_receipts():
     # Exact prior receipts screened for R193 Soul and allied cooperation usage.
-    data = Path(__file__).with_name('hero_audit_r193_prior_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'fce4004a2580b5e1eb577eed92ec1308f000f2f9b83ab81ee30a059d2b365a99':
-        raise RuntimeError('R193 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r193_prior_receipts.json',
+        'fce4004a2580b5e1eb577eed92ec1308f000f2f9b83ab81ee30a059d2b365a99',
+        'R193 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def dao_sword_area_answer_prior_receipts():
     # Exact receipts checked for absence of the changed summoned Dao sword area attack.
-    data = Path(__file__).with_name("hero_audit_r162_answered_prior_receipts.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != "a8be63044b29ed94306fe1eaf2ae89a2f70fdcedcfec32839551e2dbafe41dd2":
-        raise RuntimeError("R162 answered receipt inventory changed")
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        "hero_audit_r162_answered_prior_receipts.json",
+        "a8be63044b29ed94306fe1eaf2ae89a2f70fdcedcfec32839551e2dbafe41dd2",
+        "R162 answered receipt inventory changed",
+    )
 
 
 @cache
 def gale_lines_answer_prior_receipts():
     # Exact receipts checked for absence of the changed Gale shortlist.
-    data = Path(__file__).with_name("hero_audit_r195_answered_prior_receipts.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != "d67a351581f252c0750f101064df03c76ae7ad1a777776b8e991637620468df3":
-        raise RuntimeError("R195 answered receipt inventory changed")
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        "hero_audit_r195_answered_prior_receipts.json",
+        "d67a351581f252c0750f101064df03c76ae7ad1a777776b8e991637620468df3",
+        "R195 answered receipt inventory changed",
+    )
 
 
 @cache
 def alexander_position_answer_prior_receipts():
     # Exact receipts checked for absence of the changed Alexander attack-swap scoring paths.
-    data = Path(__file__).with_name("hero_audit_r194_answered_prior_receipts.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != "47a2f65f8500fed2064fdc3bb341e73cbf6efaa92c1a56c72707127345d4f4a4":
-        raise RuntimeError("R194 answered receipt inventory changed")
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        "hero_audit_r194_answered_prior_receipts.json",
+        "47a2f65f8500fed2064fdc3bb341e73cbf6efaa92c1a56c72707127345d4f4a4",
+        "R194 answered receipt inventory changed",
+    )
 
 
 @cache
 def sektoru_position_answer_prior_receipts():
     # Exact receipts checked for absence of the changed Sektoru formation scoring path.
-    data = Path(__file__).with_name("hero_audit_r193_answered_prior_receipts.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != "8394814620013e9258cbc21413337375d780f9ee93d1ac625ccc1e191b3554e8":
-        raise RuntimeError("R193 answered receipt inventory changed")
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        "hero_audit_r193_answered_prior_receipts.json",
+        "8394814620013e9258cbc21413337375d780f9ee93d1ac625ccc1e191b3554e8",
+        "R193 answered receipt inventory changed",
+    )
 
 
 @cache
 def andrew_position_answer_prior_receipts():
     # Exact receipts checked for absence of a changed Andrew reaction or rotation scoring path.
-    data = Path(__file__).with_name("hero_audit_r192_answered_prior_receipts.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != "75e0cd83bd346ebf0c020c9ac58bf2a7be1c72f8989a92288e5f029f00535272":
-        raise RuntimeError("R192 answered receipt inventory changed")
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        "hero_audit_r192_answered_prior_receipts.json",
+        "75e0cd83bd346ebf0c020c9ac58bf2a7be1c72f8989a92288e5f029f00535272",
+        "R192 answered receipt inventory changed",
+    )
 
 
 @cache
 def allied_magic_displacement_prior_receipts():
     # Exact receipts checked for the absence of an interacting magic-immune skill move or the scoped Claw planner.
-    data = Path(__file__).with_name("hero_audit_r191_answered_prior_receipts.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != "7fc8f41af96b6420497a97dc78b4421266791f38ab04a388341c0e65a8dffc15":
-        raise RuntimeError("R191 answered receipt inventory changed")
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        "hero_audit_r191_answered_prior_receipts.json",
+        "7fc8f41af96b6420497a97dc78b4421266791f38ab04a388341c0e65a8dffc15",
+        "R191 answered receipt inventory changed",
+    )
 
 
 @cache
 def white_horn_attack_lock_prior_receipts():
     # Exact receipts checked for the absence of the three scoped White Horn native actions.
-    data = Path(__file__).with_name("hero_audit_r190_answered_prior_receipts.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != "0aa8b8bdc9afa696d20fd77bae7d2869d1f1f3e38720a3878169b01e6497c855":
-        raise RuntimeError("R190 answered receipt inventory changed")
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        "hero_audit_r190_answered_prior_receipts.json",
+        "0aa8b8bdc9afa696d20fd77bae7d2869d1f1f3e38720a3878169b01e6497c855",
+        "R190 answered receipt inventory changed",
+    )
 
 
 @cache
 def racial_weather_window_prior_receipts():
     # Exact receipts checked for the absence of the two scoped weather choices.
-    data = Path(__file__).with_name("hero_audit_r187_answered_prior_receipts.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != "defdbb2ec14853f369773ee5c814241735ea85d67f99dcaae7c7a839268cf72c":
-        raise RuntimeError("R187 answered receipt inventory changed")
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        "hero_audit_r187_answered_prior_receipts.json",
+        "defdbb2ec14853f369773ee5c814241735ea85d67f99dcaae7c7a839268cf72c",
+        "R187 answered receipt inventory changed",
+    )
 
 
 @cache
 def opossum_handoff_answer_prior_receipts():
     # Exact receipts checked for the absence of the opossum and its handoff.
-    data = Path(__file__).with_name("hero_audit_r186_answered_prior_receipts.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != "9733577ce1973c7d7b9a433cd4c055db5a699e8531dbfc92c2cf83dedc7b8d7e":
-        raise RuntimeError("R186 answered receipt inventory changed")
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        "hero_audit_r186_answered_prior_receipts.json",
+        "9733577ce1973c7d7b9a433cd4c055db5a699e8531dbfc92c2cf83dedc7b8d7e",
+        "R186 answered receipt inventory changed",
+    )
 
 
 @cache
 def spartacus_native_reviewed_prior_receipts():
     # Exact prior receipts checked for any R196 actor, native action or effect.
-    data = Path(__file__).with_name('hero_audit_r196_prior_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '1e4a71166872c42162a62ababcf436d97f16278a8afac0667e83991da59635af':
-        raise RuntimeError('R196 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r196_prior_receipts.json',
+        '1e4a71166872c42162a62ababcf436d97f16278a8afac0667e83991da59635af',
+        'R196 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def gladiator_eye_bind_swap_reviewed_prior_receipts():
     # Exact prior receipts screened for either shared swap participant being Eye-bound.
-    data = Path(__file__).with_name('hero_audit_r195_prior_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '6df65041c84d73f1ae8809f6c6df44d9e86477b5962b084c9ea1e59de7afc879':
-        raise RuntimeError('R195 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r195_prior_receipts.json',
+        '6df65041c84d73f1ae8809f6c6df44d9e86477b5962b084c9ea1e59de7afc879',
+        'R195 reviewed receipt inventory changed',
+    )
 
 
 @cache
 def alexander_native_reviewed_prior_receipts():
     # Exact prior receipts screened for R194 Hurricane, swap and allied movement usage.
-    data = Path(__file__).with_name('hero_audit_r194_prior_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'ff7c1f10bffa91b97a5a9d6292a03f94ad28305b026d4d25e397b95d0bc3b708':
-        raise RuntimeError('R194 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r194_prior_receipts.json',
+        'ff7c1f10bffa91b97a5a9d6292a03f94ad28305b026d4d25e397b95d0bc3b708',
+        'R194 reviewed receipt inventory changed',
+    )
 
 
 OFFICE_OWNER_FILE_CHANGE = 'audit-source-walk-ignores-office-owner-files'
@@ -1083,10 +1124,11 @@ def yaichi_reviewed_receipts():
     # Local V0 controls did not rely on the changed cleanup, selection or
     # availability. The six V1 records never exercised the getattr fallback.
     # Local V2 wood and chain results do not rely on the reverted direct score.
-    data = Path(__file__).with_name('hero_audit_r180_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'f979d697e39a003fb665439a713d1b3a6b7e5a42f01f1bda857bc88cd48ee06d':
-        raise RuntimeError('R180 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r180_receipts.json',
+        'f979d697e39a003fb665439a713d1b3a6b7e5a42f01f1bda857bc88cd48ee06d',
+        'R180 reviewed receipt inventory changed',
+    )
 
 
 SPEAR_LEFT_RULE_CHANGE = 'R179-rush-receipts-shields-and-dance-reaction-metadata'
@@ -1120,10 +1162,11 @@ def spear_left_reviewed_receipts():
     # Local V1 Rush measurements share the 48-payload corridor. The Shensu
     # input has no profitable Rush payload; other skills and reactive cases do
     # not rely on the candidate prefix. The open-board red is excluded.
-    data = Path(__file__).with_name('hero_audit_r179_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'ff56e8aee552849e5757cbe630a56023317e2ab98a599d8909d6943625ecae21':
-        raise RuntimeError('R179 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r179_receipts.json',
+        'ff56e8aee552849e5757cbe630a56023317e2ab98a599d8909d6943625ecae21',
+        'R179 reviewed receipt inventory changed',
+    )
 
 
 ZANCI_AMBUSH_CHANGE = 'R178-ambush-anchor-footprint-and-declared-ring'
@@ -1148,10 +1191,11 @@ def zanci_reviewed_receipts():
     # This file covers the additional R177 cohort and the limited R178 V1
     # cases with no changed selection or shield outcome. Fresh arc choices,
     # hot evasion, the sword bond and inventory still require current evidence.
-    data = Path(__file__).with_name('hero_audit_r178_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '98a82118e6bf5f53fd55b09ba6b5193128ce828419067b33349fd4cae9c797b3':
-        raise RuntimeError('R178 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r178_receipts.json',
+        '98a82118e6bf5f53fd55b09ba6b5193128ce828419067b33349fd4cae9c797b3',
+        'R178 reviewed receipt inventory changed',
+    )
 
 
 ZIYAN_MOUNT_CHANGE = 'R177-mounted-entry-footprint-recall-and-destruction'
@@ -1185,10 +1229,11 @@ def ziyan_reviewed_receipts():
     # Exact packets from the 21 published cohorts. Their fixtures exclude
     # R177, the named mount and the R060 area-declaration provider. These
     # labels only admit crossing the R177 stages of otherwise signed receipts.
-    data = Path(__file__).with_name('hero_audit_r177_receipts.json').read_bytes()
-    if hashlib.sha256(data).hexdigest() != '53931f091d21e18ae3885e06d420f05cea96b55b7671843273cad8c4c6030bde':
-        raise RuntimeError('R177 reviewed receipt inventory changed')
-    return json.loads(data)
+    return _read_reviewed_inventory(
+        'hero_audit_r177_receipts.json',
+        '53931f091d21e18ae3885e06d420f05cea96b55b7671843273cad8c4c6030bde',
+        'R177 reviewed receipt inventory changed',
+    )
 
 
 SEA_EMPEROR_RULE_CHANGE = 'R176-only-sea-entitlement-and-real-area-damage-score'

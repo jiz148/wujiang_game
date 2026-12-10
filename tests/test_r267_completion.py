@@ -8,8 +8,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from wujiang.tactical.engine.core import Position
-from wujiang.tactical.heroes.registry import create_battle, create_hero
+from wujiang.tactical.heroes.registry import RoomBattleEntry, create_battle, create_hero, create_room_battle
 from wujiang.tactical.rooms.ai import build_skill_candidates, difficulty_profile
+from wujiang.tactical.rooms.multiplayer import GameRoom, battle_state_for_viewer
 from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
 from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_skill
 
@@ -143,6 +144,11 @@ class R267CompletionRules(unittest.TestCase):
 
     def test_death_bone_real_turn_end_prompts_then_returns(self):
         battle, actor, _, _ = self.board()
+        actor.owner_seat_id = 3
+        room = GameRoom("B0NE01", seat_count=4)
+        room.battle = battle
+        room.status = "battle"
+        room.seats[3].set_ai()
         actor.alive = False
         actor.current_hp = 0
         battle.cleanup_dead_units()
@@ -153,11 +159,49 @@ class R267CompletionRules(unittest.TestCase):
         prompt = battle.pending_damage_choice
         self.assertEqual("required_unit_selection", prompt["kind"])
         self.assertEqual([bone.unit_id], prompt["options"])
-        battle.perform_action({"type": "damage_choice", "unit_id": bone.unit_id,
-                               "target_unit_id": bone.unit_id})
+        self.assertEqual(3, prompt["owner_seat_id"])
+        self.assertIs(room._current_prompt_seat(), room.seats[3])
+        action, reason, reactor = room._next_ai_planned_action()
+        self.assertEqual("ai_damage_choice", reason)
+        self.assertIs(reactor, bone)
+        self.assertEqual(bone.unit_id, action["target_unit_id"])
+        battle.perform_action(action)
         self.assertIn(actor.unit_id, battle.units)
         self.assertEqual(actor.unit_id, battle.active_turn_unit_id)
         self.assertTrue(actor.turn_ready)
+
+    def test_proud_knight_kill_leaves_death_bone_playable_in_bp_room(self):
+        battle = create_room_battle([RoomBattleEntry("excel_r267", 1, 3)],
+                                    [RoomBattleEntry("excel_r200", 2, 4)], mode="bp")
+        actor = next(iter(battle.hero_units(1)))
+        knight = next(iter(battle.hero_units(2)))
+        horse = battle.mounted_unit_for(knight)
+        knight.position = horse.position = Position(4, 4)
+        actor.position = Position(5, 4)
+        actor.current_hp = 0.25
+        battle.configure_turn_order([knight.unit_id, actor.unit_id])
+        battle.start_current_turn()
+        room = GameRoom("B0NE02", mode="bp", seat_count=4)
+        room.battle = battle
+        room.status = "battle"
+        room.seats[3].set_ai()
+        room.seats[4].set_ai()
+
+        battle.perform_action({"type": "skill", "unit_id": knight.unit_id, "skill_code": "pierce",
+                               "cells": [Position(5, 4).to_dict(), Position(6, 4).to_dict()]})
+        self.settle(battle)
+        self.assertNotIn(actor.unit_id, battle.units)
+        battle.perform_action({"type": "end_turn"})
+        bone = battle.current_turn_unit()
+        self.assertEqual("skeleton_death_bone", bone.hero_code)
+        self.assertIs(room._current_prompt_seat(), room.seats[3])
+        self.assertEqual([bone.unit_id], [unit["unit_id"] for unit in
+                         battle_state_for_viewer(battle, 1, viewer_seat_id=3)["active_units"]])
+        self.assertEqual([], battle_state_for_viewer(battle, 1, viewer_seat_id=1)["active_units"])
+        action, reason, reactor = room._next_ai_planned_action()
+        self.assertEqual("ai_turn", reason)
+        self.assertIs(reactor, bone)
+        battle.perform_action(action)
 
     def test_death_bone_destroyed_skips_original_turn_slot(self):
         battle, actor, _, _ = self.board()

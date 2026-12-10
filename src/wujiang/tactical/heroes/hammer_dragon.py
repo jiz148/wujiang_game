@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import (
-    Battle, DamageContext, Position, QueuedAction, Skill, Trait, Unit,
+    Battle, DamageContext, Position, QueuedAction, Skill, TargetContext, Trait, Unit,
 )
-from wujiang.tactical.heroes.ancient_dragon_family import ancient_dragon_targets as _roar_targets
+from wujiang.tactical.heroes.ancient_dragon_family import StationaryDragonDiscount, ancient_dragon_origin
 from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.giant_dragon import DragonGuardStatus
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
@@ -23,31 +23,43 @@ def _smash_cells(battle: Battle, actor: Unit) -> list[Position]:
     return [cell for cell in square_around_cells(battle, body, 1) if cell not in body]
 
 
+def _smash_targets(battle: Battle, actor: Unit, cells: list[Position]) -> list[Unit]:
+    return [unit for unit in battle.effect_units_at_cells(cells) if unit.player_id != actor.player_id]
+
+
 class HammerAreaAttack(RedDragonAreaAttack):
     """R203's two selected 2×2 basic attacks, using the existing area contract."""
 
     def __init__(self) -> None:
         super().__init__()
         self.name = "锤星双击"
-        self.description = "每本人轮两次普通攻击；每次选与范1相交的2×2区域。"
+        self.description = "每本人轮两次普通攻击；每次选与当前范相交的2×2区域，命中区域内的双方单位。"
 
     def modify_attack_actions_per_turn(self, value: int) -> int:
         return max(value, 2)
 
+    def basic_attack_area_affects_allies(self, battle: Battle, actor: Unit,
+                                         payload: dict[str, Any] | None = None) -> bool:
+        return True
 
-class StationarySmashTrait(Trait):
-    """One separate no-move free cast per hero turn."""
+    def basic_attack_payload_metadata(self, battle: Battle, actor: Unit,
+                                      payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        metadata = super().basic_attack_payload_metadata(battle, actor, payload)
+        metadata.pop("single_hit_per_recipient", None)
+        return metadata
 
+    def basic_attack_preview(self, battle: Battle, actor: Unit,
+                             payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        preview = super().basic_attack_preview(battle, actor, payload)
+        cells = list({Position(cell["x"], cell["y"])
+                      for option in preview["pattern_destinations"] for cell in option["destination_cells"]})
+        preview["target_unit_ids"] = [unit.unit_id for unit in battle.effect_units_at_cells(cells, ignore=actor)]
+        return preview
+
+
+class StationarySmashTrait(StationaryDragonDiscount):
     def __init__(self) -> None:
-        super().__init__("原地重锤", "当前本人回合未移动时，DRSMASH可免费使用一次。")
-        self.free_used_turn = -1
-
-    def free_available(self, battle: Battle, actor: Unit) -> bool:
-        return (actor is self.owner and not actor.moved_this_turn
-                and self.free_used_turn != battle.turn_number)
-
-    def consume_free_use(self, battle: Battle) -> None:
-        self.free_used_turn = battle.turn_number
+        super().__init__("原地重锤", "本人轮未移动时，DRSMASH可免费使用一次。使用此免费资格后，本轮不能普通移动。")
 
 
 def _stationary_trait(actor: Unit) -> StationarySmashTrait | None:
@@ -57,15 +69,11 @@ def _stationary_trait(actor: Unit) -> StationarySmashTrait | None:
 def _smash_segment(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
     if not _present(actor):
         return
-    power = float(queued.payload.get("declared_attack_power", actor.stat("attack")))
-    for target_id in queued.target_unit_ids:
-        target = battle.units.get(target_id)
-        if (not _present(target) or target.player_id == actor.player_id
-                or not any(cell in queued.target_cells for cell in battle.unit_cells(target))):
-            continue
+    for target in _smash_targets(battle, actor, queued.target_cells):
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=power, is_skill=True,
+            source=actor, target=target, attack_power=actor.stat("attack"), is_skill=True,
             action_name="DRSMASH", tags={"skill", "drsmash", "dice_segment"},
+            area_cell_hits=battle.unit_hit_count_for_cells(target, queued.target_cells),
         ))
 
 
@@ -114,15 +122,14 @@ class DragonSmashSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
-        return [unit for unit in battle.effect_units_at_cells(_smash_cells(battle, actor), ignore=actor)
-                if unit.player_id != actor.player_id and _present(unit)]
+        return _smash_targets(battle, actor, _smash_cells(battle, actor))
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
-        return {"smash_target_ids": [unit.unit_id for unit in
-                                     self.get_target_units_for_payload(battle, actor, payload)],
-                "smash_cells": positions_to_dict(_smash_cells(battle, actor)),
-                "declared_attack_power": actor.stat("attack")}
+        return {"smash_cells": positions_to_dict(_smash_cells(battle, actor))}
+
+    def directly_damages_on_use(self) -> bool:
+        return True
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         return {"cells": positions_to_dict(_smash_cells(battle, actor)),
@@ -140,14 +147,27 @@ class DragonSmashSkill(Skill):
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        targets = self.get_target_units_for_payload(battle, actor, payload)
-        damage = sum(min(target.current_hp, battle.damage_rule.calculate_damage(
-            actor.stat("attack"), target.stat("defense")))
-                     for target in targets if not target.magic_immunity)
-        if damage <= 0 and not any(target.total_shields() for target in targets):
+        cells = _smash_cells(battle, actor)
+        attack = actor.stat("attack")
+        half_pierce = any(getattr(component, "all_damage_half_pierce", False)
+                          for component in actor.iter_components())
+        score = 0.0
+        for target in _smash_targets(battle, actor, cells):
+            if target.magic_immunity:
+                continue
+            power = attack + battle.unit_hit_count_for_cells(target, cells) - 1
+            defense = target.stat("defense")
+            hit = battle.damage_rule.calculate_damage(power, defense)
+            shielded_hit = battle.damage_rule.calculate_damage(power - 1, defense) if half_pierce else 0.0
+            shields = target.total_shields()
+            for face in range(1, 7):
+                shielded = min(face, shields)
+                damage = min(target.current_hp, hit * (face - shielded) + shielded_hit * shielded)
+                if shields or damage > 0:
+                    score += damage * 90.0 + 7.0
+        if score <= 0:
             return -1000.0
-        score = damage * 3.5 * 90.0 + len(targets) * 7.0
-        return score - self.mana_cost_for_payload(battle, actor, payload) * 14.0
+        return score / 6.0 - self.mana_cost_for_payload(battle, actor, payload) * 14.0
 
     def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,
                                   payload: dict[str, Any], targets: list[Unit] | None = None,
@@ -158,28 +178,30 @@ class DragonSmashSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        targets = [battle.units.get(unit_id) for unit_id in payload.get("smash_target_ids", [])]
-        recipients = [unit for unit in targets if _present(unit) and unit.player_id != actor.player_id]
         if getattr(battle, "_ai_probe_active", False):
             rolled = 3
         else:
             rolled = battle.roll_die(6, action_name="DRSMASH六面骰",
                                      beneficiary_player_id=actor.player_id)
         battle.log_public_event(f"{actor.name} 的DRSMASH掷出 {rolled}。", source=actor)
+        cells = battle.payload_positions(payload, "smash_cells")
+        recipients = _smash_targets(battle, actor, cells)
         if not recipients:
             return
-        cells = battle.payload_positions(payload, "smash_cells")
         for index in range(1, rolled + 1):
             battle.queue_skill_effect_action(
                 actor=actor, display_name=f"DRSMASH第{index}击", effect_code="drsmash_segment",
                 effect_resolver=_smash_segment,
                 target_units=recipients, target_cells=cells, include_cell_units=False,
-                payload={"declared_attack_power": payload.get("declared_attack_power", actor.stat("attack"))},
+                payload={"refresh_cell_targets": "enemies",
+                         "half_ignore_shield": bool(payload.get("half_ignore_shield"))},
                 segment_index=index, segment_count=rolled,
             )
 
 
 class HammerRoarStatus(DragonGuardStatus):
+    half_pierce_damage_skills_only = True
+
     def __init__(self, *, self_cast: bool) -> None:
         super().__init__(self_cast=self_cast)
         self.name = "锤星龙吼"
@@ -187,6 +209,10 @@ class HammerRoarStatus(DragonGuardStatus):
         self.defense_delta = 2
         self.speed_delta = 2
         self.duration = 5 if self_cast else 4
+
+    def on_targeted(self, battle: Battle, ctx: TargetContext) -> None:
+        if ctx.actor is self.owner and (ctx.damage_target or "attack" in ctx.tags):
+            ctx.half_ignore_shield = True
 
 
 class HammerDragonRoarSkill(Skill):
@@ -206,15 +232,27 @@ class HammerDragonRoarSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
-        return _roar_targets(battle, actor)
+        cells = battle.payload_positions(payload, "hammer_roar_cells") or self.get_target_cells_for_payload(battle, actor, payload)
+        targets = [unit for unit in battle.effect_units_at_cells(cells, ignore=actor)
+                   if ancient_dragon_origin(battle, unit)]
+        if _present(actor) and set(battle.unit_cells(actor)).intersection(cells):
+            targets.insert(0, actor)
+        declared_ids = payload.get("hammer_roar_targets")
+        if declared_ids is None:
+            return targets
+        original = set(declared_ids)
+        return [target for target in targets if target.unit_id in original]
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
-        return {"hammer_roar_target_ids": [unit.unit_id for unit in _roar_targets(battle, actor)]}
+        cells = self.get_target_cells_for_payload(battle, actor, payload)
+        targets = self.get_target_units_for_payload(battle, actor, {})
+        return {"hammer_roar_cells": positions_to_dict(cells),
+                "hammer_roar_targets": [unit.unit_id for unit in targets]}
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         return {"cells": positions_to_dict(self.get_target_cells_for_payload(battle, actor, {})),
-                "target_unit_ids": [unit.unit_id for unit in _roar_targets(battle, actor)],
+                "target_unit_ids": [unit.unit_id for unit in self.get_target_units_for_payload(battle, actor, {})],
                 "secondary_cells": [], "requires_target": False}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
@@ -225,7 +263,8 @@ class HammerDragonRoarSkill(Skill):
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        targets = [unit for unit in _roar_targets(battle, actor) if not unit.has_status("锤星龙吼")]
+        targets = [unit for unit in self.get_target_units_for_payload(battle, actor, payload)
+                   if not unit.has_status("锤星龙吼")]
         friends = [unit for unit in targets if unit.player_id == actor.player_id]
         enemies = [unit for unit in targets if unit.player_id != actor.player_id]
         nearby_enemy = any(_present(unit) and battle.distance_between_units(actor, unit) <= 4
@@ -237,11 +276,7 @@ class HammerDragonRoarSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        declared = set(payload.get("hammer_roar_target_ids") or
-                       [unit.unit_id for unit in _roar_targets(battle, actor)])
-        for target in _roar_targets(battle, actor):
-            if target.unit_id not in declared:
-                continue
+        for target in self.get_target_units_for_payload(battle, actor, payload):
             if target is not actor:
                 ctx = battle.validate_target(actor, target, action_name=self.name, is_skill=True,
                                              is_hostile=target.player_id != actor.player_id,

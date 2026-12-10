@@ -126,9 +126,13 @@ class ShadowSpearSkill(Skill):
 class ShadowTwoDamageTrait(Trait):
     def __init__(self) -> None:
         super().__init__("疾风王二伤上限", "每实际武将回合最多受到两次正数生命伤害。")
+        self.last_context: DamageContext | None
+        self.reset_use_state_for_copy()
+
+    def reset_use_state_for_copy(self) -> None:
         self.turn_number = -1
         self.damage_count = 0
-        self.last_context: DamageContext | None = None
+        self.last_context = None
 
     def _sync(self, battle: Battle) -> None:
         if self.turn_number != battle.turn_number:

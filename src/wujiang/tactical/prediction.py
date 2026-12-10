@@ -63,6 +63,24 @@ def probability_frame_active():
     return _frame.get() is not None
 
 
+@contextmanager
+def replay_probability_probe():
+    """A tentative resolution can replay its choices when it actually runs."""
+    frame = _frame.get()
+    cursor = frame.cursor if frame is not None else None
+    keep = False
+
+    def preserve_choices():
+        nonlocal keep
+        keep = True
+
+    try:
+        yield preserve_choices
+    finally:
+        if frame is not None and not keep:
+            frame.cursor = cursor
+
+
 def scoring_random_state():
     return _PREDICTION_RNG_STATE if forecasting_active() else _random.getstate()
 
@@ -94,6 +112,21 @@ def record_candidates(actor, candidates, moves):
             session["candidates"].append(row)
         else:
             sink({"rules": "legacy", "statistics": {}, "candidates": [row]})
+
+
+def record_move_shortlist(actor, legal, selected, offense, retreat):
+    sink = _observer.get()
+    if sink is None:
+        return
+    row = {"actor": actor.unit_id, "legal": [cell.to_dict() for cell in legal],
+           "detailed": [cell.to_dict() for cell in selected],
+           "offense": offense.to_dict() if offense is not None else None,
+           "retreat": retreat.to_dict() if retreat is not None else None}
+    session = _session.get()
+    if session is None:
+        sink({"rules": "legacy", "statistics": {}, "candidates": [], "move_shortlists": [row]})
+    else:
+        session.setdefault("move_shortlists", []).append(row)
 
 
 @contextmanager
@@ -139,9 +172,12 @@ def prediction_session(player_id):
         stats["session_seconds"] = time.perf_counter() - started
         _session.reset(token)
         if sink is not None:
-            sink({"rules": "expected-visible-direct-v2" if method == "direct" else RULES_VERSION,
-                  "method": method, "player_id": player_id,
-                  "statistics": stats, "candidates": session["candidates"]})
+            report = {"rules": "expected-visible-direct-v2" if method == "direct" else RULES_VERSION,
+                      "method": method, "player_id": player_id,
+                      "statistics": stats, "candidates": session["candidates"]}
+            if "move_shortlists" in session:
+                report["move_shortlists"] = session["move_shortlists"]
+            sink(report)
         if (method == "direct" and stats.get("unhandled_direct_random_calls", 0)
                 and sys.exc_info()[0] is None):
             raise RuntimeError("Direct AI scoring encountered an uncovered random mechanism; see prediction statistics")

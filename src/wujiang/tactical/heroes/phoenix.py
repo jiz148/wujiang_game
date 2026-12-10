@@ -100,6 +100,8 @@ class PhoenixRebirthStatus(StatusEffect):
 class PhoenixRebirthSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    tendency_priority_rank = 2
+    tendency_before_intent = True
 
     def __init__(self) -> None:
         super().__init__("phoenix_rebirth", "新生",
@@ -135,13 +137,41 @@ class PhoenixRebirthSkill(Skill):
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        if actor.has_status("新生"):
-            return 28.0 if actor.current_mana < 1.5 else -80.0
         if not _present(actor):
             return -100.0
-        enemies = [unit for unit in battle.effect_units_at_cells(_aura_cells(battle, actor, 7), ignore=actor)
-                   if unit.player_id != actor.player_id]
-        return (105.0 + min(3, len(enemies)) * 35.0 if enemies else -30.0) - (25.0 if actor.current_mana < 3 else 0.0)
+        in_rebirth = actor.has_status("新生")
+        power = actor.stat("attack") + (0 if in_rebirth else 1)
+        attacks = max(2, actor.attack_actions_per_turn())
+        attack_value = 0.0
+        exposed_to_attack = False
+        gains_physical_immunity = not in_rebirth and not actor.physical_immunity
+        for enemy in battle.effect_units(battle.enemy_units(actor.player_id), ignore=actor):
+            if enemy.player_id == actor.player_id or not battle.unit_can_be_selected(enemy, actor=actor)[0]:
+                continue
+            distance = battle.distance_between_units(actor, enemy)
+            if distance > 7:
+                continue
+            if gains_physical_immunity and not exposed_to_attack:
+                exposed_to_attack = (distance <= enemy.targeting_range() + enemy.normal_move_distance()
+                                     and enemy.stat("attack") > 0)
+            if enemy.physical_immunity:
+                continue
+            defenses = min(attacks, enemy.total_shields() + enemy.dodge_charges)
+            damage = battle.damage_rule.calculate_damage(power, enemy.stat("defense"))
+            hp_loss = min(enemy.current_hp, damage * (attacks - defenses))
+            attack_value += hp_loss * (100.0 if not enemy.is_summon else 55.0) + defenses * 20.0
+            if hp_loss > 0 and hp_loss >= enemy.current_hp:
+                attack_value += 55.0 if not enemy.is_summon else 22.0
+        if in_rebirth:
+            # Upkeep has already paid for this turn; preserve useful attacks.
+            return 28.0 if attack_value <= 0 and actor.current_mana < 1.5 else -80.0
+        if attack_value <= 0:
+            return -30.0
+        # Count the attack sequence enabled by the opening, which cannot be
+        # recovered once a different action uses the turn's first slot.
+        defense_value = 55.0 if exposed_to_attack else 0.0
+        mana_reserve_cost = 25.0 if actor.current_mana < 3 else 0.0
+        return attack_value + 70.0 + defense_value - mana_reserve_cost
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)

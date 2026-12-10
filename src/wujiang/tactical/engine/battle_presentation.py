@@ -467,8 +467,6 @@ class BattlePresentationMixin:
             and all(component.can_use_normal_move(self, unit)[0] for component in unit.iter_components())
             and all(effect.can_use_normal_move(self, unit)[0] for effect in self.field_effects)
         )
-        attack_targets: list[str] = []
-        attack_cells: list[dict[str, int]] = []
         actions = []
         actions.append(
             {
@@ -495,31 +493,35 @@ class BattlePresentationMixin:
                 },
             }
         )
+        attacks = self.basic_attack_action_entries(unit)
+        attack_targets = list(dict.fromkeys(
+            target for action in attacks
+            for target in action["preview"].get("target_unit_ids", [])
+        ))
+        actions.extend(attacks)
+        actions.extend(self.skill_action_entry(unit, skill) for skill in unit.action_skills())
+        return {
+            "move_targets": move_targets,
+            "attack_targets": attack_targets,
+            "skills": [skill.to_public_dict(self) for skill in unit.action_skills()],
+            "actions": actions,
+            "can_move": can_normal_move,
+            "attacks_left": max(unit.attack_actions_per_turn() - unit.attacks_used, 0),
+        }
+
+
+    def basic_attack_action_entries(self, unit: Unit) -> list[dict[str, Any]]:
         attack_available = (
             unit.can_take_turn_actions(self)
             and not unit.cannot_attack
             and not self.shared_stealth_action_block_reason(unit)
         )
-        seen_attack_targets: set[str] = set()
-        seen_attack_cells: set[tuple[int, int]] = set()
+        actions = []
         for spec in self.basic_attack_action_specs(unit):
             attack_payload = dict(spec.get("attack_payload") or {})
             resolved_payload = self.resolved_basic_attack_payload(unit, attack_payload)
             preview = self.basic_attack_preview_for_payload(unit, resolved_payload)
             action_available = attack_available and self.basic_attack_resource_allowed(unit, resolved_payload)[0]
-            for unit_id in preview.get("target_unit_ids", []):
-                if unit_id in seen_attack_targets:
-                    continue
-                seen_attack_targets.add(unit_id)
-                attack_targets.append(unit_id)
-            for cell in preview.get("cells", []):
-                if not isinstance(cell, dict) or cell.get("x") is None or cell.get("y") is None:
-                    continue
-                key = (int(cell["x"]), int(cell["y"]))
-                if key in seen_attack_cells:
-                    continue
-                seen_attack_cells.add(key)
-                attack_cells.append({"x": key[0], "y": key[1]})
             action_entry = {
                 "code": str(spec.get("code") or "attack"),
                 "name": str(spec.get("name") or "普攻"),
@@ -535,42 +537,34 @@ class BattlePresentationMixin:
             if spec.get("is_attack_variant"):
                 action_entry["is_attack_variant"] = True
             actions.append(action_entry)
-        for skill in unit.action_skills():
-            data = skill.to_public_dict(self)
-            data["available"] = (
-                unit.can_take_turn_actions(self) and skill.can_use(self, unit, {})[0]
-                if skill.timing == "active"
-                else skill.can_use(self, unit, {})[0]
-                if skill.timing == "instant"
-                else False
-            )
-            data["kind"] = "skill"
-            data["preview"] = self.filter_preview_targets(
-                unit,
-                skill.preview(self, unit),
-                ignore_stealth=skill.ignores_stealth_for_payload(self, unit, {}),
-                replace_cells=data["target_mode"] in {"ally", "enemy", "unit"},
-                require_line_targeting=data["target_mode"] in {"ally", "enemy", "unit"}
-                and skill.requires_direct_unit_target_line,
-                line_target_range=skill.direct_unit_target_range(self, unit, {}),
-            )
-            effect_sources = self.mounted_skill_effect_sources(unit, skill)
-            if effect_sources:
-                data["effect_source_options"] = [
-                    {"unit_id": source.unit_id, "name": source.name}
-                    for source in effect_sources
-                ]
-            for component in list(unit.iter_components()):
-                component.modify_skill_action_entry(self, unit, skill, data)
-            actions.append(data)
-        return {
-            "move_targets": move_targets,
-            "attack_targets": attack_targets,
-            "skills": [skill.to_public_dict(self) for skill in unit.action_skills()],
-            "actions": actions,
-            "can_move": can_normal_move,
-            "attacks_left": max(unit.attack_actions_per_turn() - unit.attacks_used, 0),
-        }
+        return actions
+
+
+    def skill_action_entry(self, unit: Unit, skill: Skill) -> dict[str, Any]:
+        data = skill.to_public_dict(self)
+        if skill.timing == "active":
+            data["available"] = unit.can_take_turn_actions(self) and skill.can_use(self, unit, {})[0]
+        else:
+            data["available"] = skill.timing == "instant" and skill.can_use(self, unit, {})[0]
+        data["kind"] = "skill"
+        data["preview"] = self.filter_preview_targets(
+            unit,
+            skill.preview(self, unit),
+            ignore_stealth=skill.ignores_stealth_for_payload(self, unit, {}),
+            replace_cells=data["target_mode"] in {"ally", "enemy", "unit"},
+            require_line_targeting=data["target_mode"] in {"ally", "enemy", "unit"}
+            and skill.requires_direct_unit_target_line,
+            line_target_range=skill.direct_unit_target_range(self, unit, {}),
+        )
+        effect_sources = self.mounted_skill_effect_sources(unit, skill)
+        if effect_sources:
+            data["effect_source_options"] = [
+                {"unit_id": source.unit_id, "name": source.name}
+                for source in effect_sources
+            ]
+        for component in list(unit.iter_components()):
+            component.modify_skill_action_entry(self, unit, skill, data)
+        return data
 
 
     def reaction_snapshot_for(self, unit: Unit) -> dict[str, Any]:

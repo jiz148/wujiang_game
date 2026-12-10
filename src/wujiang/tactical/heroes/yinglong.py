@@ -18,19 +18,19 @@ class YinglongTwinShot(Trait):
         super().__init__("双方向攻击", "一次普攻选择两个方向，沿各方向的直线命中双方单位。")
 
     def patterns(self, battle: Battle, actor: Unit) -> list[tuple[list[Position], list[Position]]]:
-        if actor.position is None:
+        origin = actor.position
+        if origin is None:
             return []
-        direction_markers = [(Position(actor.position.x + dx, actor.position.y + dy), (dx, dy))
-                             for dx, dy in ALL_DIRECTIONS
-                             if battle.in_bounds(Position(actor.position.x + dx, actor.position.y + dy))]
-        patterns: list[tuple[list[Position], list[Position]]] = []
-        for (first, (dx1, dy1)), (second, (dx2, dy2)) in combinations(direction_markers, 2):
-            area = sorted({cell for dx, dy in ((dx1, dy1), (dx2, dy2))
-                           for step in range(1, actor.targeting_range() + 1)
-                           if battle.in_bounds(cell := actor.position.offset(dx * step, dy * step))},
-                          key=lambda cell: (cell.y, cell.x))
-            patterns.append(([first, second], area))
-        return patterns
+        reach = actor.targeting_range()
+        rays: list[tuple[Position, list[Position]]] = []
+        for dx, dy in ALL_DIRECTIONS:
+            marker = origin.offset(dx, dy)
+            if battle.in_bounds(marker):
+                cells = [cell for step in range(1, reach + 1)
+                         if battle.in_bounds(cell := origin.offset(dx * step, dy * step))]
+                rays.append((marker, cells))
+        return [([first, second], sorted(first_ray + second_ray, key=lambda cell: (cell.y, cell.x)))
+                for (first, first_ray), (second, second_ray) in combinations(rays, 2)]
 
     def area(self, battle: Battle, actor: Unit, payload: dict[str, Any] | None) -> list[Position]:
         data = payload or {}
@@ -40,13 +40,14 @@ class YinglongTwinShot(Trait):
                 return declared
         selected = battle.payload_positions(data, "cells") if data.get("cells") else []
         chosen = frozenset(selected)
-        for markers, area in self.patterns(battle, actor):
+        patterns = self.patterns(battle, actor)
+        for markers, area in patterns:
             if chosen == frozenset(markers):
                 return area
         if data.get("reaction_attack") and data.get("target_unit_id"):
             target = battle.units.get(str(data["target_unit_id"]))
             if target is not None:
-                for _, area in self.patterns(battle, actor):
+                for _, area in patterns:
                     if any(cell in battle.unit_cells(target) for cell in area):
                         return area
         raise ActionError("应龙普攻须选择两个不同方向。")

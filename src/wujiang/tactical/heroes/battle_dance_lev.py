@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from wujiang.tactical.engine.core import (
@@ -312,7 +313,7 @@ class JupiterSkill(Skill):
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         fields = self.shared_fields(battle, actor)
-        return [unit for unit in battle.enemy_units(actor.player_id)
+        return [unit for unit in battle.effect_units(battle.enemy_units(actor.player_id))
                 if _present(unit) and any(field.contains(battle, unit) for field in fields)]
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -337,7 +338,7 @@ class JupiterSkill(Skill):
                                   for cell in field.affected_cells(battle)))
 
     def ai_payload_value(self, battle: Battle, actor: Unit,
-                         payload: dict[str, Any]) -> float:
+                         payload: dict[str, Any], *, hostile_value: Callable[[Unit], float] | None = None) -> float:
         value = -15.0
         for target in self.targets(battle, actor):
             if target.magic_immunity:
@@ -348,7 +349,11 @@ class JupiterSkill(Skill):
             damage = target.damage_fraction_after_limits(
                 battle.damage_rule.calculate_damage(self.attack_power, target.stat("defense")))
             if damage > 0:
-                value += min(target.current_hp, damage) * 55 + 35
+                value += min(target.current_hp, damage) * 100.0
+                if damage >= target.current_hp:
+                    value += 95.0 + (0.8 * hostile_value(target) if hostile_value is not None else 0.0)
+                else:
+                    value += 35.0
         return value
 
     def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,
@@ -357,7 +362,7 @@ class JupiterSkill(Skill):
         return bool(self.targets(battle, actor))
 
     def ai_priority_score(self, context: Any) -> float:
-        return self.ai_payload_value(context.battle, context.actor, context.payload)
+        return self.ai_payload_value(context.battle, context.actor, context.payload, hostile_value=context.hostile_value)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         targets = self.targets(battle, actor)

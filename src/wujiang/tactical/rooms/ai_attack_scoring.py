@@ -197,7 +197,9 @@ class AIAttackScoring:
                 return scored
         if actor.has_status("无限") or actor.has_status("武装复制"):
             return self.services.red_attack_value(battle, actor, payload)
-        if not payload.get("target_unit_id"):
+        if not payload.get("target_unit_id") or (payload.get("choice_code") and any(
+                getattr(component, "score_selected_basic_attack_area", False)
+                for component in actor.iter_components())):
             resolved_payload = battle.resolved_basic_attack_payload(actor, payload)
             cells = battle.payload_positions(resolved_payload, "attack_cells")
             if not cells:

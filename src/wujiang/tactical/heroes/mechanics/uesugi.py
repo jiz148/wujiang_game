@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from wujiang.tactical.heroes.ai_candidate_plan import RANKED_CANDIDATES
+from wujiang.tactical.heroes.ai_candidate_plan import SkillCandidatePlan
 
 from typing import Any
 from wujiang.tactical.engine.core import ActionError
@@ -23,9 +23,30 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
+class UesugiFlashCandidates(SkillCandidatePlan):
+    def prepare_payloads(self, battle, actor, action, skill, payloads, profile,
+                         instant_only, shared, pre_scored, prequalified):
+        for payload in payloads:
+            pre_scored[repr(payload)] = shared.score(battle, actor, action, payload, profile,
+                                                     instant_only=instant_only)
+        if not any(pre_scored[repr(payload)] > 0 for payload in payloads):
+            for payload in payloads:
+                pre_scored[repr(payload)] = shared.score(
+                    battle, actor, action, {**payload, "_ai_uesugi_followup": True}, profile,
+                    instant_only=instant_only)
+        ranked = sorted(payloads, key=lambda payload: pre_scored[repr(payload)], reverse=True)
+        prequalified.update(map(repr, ranked))
+        return ranked, pre_scored, prequalified
+
+
 class UesugiFlashSkill(Skill):
     is_displacement_skill = True
-    ai_candidate_plan = RANKED_CANDIDATES
+    resolves_from_current_position = True
+    ai_candidate_plan = UesugiFlashCandidates()
+
+    def directly_damages_on_use(self) -> bool:
+        return True
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.bird_skill_score()
 
@@ -54,8 +75,9 @@ class UesugiFlashSkill(Skill):
         if payload.get("queued_resolution") and payload.get("flash_cells"):
             return ([Position(**cell) for cell in payload["flash_cells"]],
                     Position(**payload["flash_destination"]))
-        cells = match_payload_pattern(payload, [line for line, _ in self.routes(battle, actor)])
-        for line, destination in self.routes(battle, actor):
+        routes = self.routes(battle, actor)
+        cells = match_payload_pattern(payload, [line for line, _ in routes])
+        for line, destination in routes:
             if line == cells:
                 return line, destination
         raise ActionError("一闪需要完整五格伤害线和合法第六格。")
@@ -69,6 +91,8 @@ class UesugiFlashSkill(Skill):
                 self.selected(battle, actor, payload)
             except (ActionError, KeyError, TypeError, ValueError) as exc:
                 return False, str(exc)
+            if not (payload.get("queued_resolution") and payload.get("flash_cells")):
+                return True, ""
         return (True, "") if self.routes(battle, actor) else (False, "没有完整合法的一闪路线。")
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> dict[str, Any]:
@@ -87,7 +111,13 @@ class UesugiFlashSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells, destination = self.selected(battle, actor, payload)
-        for target in battle.effect_units_at_cells(cells, ignore=actor):
+        targets = battle.effect_units_at_cells(cells, ignore=actor)
+        queued = battle.resolving_action
+        if (queued is not None and queued.actor_id == actor.unit_id
+                and queued.payload.get("skill_code") == self.code and payload.get("queued_resolution")):
+            original_ids = set(queued.target_unit_ids)
+            targets = [target for target in targets if target.unit_id in original_ids]
+        for target in targets:
             if not actor.alive or actor.banished:
                 break
             battle.resolve_damage(DamageContext(
@@ -99,7 +129,7 @@ class UesugiFlashSkill(Skill):
         if not actor.alive or actor.banished or actor.position is None:
             return
         origin = Position(**payload["flash_origin"]) if payload.get("flash_origin") else actor.position
-        if actor.position != origin:
+        if getattr(actor, "_resolution_actual_position", actor.position) != origin:
             battle.log_public_event(f"{actor.name} 已离开一闪原位，第六格位移不再执行。", source=actor)
             return
         dx = (destination.x - origin.x) // 6
@@ -132,12 +162,21 @@ class UesugiEndDashTrait(Trait):
     def __init__(self) -> None:
         super().__init__("轮末穿行", "每本人轮末可直线穿人移动恰好6格；每次穿过各造成当前攻-1特性伤害。")
 
+    def terrain_allows_route(self, battle: Battle, owner: Unit, path: list[Position]) -> bool:
+        if any((cell.x, cell.y) in battle.blocked_cells
+               for step in path[1:] for cell in battle.unit_cells_at(owner, step)):
+            return False
+        return all(battle.terrain_step_allowed(owner, start, end, allow_terrain_trait=False)
+                   for start, end in zip(path, path[1:]))
+
     def routes(self, battle: Battle, owner: Unit) -> dict[str, list[Position]]:
         if owner.position is None:
             return {}
         routes: dict[str, list[Position]] = {}
         for dx, dy in ALL_DIRECTIONS:
             path = [owner.position.offset(dx * step, dy * step) for step in range(7)]
+            if not self.terrain_allows_route(battle, owner, path):
+                continue
             try:
                 battle.explicit_path(owner, path[1:], max_distance=6, exact_distance=6,
                                      straight_only=True, ignore_units=True)
@@ -155,12 +194,18 @@ class UesugiEndDashTrait(Trait):
                                                  kind="end_dash")
         if choice not in routes:
             return False
-        path = routes[choice]
+        return self.execute_route(battle, owner, routes[choice])
+
+    def execute_route(self, battle: Battle, owner: Unit, path: list[Position]) -> bool:
+        if path[0] != owner.position or owner.cannot_move or not self.terrain_allows_route(battle, owner, path):
+            return False
         try:
             ctx = battle.move_unit(owner, path[-1], forced=True, ignore_units=True, path=path[1:],
                                    max_distance=6, exact_distance=6, straight_only=True,
                                    tags={"uesugi_end_dash", f"source:{owner.unit_id}"})
         except ActionError:
+            return False
+        if ctx.cancelled:
             return False
         if not owner.alive or owner.banished:
             return True
@@ -169,7 +214,8 @@ class UesugiEndDashTrait(Trait):
             battle.queue_skill_effect_action(
                 actor=owner, display_name="轮末穿人伤害", effect_code="pass_through_damage",
                 payload={"cells": [cell.to_dict()], "attack_power": max(0.0, owner.stat("attack") - 1),
-                         "pass_through_damage": True, "crossed_unit_id": crossed_unit.unit_id},
+                         "live_attack_delta": -1, "pass_through_damage": True,
+                         "crossed_unit_id": crossed_unit.unit_id},
                 target_units=[crossed_unit], target_cells=[cell], include_cell_units=False,
                 segment_index=index, segment_count=len(crossings))
         battle.log_public_event(f"{owner.name} 轮末穿行至 ({path[-1].x},{path[-1].y})。", source=owner)

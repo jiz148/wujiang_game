@@ -1,6 +1,7 @@
 """Same signed R196 optional choice, actual terminal state, and clean timing."""
 
 import cProfile
+from contextlib import nullcontext
 import gzip
 from hashlib import sha256
 import json
@@ -8,10 +9,12 @@ from pathlib import Path
 import pstats
 import random
 from time import perf_counter, process_time
+from unittest.mock import patch
 
 from hero_audit_cat_choice import CatChoiceAudit
 from wujiang.tactical.engine import core
 from wujiang.tactical.heroes import base
+from wujiang.tactical.heroes.mechanics.spartacus import SpartacusAttackPolicy
 from wujiang.tactical.rooms import ai
 from wujiang.tools import ai_stress_state as snapshots
 from wujiang.tools.ai_stress import atomic_json
@@ -112,8 +115,10 @@ class SpartacusResponseTiming(CatChoiceAudit):
                      original_action=original_prompt['action_payload'], **direct_proof)
 
         profiler = cProfile.Profile() if spec.get('diagnostic') else None
+        fresh_samples = spec.get('response_fresh_only', False)
+        full_position_control = spec.get('response_full_position_control', False)
         repetitions = spec['response_repetitions']
-        self.assertEqual(repetitions, 1 if profiler is not None else 2)
+        self.assertEqual(repetitions, 1 if profiler is not None else (3 if fresh_samples else 2))
         elapsed = []
         terminal_digests = []
         for index in range(1, repetitions + 1):
@@ -124,10 +129,13 @@ class SpartacusResponseTiming(CatChoiceAudit):
                              (kind, choice['unit_id'], options, proof['original_action']))
             before = self.state_bytes(live, choice['unit_id'])
             before_rng = self.rng_witness(live)
-            wall, cpu = perf_counter(), process_time()
-            chosen = (profiler.runcall(ai.choose_damage_choice_action, live) if profiler is not None
-                      else ai.choose_damage_choice_action(live))
-            elapsed.append(((perf_counter() - wall) * 1000, (process_time() - cpu) * 1000))
+            scope = (patch.object(SpartacusAttackPolicy, 'ai_local_optional_position_scoring', False)
+                     if full_position_control else nullcontext())
+            with scope:
+                wall, cpu = perf_counter(), process_time()
+                chosen = (profiler.runcall(ai.choose_damage_choice_action, live) if profiler is not None
+                          else ai.choose_damage_choice_action(live))
+                elapsed.append(((perf_counter() - wall) * 1000, (process_time() - cpu) * 1000))
             probe_diff = self.compare_state(before, self.state_bytes(live, choice['unit_id']))
             atomic_json(Path('outcome.json'), proof | dict(sample=index, observed_choice=chosen,
                                                           choice_mutations=probe_diff))
@@ -148,9 +156,9 @@ class SpartacusResponseTiming(CatChoiceAudit):
         atomic_json(Path('outcome.json'), proof | dict(replayed_terminal_sha256=terminal_digests,
                                                        terminal_differences=[]))
         common = dict(requested_units=30, actual_units=30, seed=first['seed'], candidates=first['candidates'],
-                      choice=choice, options=options, optional_decline=True,
+                      choice=choice, options=options, optional_decline=True, total_branches=len(options) + 1,
                       input_sha256=metadata['input_sha256'], response_baseline=relative,
-                      baseline_runtime_sha256=receipt.get('runtime_sha256'))
+                      baseline_runtime_sha256=receipt.get('runtime_sha256'), full_position_control=full_position_control)
         if profiler is not None:
             profiler.dump_stats('callgraph.pstats')
             functions = sorted(pstats.Stats(profiler).stats.items(), key=lambda row: row[1][3], reverse=True)
@@ -162,7 +170,8 @@ class SpartacusResponseTiming(CatChoiceAudit):
             ))
         else:
             atomic_json(Path('trigger.json'), common | dict(
-                samples_wall_cpu_ms=[*first['samples_wall_cpu_ms'], *elapsed],
+                samples_wall_cpu_ms=elapsed if fresh_samples else [*first['samples_wall_cpu_ms'], *elapsed],
+                includes_original=not fresh_samples,
                 repeated_wall_cpu_ms=elapsed, verified_components=[spec['skill']],
                 selection=first['selection'],
             ))

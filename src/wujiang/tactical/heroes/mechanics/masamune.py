@@ -317,10 +317,12 @@ class ArcAttackTrait(Trait):
         target_ids: list[str] = []
         seen_target_ids: set[str] = set()
         seen_cells: set[tuple[int, int]] = set()
+        unit_cells = [(unit, battle.unit_cells(unit)) for unit in battle.all_units()]
         for code, _, label in ARC_DIRECTION_CHOICES:
             direction_patterns: list[list[dict[str, int]]] = []
-            for enemy in battle.all_units():
-                valid_cells = self.valid_target_cells(battle, actor, enemy, code)
+            allowed = {(cell.x, cell.y) for cell in self.direction_cells(battle, actor, code)}
+            for enemy, occupied_cells in unit_cells:
+                valid_cells = [cell for cell in occupied_cells if (cell.x, cell.y) in allowed]
                 if not valid_cells:
                     continue
                 if not battle.attack_target_allowed(actor, enemy, payload={"choice_code": code})[0]:

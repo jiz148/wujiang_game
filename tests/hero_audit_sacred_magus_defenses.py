@@ -64,7 +64,7 @@ class SacredMagusDefenses(MirrorCommonAudit):
             with self.subTest(cell=cell, allowed=allowed, piercing=piercing):
                 actor = create_hero('excel_r169', 1)
                 target = actor if cell == (5, 5) else create_hero('bard', 1)
-                enemy = create_hero('excel_r151' if piercing else 'excel_r102', 2)
+                enemy = create_hero('excel_r151' if piercing else 'elite_soldier', 2)
                 pieces = [(actor, 5, 5), (enemy, cell[0], cell[1] - 1)]
                 if target is not actor:
                     pieces.append((target, *cell))

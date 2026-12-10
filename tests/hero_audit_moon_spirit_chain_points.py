@@ -4,7 +4,7 @@ from pathlib import Path
 from time import perf_counter, process_time
 
 from hero_audit_mirror_common import MirrorCommonAudit
-from wujiang.tactical.heroes.moon_spirit import MoonSpiritAttackTrait
+from hero_audit_moon_spirit_arcana import ArcanaDamageTrace
 from wujiang.tactical.heroes.registry import create_hero
 from wujiang.tools.ai_stress import atomic_json
 
@@ -25,8 +25,8 @@ class MoonSpiritChainPoints(MirrorCommonAudit):
         return board, actor, ally, victim, first, second
 
     def public_points(self, board, actor):
-        trait = next(component for component in actor.traits if isinstance(component, MoonSpiritAttackTrait))
-        return trait.to_public_dict(board)['arcana_points']
+        return next(trait['arcana_points'] for trait in actor.to_public_dict(board)['traits']
+                    if 'arcana_points' in trait)
 
     @staticmethod
     def attack(actor, target):
@@ -61,17 +61,39 @@ class MoonSpiritChainPoints(MirrorCommonAudit):
         casters = self.resolve_walls(board, action, victim, first, second)
         elapsed = [(perf_counter() - wall_start) * 1000, (process_time() - cpu_start) * 1000]
         after = self.public_points(board, actor)
+        first_hp = victim.current_hp
+        charge_logs = [event for event in board.logs if '奥义计数点变为' in event]
         self.assertEqual(before, 0)
-        self.assertIn(after, (1, 2))
-        self.assertEqual((actor.attacks_used, victim.current_hp, victim.total_shields()), (1, 8, 0))
+        self.assertEqual(after, 1)
+        self.assertEqual(charge_logs, [f'{actor.name} 的攻击被敌方连锁，奥义计数点变为 1。'])
+        self.assertEqual((actor.attacks_used, first_hp, victim.total_shields()), (1, 8, 0))
         self.assertEqual((first.current_mana, second.current_mana), (2, 2))
         self.assertEqual((first.get_skill('light_wall').uses_this_battle,
                           second.get_skill('light_wall').uses_this_battle), (1, 1))
-        self.assertTrue(actor.get_skill('moon_arcana').can_use(board, actor)[0])
+        skill = actor.get_skill('moon_arcana')
+        self.assertTrue(skill.can_use(board, actor)[0])
+        preview = next(action['preview'] for action in board.action_snapshot_for(actor)['actions']
+                       if action['code'] == skill.code)
+        self.assertEqual(preview['hit_count'], 1)
+        self.advance(board, actor)
+        second_attack = self.attack(actor, victim)
+        second_casters = self.resolve_walls(board, second_attack, victim, first)
+        self.assertEqual((actor.attacks_used, first.current_mana), (1, 1))
+        self.assertEqual(self.public_points(board, actor), 2)
+        self.assertEqual(skill.preview(board, actor)['hit_count'], 2)
+
+        trace = ArcanaDamageTrace()
+        board.add_field_effect(trace)
+        cast = self.skill(actor, 'moon_arcana', target_unit_id=victim.unit_id)
+        self.play(board, cast)
+        self.assertEqual([index for index, *_ in trace.segments], [1, 2])
+        self.assertTrue(all(damage > 0 for _, damage, _, _ in trace.segments))
+        self.assertEqual((self.public_points(board, actor), skill.uses_this_battle), (0, 1))
         atomic_json(Path('outcome.json'), dict(
             action=action, chosen_enemies=casters, points_before=before, points_after=after,
-            attacks_spent=actor.attacks_used, target_hp_after=victim.current_hp,
-            if_per_attack=1, if_per_enemy_reaction=2,
+            attacks_spent=actor.attacks_used, target_hp_after_first_attack=first_hp, public_charge_log=charge_logs,
+            next_attack=second_attack, next_responders=second_casters, next_points=2,
+            arcana=cast, public_points_after_cast=0, actual_segments=trace.segments,
         ))
         atomic_json(Path('trigger.json'), dict(
             requested_units=30, actual_units=len(board.all_units()), seed=self.audit_spec['seed'],

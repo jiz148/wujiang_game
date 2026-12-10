@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, Position, Skill, Stats, Trait, Unit,
 )
@@ -12,20 +13,14 @@ from wujiang.tactical.heroes.ai_policy import AISkillScoreContext, HeroAIPolicy
 from wujiang.tactical.heroes.common import payload_position, positions_to_dict
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
 
+
 def stone_summon_anchors(battle: Battle, actor: Unit, stone: Unit) -> list[Position]:
     """Every whole-body placement touching the actor's exterior ring."""
-    if actor.position is None:
-        return []
-    ring = set(square_around_cells(battle, battle.unit_cells(actor), radius=1)) - set(battle.unit_cells(actor))
-    anchors: list[Position] = []
-    for y in range(battle.height):
-        for x in range(battle.width):
-            anchor = Position(x, y)
-            if battle.can_place_unit(stone, anchor) and any(
-                cell in ring for cell in battle.unit_cells_at(stone, anchor)
-            ):
-                anchors.append(anchor)
-    return anchors
+    body = set(battle.unit_cells(actor))
+    ring = set(square_around_cells(battle, body, radius=1)) - body
+    anchors = {cell.offset(-dx, -dy) for cell in ring for dx, dy in stone.footprint_offsets}
+    return [anchor for anchor in sorted(anchors, key=lambda cell: (cell.y, cell.x))
+            if battle.in_bounds(anchor) and battle.can_place_unit(stone, anchor)]
 
 
 class SmallStoneAIPolicy(HeroAIPolicy):
@@ -68,9 +63,10 @@ class StoneOnEnemyAttackTrait(Trait):
         owner = self.owner
         if owner is None or not owner.alive:
             return 0.0
-        child = self.summon_class(owner.player_id)
-        if not stone_summon_anchors(battle, owner, child):
-            return 0.0
+        with isolated_ids():
+            child = self.summon_class(owner.player_id)
+            if not stone_summon_anchors(battle, owner, child):
+                return 0.0
         likely_damage = battle.damage_rule.calculate_damage(attacker.stat("attack"), owner.stat("defense"))
         if owner.total_shields() == 0 and likely_damage >= owner.current_hp:
             return 0.0
@@ -86,22 +82,40 @@ class StoneOnEnemyAttackTrait(Trait):
     ) -> None:
         owner = self.owner
         if (owner is None or not owner.alive or owner.banished or owner.position is None
-                or not actor.alive or actor.banished
                 or actor.player_id == owner.player_id or payload.get("basic_attack_cancelled")):
             return
         if not any(ctx.target.unit_id == owner.unit_id and ctx.source is actor
                    and not ctx.is_skill and (not ctx.cancelled or ctx.shield_consumed)
                    for ctx in damage_contexts):
             return
-        child = self.summon_class(owner.player_id)
-        anchors = stone_summon_anchors(battle, owner, child)
+        # The hit can survive the attacker. Only a body still on the board
+        # can occupy a landing or influence its ordering.
+        if not actor.alive or actor.banished or actor.position is None:
+            self._spawn_after_hit(battle, owner, actor)
+            return
+        # Attack range is resolved from the declaration origin. Splitting uses
+        # the attacker’s physical occupancy after any reaction displacement.
+        declaration = actor.position
+        actual = getattr(actor, "_resolution_actual_position", declaration)
+        actor.position = actual
+        try:
+            self._spawn_after_hit(battle, owner, actor)
+        finally:
+            if actor.alive and actor.position == actual:
+                actor.position = declaration
+
+    def _spawn_after_hit(self, battle: Battle, owner: Unit, actor: Unit) -> None:
+        with isolated_ids():
+            anchors = stone_summon_anchors(battle, owner, self.summon_class(owner.player_id))
         if not anchors:
-            battle.log_public_event(f"{owner.name} 受敌方普攻后无合法空位，未能召唤{child.name}。",
+            battle.log_public_event(f"{owner.name} 受敌方普攻后无合法空位，未能召唤{self.summon_class.hero_name}。",
                                     source=actor, target=owner)
             return
         # Passive generation has no player choice; favor space towards the attacker.
-        anchors.sort(key=lambda cell: (min(cell.distance_to(hit) for hit in battle.unit_cells(actor))
-                                       if actor.position is not None else 999, cell.y, cell.x))
+        attacker_cells = battle.unit_cells(actor)
+        if attacker_cells:
+            anchors.sort(key=lambda cell: (min(cell.distance_to(hit) for hit in attacker_cells), cell.y, cell.x))
+        child = self.summon_class(owner.player_id)
         battle.summon_unit(child, anchors[0], summoner=owner)
         battle.log_public_event(f"{owner.name} 受击裂变出{child.name}。", source=actor, target=child)
 
@@ -135,8 +149,8 @@ class StoneSummonSkill(Skill):
         self.small = small
         super().__init__("summon_small_stone" if small else "summon_medium_stone",
                          "小石块人" if small else "中石块人",
-                         "0魔；在身体周围选择完整合法空位召唤小石块人，每本人轮一次。" if small else
-                         "0魔；每2本人轮一次，在身体周围选择完整合法2×2空位召唤中石块人。",
+                         "0魔；在身体周围且当前范内选择合法落点召唤小石块人，每本人轮一次。" if small else
+                         "0魔；每2本人轮一次，在身体周围且当前范内选择能完整放下中石块人的2×2锚点。",
                          max_uses_per_turn=1 if small else None,
                          cooldown_turns=0 if small else 2, target_mode="cell")
 
@@ -144,7 +158,10 @@ class StoneSummonSkill(Skill):
         return SmallStoneSummon(actor.player_id) if self.small else MediumStoneSummon(actor.player_id)
 
     def available_cells(self, battle: Battle, actor: Unit) -> list[Position]:
-        return stone_summon_anchors(battle, actor, self.child(actor))
+        with isolated_ids():
+            anchors = stone_summon_anchors(battle, actor, self.child(actor))
+        reach = actor.targeting_range()
+        return [anchor for anchor in anchors if battle.unit_distance_to_cell(actor, anchor) <= reach]
 
     def can_use(self, battle: Battle, actor: Unit, payload: dict[str, Any] | None = None) -> tuple[bool, str]:
         ok, reason = super().can_use(battle, actor, payload)
