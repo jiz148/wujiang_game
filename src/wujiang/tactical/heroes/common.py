@@ -898,7 +898,8 @@ class ShensuSkill(SelfBuffSkill):
         actor, battle = context.actor, context.battle
         enemies = [unit for unit in battle.enemy_units(actor.player_id)
                    if unit.alive and unit.position is not None and not unit.banished]
-        if not enemies or actor.move_used or actor.cannot_move or actor.cannot_normal_move:
+        if (not enemies or actor.cannot_move or actor.cannot_normal_move
+                or actor.remaining_normal_move_distance(battle) == 0):
             return -6.0
         nearest = min(context.shared.unit_distance(battle, actor, unit) for unit in enemies)
         bonus = 10.0 if self.code == "big_shensu" else 0.0
@@ -1446,6 +1447,14 @@ class DrainManaSkill(Skill):
     def __init__(self) -> None:
         super().__init__("drain_mana", "吸魔", "命中后令目标魔力 -1，自身魔力 +1。", target_mode="enemy", max_uses_per_turn=1)
 
+    def can_use(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any] | None = None) -> tuple[bool, str]:
+        ok, reason = super().can_use(battle, actor, payload)
+        if ok and payload and payload.get("target_unit_id"):
+            target = battle.units.get(str(payload["target_unit_id"]))
+            if target is not None and target.player_id == actor.player_id:
+                return False, "只能选择敌方单位。"
+        return ok, reason
+
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         target = payload_target_unit(battle, payload)
         ensure_enemy(actor, target)
@@ -1618,6 +1627,11 @@ class KnockbackSkill(Skill):
     def ai_reaction_score(self, context: AIReactionScoreContext) -> float:
         battle, actor = context.battle, context.actor
         proxy_target = context.proxy_target()
+        if battle.field_effects:
+            from wujiang.tactical.heroes.ancient_orc import roar_invalidates_displacement
+
+            if roar_invalidates_displacement(battle, lambda: self.apply_from_center(battle, proxy_target)):
+                return -1000.0
         threat = context.threat(proxy_target)
         # The shield is gained before the incoming effect even when immunity
         # prevents the push or the current attack's damage.
@@ -1760,6 +1774,10 @@ from wujiang.tactical.settlement_reuse import AreaDamageSpec, independent_area_s
 class MachineGunSkill(Skill):
     ai_area_bonus_codes = frozenset({"machine_gun"})
     line_length = 3
+
+    @property
+    def ai_omit_surviving_displacement_value(self) -> bool:
+        return self.code == "machine_gun"
 
     @property
     def ai_legal_shortlist(self):
@@ -2332,6 +2350,7 @@ class PassiveEvasionSkill(Skill):
         if destination not in self.evade_cells(battle, actor):
             raise ActionError("该位置不能用于回避。")
         original_recipient_id = battle.effect_recipient(actor).unit_id
+        before = actor.position
         if destination != actor.position:
             battle.move_unit(
                 actor,
@@ -2347,6 +2366,8 @@ class PassiveEvasionSkill(Skill):
             evaded = queued_action.payload.setdefault("evaded_unit_ids", [])
             if actor.unit_id not in evaded:
                 evaded.append(actor.unit_id)
+        if (queued_action.action_type == "attack"
+                or (queued_action.payload.get("track_evasion_movement") and actor.position != before)):
             completed = queued_action.payload.setdefault("completed_evasion_unit_ids", [])
             if original_recipient_id not in completed:
                 completed.append(original_recipient_id)

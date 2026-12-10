@@ -43,6 +43,8 @@ class StrongDrillSkill(LargePierceSkill):
             return -1000.0
         value = 0.0
         for target in battle.effect_units_at_cells(cells, ignore=actor):
+            if target.magic_immunity:
+                continue
             expected = max(0.0, battle.damage_rule.calculate_damage(
                 actor.stat("attack"), target.stat("defense")))
             value += (25.0 + min(target.current_hp, expected) * 42.0) * (
@@ -61,10 +63,11 @@ def _nearby_units(battle: Battle, actor: Unit, at: Position) -> list[Unit]:
 
 
 def _resolve_charge_attack(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
-    target = battle.units.get(str(queued.payload.get("target_unit_id") or ""))
-    frozen = set(battle.payload_positions(queued.payload, "charge_target_cells"))
-    if (target is None or not target.alive or target.banished or actor.cannot_attack
-            or not frozen.intersection(battle.unit_cells(target))):
+    frozen = battle.payload_positions(queued.payload, "charge_target_cells")
+    candidates = battle.effect_units_at_cells(frozen, ignore=actor)
+    original = str(queued.payload.get("target_unit_id") or "")
+    target = next((unit for unit in candidates if unit.unit_id == original), next(iter(candidates), None))
+    if target is None or actor.cannot_attack:
         actor.notify_basic_attack_finished(battle, queued.payload, [], missed=True)
         return
     ctx = battle.resolve_from_declared_origin(
@@ -80,9 +83,13 @@ def _resolve_charge_attack(battle: Battle, actor: Unit, queued: QueuedAction) ->
 
 
 def _queue_charge_step(battle: Battle, actor: Unit, dx: int, dy: int, remaining: int) -> None:
+    origin = actor.position
+    if origin is None:
+        return
     battle.queue_skill_effect_action(
         actor=actor, display_name="战国突进·前进", effect_code="sengoku_charge_step",
-        payload={"charge_dx": dx, "charge_dy": dy, "charge_remaining": remaining},
+        payload={"charge_dx": dx, "charge_dy": dy, "charge_remaining": remaining,
+                 "charge_step_origin": origin.to_dict()},
         target_units=[], include_cell_units=False, hostile=False,
         effect_resolver=_resolve_charge_step,
     )
@@ -91,6 +98,9 @@ def _queue_charge_step(battle: Battle, actor: Unit, dx: int, dy: int, remaining:
 def _resolve_charge_step(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
     if (battle.winner is not None or not actor.alive or actor.banished
             or actor.position is None or actor.cannot_move):
+        return
+    origin = queued.payload.get("charge_step_origin")
+    if origin is not None and actor.position != payload_position(origin):
         return
     if not any(enemy.alive and not enemy.banished and enemy.position is not None
                for enemy in battle.enemy_units(actor.player_id)):
@@ -125,6 +135,7 @@ def _resolve_charge_step(battle: Battle, actor: Unit, queued: QueuedAction) -> N
 
 class SengokuChargeSkill(Skill):
     is_displacement_skill = True
+    resolves_from_current_position = True
     target_cells_are_geometry_only = True
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
@@ -132,46 +143,46 @@ class SengokuChargeSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("sengoku_charge", "战国突进",
-                         "每本人轮一次；选方向直线尽量移动4格，每实际前进一步，对当时周围所有单位分别普攻。",
+                         "每本人轮一次；声明时须能直行4格，每前进一步普攻周围所有单位。途中受阻则停止。",
                          max_uses_per_turn=1, target_mode="cell")
 
     def route(self, battle: Battle, actor: Unit, direction: tuple[int, int]) -> list[Position]:
-        if actor.position is None or direction not in ALL_DIRECTIONS or actor.cannot_move:
+        if (actor.position is None or direction not in ALL_DIRECTIONS or actor.cannot_move
+                or getattr(actor, "attached_to_unit_id", None)):
             return []
         dx, dy = direction
-        cells: list[Position] = []
-        for step in range(1, 5):
-            destination = actor.position.offset(dx * step, dy * step)
-            if (not battle.in_bounds(destination) or not battle.can_place_unit(
-                    actor, destination, ignore=actor, mover=actor)):
-                break
-            cells.append(destination)
-        return cells
+        route = [actor.position.offset(dx * step, dy * step) for step in range(1, 5)]
+        for destination in route:
+            if (not battle.in_bounds(destination)
+                    or not battle.can_place_unit(actor, destination, ignore=actor, mover=actor)
+                    or any(not status.allows_unit_position(battle, actor, destination) for status in actor.statuses)):
+                return []
+        return route
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if payload and (payload.get("direction") or "dx" in payload):
+        if payload and ("direction" in payload or "dx" in payload):
             try:
-                if not self.route(battle, actor, payload_direction(payload)):
-                    return False, "该方向没有合法的第一步。"
+                selected_route = self.route(battle, actor, payload_direction(payload))
             except (ActionError, TypeError, ValueError) as exc:
                 return False, str(exc)
+            return (True, "") if selected_route else (False, "该方向无法直线走满4格。")
         return ((True, "") if any(self.route(battle, actor, direction)
                                   for direction in ALL_DIRECTIONS)
                 else (False, "没有可用的突进方向。"))
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        choices = [(dx, dy) for dx, dy in ALL_DIRECTIONS
-                   if self.route(battle, actor, (dx, dy))]
-        cells = [cell for direction in choices for cell in self.route(battle, actor, direction)]
+        routes = {direction: route for direction in ALL_DIRECTIONS
+                  if (route := self.route(battle, actor, direction))}
+        cells = [cell for route in routes.values() for cell in route]
         return {"cells": [], "target_unit_ids": [], "secondary_cells": positions_to_dict(cells),
                 "requires_target": True,
                 "selection": {"mode": "direction_only", "prompt": "选择战国突进方向。",
                               "directions": [{"dx": dx, "dy": dy, "label": f"{dx:+d},{dy:+d}"}
-                                             for dx, dy in choices]}}
+                                             for dx, dy in routes]}}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -190,12 +201,25 @@ class SengokuChargeSkill(Skill):
         if not route:
             return -1000.0
         value = 0.0
+        power = actor.stat("attack")
+        remaining_hp: dict[str, float] = {}
+        remaining_shields: dict[str, int] = {}
         for step in route:
             for target in _nearby_units(battle, actor, step):
-                expected = max(0.0, battle.damage_rule.calculate_damage(
-                    actor.stat("attack"), target.stat("defense")))
-                value += (20.0 + min(target.current_hp, expected) * 32.0) * (
-                    1 if target.player_id != actor.player_id else -1.5)
+                unit_id = target.unit_id
+                hp = remaining_hp.get(unit_id, target.current_hp)
+                if hp <= 0 or target.physical_immunity:
+                    continue
+                shields = remaining_shields.get(unit_id, target.total_shields())
+                if shields > 0:
+                    remaining_shields[unit_id] = shields - 1
+                    damage = 0.0
+                else:
+                    damage = min(hp, battle.damage_rule.calculate_damage(power, target.stat("defense")))
+                    if damage <= 0:
+                        continue
+                    remaining_hp[unit_id] = hp - damage
+                value += (20.0 + damage * 32.0) * (1 if target.player_id != actor.player_id else -1.5)
         return value - 12.0
 
     def ai_priority_score(self, context: Any) -> float:
@@ -203,8 +227,12 @@ class SengokuChargeSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         direction = payload_direction(payload)
-        if not self.route(battle, actor, direction):
-            raise ActionError("该方向没有合法的突进路线。")
+        declared = battle.declared_source_position(payload)
+        if declared is None:
+            if not self.route(battle, actor, direction):
+                raise ActionError("该方向无法直线走满4格。")
+        elif getattr(actor, "_resolution_actual_position", actor.position) != declared:
+            return
         _queue_charge_step(battle, actor, *direction, 4)
 
 
@@ -229,11 +257,18 @@ class SengokuRoarSkill(Skill):
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        missing = max(0, actor.max_health - actor.current_hp)
-        refresh = sum(1 for skill in actor.action_skills()
-                      if skill is not self and not skill.is_ultimate
-                      and (skill.cooldown_remaining or skill.uses_this_turn))
-        return missing * 38 + refresh * 22 - 8
+        missing = 0 if actor.cannot_heal else max(0, actor.max_health - actor.current_hp)
+        refresh = 0
+        for skill in actor.action_skills():
+            if skill is self or skill.is_ultimate or not (skill.cooldown_remaining or skill.uses_this_turn):
+                continue
+            if isinstance(skill, (StrongDrillSkill, SengokuChargeSkill)) and not any(
+                skill.ai_payload_value(battle, actor, candidate) > 0
+                for candidate in skill.ai_payload_candidates(battle, actor, {})
+            ):
+                continue
+            refresh += 1
+        return missing * 38 + refresh * 22 - 12
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -367,7 +402,26 @@ class HondaLimitReleaseSkill(Skill):
         return 36.0 + nearby * 12.0 + (actor.max_health - actor.current_hp) * 3.0
 
     def ai_priority_score(self, context: Any) -> float:
-        return self.ai_payload_value(context.battle, context.actor, context.payload)
+        battle, actor = context.battle, context.actor
+        value = self.ai_payload_value(battle, actor, context.payload)
+        if value <= 0:
+            return value
+        with context.probe_rollback():
+            self.execute(battle, actor, context.payload)
+            if len(battle.unit_cells(actor)) != 1:
+                return -1000.0
+            available = max(0, actor.attack_actions_per_turn() - actor.attacks_used)
+            hits = []
+            for unit_id in battle.basic_attack_target_ids_for_payload(actor, {}):
+                enemy = battle.units.get(unit_id)
+                if enemy is None or enemy.player_id == actor.player_id:
+                    continue
+                damage = context.attack_damage(actor, enemy)
+                if damage > 0:
+                    hits.append(min(damage, enemy.current_hp) + float(damage >= enemy.current_hp))
+            immediate = sum(sorted(hits, reverse=True)[:available])
+        # Prefer the anchor that can use the new attacks when broader scores tie.
+        return value + 0.001 * immediate / (1.0 + immediate)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cell = payload_position(payload)

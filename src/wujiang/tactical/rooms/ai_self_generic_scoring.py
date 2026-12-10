@@ -340,6 +340,11 @@ class AISelfAndGenericScoring:
 
     def gale_score(self, battle: Battle, actor: Unit, payload: dict[str, Any], profile: DifficultyProfile) -> float:
         skill = actor.get_skill("gale")
+        if battle.field_effects:
+            from wujiang.tactical.heroes.ancient_orc import roar_invalidates_candidate
+
+            if roar_invalidates_candidate(battle, actor, skill, payload):
+                return -1000.0
         units = battle.effect_units_at_cells(skill.get_target_cells_for_payload(battle, actor, payload))
         before = {unit.unit_id: (unit.alive, unit.position, unit.is_stealthed(), unit.total_shields()) for unit in units}
         plan = self.services.feiwang_attack_plan_value(battle, actor)

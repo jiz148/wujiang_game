@@ -7,6 +7,25 @@ from typing import Any, Optional
 class BattleDeclarationMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    def resolving_active_skill_from(self, source: Unit) -> bool:
+        """Whether this effect comes from the declared active skill or one of its segments."""
+        action = self.resolving_action
+        if action is None or action.action_type not in {"skill", "skill_effect"}:
+            return False
+        is_segment = action.action_type == "skill_effect"
+        if is_segment and action.payload.get("origin_action_type") != "skill":
+            return False
+        actor = self.units.get(action.actor_id)
+        if actor is None:
+            actor = next((unit for unit in self.destroyed_units if unit.unit_id == action.actor_id), None)
+        if actor is None or (source is not actor and source is not self.selected_skill_effect_source(actor)):
+            return False
+        code = action.payload.get("origin_skill_code" if is_segment else "skill_code")
+        skill = actor.skill_map().get(code)
+        return bool(skill is not None and skill.is_active and (
+            is_segment or skill.effective_skill_for_payload(self, actor, action.payload).is_active
+        ))
+
     def build_queued_action(self, payload: dict[str, Any], *, reaction_to: Optional[QueuedAction] = None) -> QueuedAction:
         from wujiang.tactical.engine.core import (
             ActionError,
@@ -23,6 +42,7 @@ class BattleDeclarationMixin:
         queued_payload.pop("passive_attack_preventer_ids", None)
         queued_payload.pop("evaded_unit_ids", None)
         queued_payload.pop("completed_evasion_unit_ids", None)
+        queued_payload.pop("track_evasion_movement", None)
         queued_payload.pop("declared_source_attack", None)
         queued_payload.pop("declared_source_range", None)
         queued_payload.pop("descent_extra_declared", None)
@@ -181,10 +201,6 @@ class BattleDeclarationMixin:
                     raise ActionError(block_reason)
                 if actor.cannot_attack:
                     raise ActionError(f"{actor.name} 当前不能攻击。")
-                for effect in list(self.field_effects):
-                    ok, reason = effect.can_attack_target(self, actor, actor)
-                    if not ok:
-                        raise ActionError(reason)
                 if actor.position is not None:
                     queued_payload["declared_source_x"] = actor.position.x
                     queued_payload["declared_source_y"] = actor.position.y
@@ -220,6 +236,12 @@ class BattleDeclarationMixin:
                     # The spreading effect explicitly targets enemies; the declared primary may be allied.
                     target_units = [unit for unit in target_units
                                     if unit.player_id != actor.player_id or unit.unit_id == primary.unit_id]
+                if forced_target is not None and forced_target not in target_units:
+                    raise ActionError(f"{actor.name} 必须先攻击 {forced_target.name}。")
+                for effect in list(self.field_effects):
+                    ok, reason = effect.can_attack_area(self, actor, target_units)
+                    if not ok:
+                        raise ActionError(reason)
                 if not target_units and (
                     declared_area_targets is not None or not queued_payload.get("allow_empty_attack_cell")
                 ):
@@ -322,8 +344,11 @@ class BattleDeclarationMixin:
             queued_payload["ignore_shield"] = skill.ignores_shield_for_payload(self, actor, payload) or any(
                 component.all_skills_pierce_shields for component in actor.iter_components()
             )
+            from wujiang.tactical.skill_damage_catalog import skill_declares_damage
             queued_payload["half_ignore_shield"] = skill.half_ignores_shield_for_payload(self, actor, payload) or any(
-                getattr(component, "all_damage_half_pierce", False) for component in actor.iter_components()
+                getattr(component, "all_damage_half_pierce", False)
+                and (not getattr(component, "half_pierce_damage_skills_only", False) or skill_declares_damage(skill))
+                for component in actor.iter_components()
             )
             queued_payload["ignore_stealth"] = skill.ignores_stealth_for_payload(self, actor, payload)
             queued_payload["cannot_evade"] = skill.cannot_evade_for_payload(self, actor, payload)

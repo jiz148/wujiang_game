@@ -31,8 +31,14 @@ class SpartacusChoiceDiagnostic(CatChoiceAudit):
                                       position=ally.position.to_dict() if ally.position else None, result=result))
             elif name == 'outcome' and frame.f_globals.get('__name__', '').endswith('.ai_decisions'):
                 values = frame.f_locals
+                before = values.get('original_geometry', {})
+                after = values.get('geometry', {})
                 collected.append(dict(function=name, choice=values.get('choice'), score=values.get('score'),
-                                      defeated=values.get('defeated_allies'), result=result))
+                                      defeated=values.get('defeated_allies'), result=result,
+                                      affected=sorted(values.get('affected', ())),
+                                      full_positions=sorted(values.get('after_position', ())),
+                                      changed_geometry=sorted(key for key in before.keys() | after.keys()
+                                                              if before.get(key) != after.get(key))))
 
         previous = sys.getprofile()
         sys.setprofile(record)

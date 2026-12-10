@@ -247,6 +247,8 @@ class SpartacusMovedByAllyTrait(Trait):
 
 
 class SpartacusAttackPolicy(HeroAIPolicy):
+    ai_local_optional_position_scoring = True
+
     def target_attack_score(self, battle: Battle, actor: Unit, target: Unit | None,
                             payload: dict[str, Any], profile: Any, shared: Any) -> float | None:
         if target is None or not payload.get("choice_code"):

@@ -401,6 +401,7 @@ class SkeletonDeathReturnTrait(Trait):
         area = {cell for dy in (-1, 0, 1) for dx in (-1, 0, 1)
                 if battle.in_bounds(cell := Position(origin.x + dx, origin.y + dy))}
         bone = SkeletonDeathBone(owner.player_id, owner.unit_id, area)
+        bone.owner_seat_id = getattr(owner, "owner_seat_id", None)
         if not battle.can_place_unit(bone, origin, mover=bone):
             return
         battle.add_unit(bone, origin)

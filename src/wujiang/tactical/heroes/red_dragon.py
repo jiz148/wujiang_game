@@ -188,11 +188,12 @@ class RedDragonAreaAttack(Trait):
             return []
         patterns: list[tuple[Position, list[Position]]] = []
         body = set(battle.unit_cells(actor))
+        attack_range = actor.targeting_range()
         for y in range(battle.height - 1):
             for x in range(battle.width - 1):
                 square = [Position(x + dx, y + dy) for dy in range(2) for dx in range(2)]
                 if body.intersection(square) or not any(
-                    battle.unit_distance_to_cell(actor, cell) <= actor.targeting_range()
+                    battle.unit_distance_to_cell(actor, cell) <= attack_range
                     for cell in square):
                     continue
                 patterns.append((Position(x, y), square))

@@ -15,7 +15,8 @@ class LeaveBeforeHurricane(core.Trait):
         self.target = target.unit_id
 
     def on_chain_reaction_resolved(self, battle, declared, reaction):
-        if (declared.payload.get('skill_code') == 'battle_hurricane' and reaction.actor_id == self.evader
+        if ((declared.payload.get('skill_code') or declared.payload.get('origin_skill_code')) == 'battle_hurricane'
+                and reaction.actor_id == self.evader
                 and reaction.payload.get('action_code') == 'evasion'):
             battle.move_unit(battle.get_unit(self.target), core.Position(7, 5), forced=True, exact_distance=1,
                              tags={f'source:{self.owner.unit_id}'})

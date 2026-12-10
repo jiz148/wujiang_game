@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Iterable, Optional, Protocol
 from wujiang.tactical.engine.core import ActionError, Battle, Position, QueuedAction, Unit
-from wujiang.tactical.prediction import forecasting_active, note
+from wujiang.tactical.prediction import forecasting_active, note, record_move_shortlist
 from wujiang.tactical.heroes.ai_policy import AIReactionCandidateContext
 from wujiang.tactical.heroes.ai_candidate_plan import DEFAULT_CANDIDATES
 from wujiang.tactical.rooms.ai_targets import living_hostile_combatants
@@ -13,6 +14,49 @@ from wujiang.tactical.rooms.ai_acceleration import ordered_move_candidates
 
 if TYPE_CHECKING:
     from wujiang.tactical.rooms.ai import AICandidate, DifficultyProfile
+
+
+@dataclass(frozen=True)
+class NormalMoveShortlist:
+    detailed: tuple[Position, ...]
+    offense: Position | None
+    retreat: Position | None
+
+
+def normal_move_details(battle: Battle, actor: Unit, cells: list[Position],
+                        offensive_values: dict[Position, float]) -> NormalMoveShortlist:
+    origin = actor.position
+    if origin is None or not cells:
+        return NormalMoveShortlist(tuple(cells), None, None)
+    threats = [(battle.unit_cells(enemy), enemy.normal_move_distance() + enemy.targeting_range())
+               for enemy in living_hostile_combatants(battle, actor.player_id)
+               if not enemy.is_stealthed()]
+
+    def threat_at(cell: Position) -> tuple[int, int, int]:
+        body = battle.unit_cells_at(actor, cell)
+        distances = [(min(source.distance_to(target) for source in body for target in targets), reach)
+                     for targets, reach in threats if targets]
+        return (sum(distance <= reach for distance, reach in distances),
+                min((distance - reach for distance, reach in distances), default=0),
+                min((distance for distance, reach in distances), default=0))
+
+    exposure = {cell: threat_at(cell) for cell in cells}
+
+    def priority(cell: Position) -> tuple:
+        count, margin, distance = exposure[cell]
+        return (-offensive_values.get(cell, 0), count, distance, -margin,
+                cell.distance_to(origin), cell.y, cell.x)
+
+    ordered = sorted(cells, key=priority)
+    offense = ordered[0] if offensive_values.get(ordered[0], 0) > 0 else None
+    original_count, original_margin, _ = threat_at(origin)
+    safe = [cell for cell in cells if threats and (exposure[cell][0] == 0
+            or (exposure[cell][0], -exposure[cell][1]) < (original_count, -original_margin))]
+    retreat = min(safe, default=None, key=lambda cell: (exposure[cell][0], -exposure[cell][1], priority(cell)))
+    preferred = [cell for cell in (offense, retreat) if cell is not None]
+    detailed = set(list(dict.fromkeys([*preferred, *ordered]))[:8])
+    return NormalMoveShortlist(tuple(cell for cell in cells if cell in detailed), offense, retreat)
+
 
 class MoveCandidateBuilderServices(Protocol):
     AICandidate: Any
@@ -119,6 +163,16 @@ class MoveCandidateBuilder:
         cells = self.services.preview_positions(action.get("preview", {}).get("cells"))
         if getattr(battle, "fast_ai_simulation", False):
             cells = self.fast_move_shortlist(battle, actor, cells, role)
+        shortlist = getattr(move_policy, "normal_move_shortlist", None)
+        screened = callable(shortlist) and not getattr(battle, "fast_ai_simulation", False)
+        if screened:
+            legal = [cell for cell in cells if self.services.payload_is_legal(
+                battle, {"type": "move", "unit_id": actor.unit_id, "x": cell.x, "y": cell.y})]
+            plan = shortlist(battle, actor, legal)
+            cells = plan.detailed
+            record_move_shortlist(actor, legal, cells, plan.offense, plan.retreat)
+            note("ordinary_move_legal_destinations", len(legal))
+            note("ordinary_move_detailed_destinations", len(cells))
         root = battle.units.get(battle.controlling_hero_id(actor)) if actor.is_clone else actor
         enemies_for_owner = living_hostile_combatants(battle, actor.player_id)
         owner_needs_range = bool(root is not None and root.position is not None
@@ -134,7 +188,7 @@ class MoveCandidateBuilder:
                           if owner_needs_range and has_clones else 0)
         for cell in cells:
             payload = {"type": "move", "unit_id": actor.unit_id, "x": cell.x, "y": cell.y}
-            if not self.services.payload_is_legal(battle, payload):
+            if not screened and not self.services.payload_is_legal(battle, payload):
                 continue
             score = self.services.score_move_destination(battle, actor, cell, role, profile) - current_score - 1.0
             if owner_needs_range and actor.is_clone and root is not None and root.can_take_turn_actions(battle):

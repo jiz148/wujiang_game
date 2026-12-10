@@ -116,22 +116,26 @@ class MoonArcanaAudit(GreatGodChoices):
                          (0, 4, 2, 3))
 
     def evading_the_declared_cell_breaks_arcana_but_still_spends_charge(self):
-        def evade(*, during_first_segment):
+        def evade(segment):
             battle, actor, target, witness = self.arcana_board('excel_r162')
             actor.current_mana, target.current_mana = 4, 1
             trait, skill = self.points(actor), actor.get_skill('moon_arcana')
             trait.arcana_points = 3
+            trace = ArcanaDamageTrace()
+            battle.add_field_effect(trace)
             action = self.cast(actor, target)
             battle.perform_action(action)
             self.assertIsNotNone(battle.pending_chain)
-            self.assertEqual(battle.pending_chain.queued_action.action_type, 'skill')
-            if during_first_segment:
-                while battle.pending_chain is not None and battle.pending_chain.queued_action.action_type == 'skill':
-                    battle.perform_action({'type': 'chain_skip'})
-                self.assertIsNotNone(battle.pending_chain)
-                queued = battle.pending_chain.queued_action
-                self.assertEqual((queued.action_type, queued.payload.get('effect_code'), queued.payload.get('segment_index')),
-                                 ('skill_effect', 'moon_arcana_segment', 1))
+            first = battle.pending_chain.queued_action
+            self.assertEqual((first.action_type, first.payload.get('effect_code'), first.payload.get('segment_index')),
+                             ('skill_effect', 'moon_arcana_segment', 1))
+            self.assertEqual((trait.arcana_points, target.current_hp), (0, 8))
+            if segment == 2:
+                battle.perform_action({'type': 'chain_skip'})
+            self.assertIsNotNone(battle.pending_chain)
+            queued = battle.pending_chain.queued_action
+            self.assertEqual((queued.action_type, queued.payload.get('effect_code'), queued.payload.get('segment_index')),
+                             ('skill_effect', 'moon_arcana_segment', segment))
             self.assertEqual(battle.pending_chain.current_unit_id(), target.unit_id)
             self.assertIn('evasion', {option.action_code for option in battle.pending_chain.options_by_unit[target.unit_id]})
             reaction = dict(type='chain_react', unit_id=target.unit_id, action_code='evasion', x=9, y=5)
@@ -139,13 +143,15 @@ class MoonArcanaAudit(GreatGodChoices):
             self.assertEqual((target.position, target.current_mana), (core.Position(9, 5), 0.5))
             self.assertEqual((skill.uses_this_battle, skill.cooldown_remaining, actor.current_mana, witness.current_hp),
                              (1, 3, 4, 8))
-            return dict(action=action, reaction=reaction, points=trait.arcana_points, hp=target.current_hp)
+            self.assertFalse(battle.pending_followup_actions)
+            return dict(action=action, reaction=reaction, points=trait.arcana_points, hp=target.current_hp,
+                        actual_segments=[index for index, *_ in trace.segments])
 
-        at_declaration = evade(during_first_segment=False)
-        at_first_hit = evade(during_first_segment=True)
-        atomic_json(Path('outcome.json'), dict(at_declaration=at_declaration, at_first_hit=at_first_hit))
-        self.assertEqual((at_declaration['hp'], at_declaration['points']), (8, 0))
-        self.assertEqual((at_first_hit['hp'], at_first_hit['points']), (8, 0))
+        at_first_hit = evade(1)
+        at_second_hit = evade(2)
+        atomic_json(Path('outcome.json'), dict(at_first_hit=at_first_hit, at_second_hit=at_second_hit))
+        self.assertEqual((at_first_hit['hp'], at_first_hit['points'], at_first_hit['actual_segments']), (8, 0, []))
+        self.assertEqual((at_second_hit['hp'], at_second_hit['points'], at_second_hit['actual_segments']), (7.5, 0, [1]))
 
     def standard_uses_the_charged_arcana_to_finish_a_target(self):
         actor = create_hero('excel_r168', 1)

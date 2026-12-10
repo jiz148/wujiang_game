@@ -31068,10 +31068,9 @@ class DevelopedHeroReviewR21BehaviorTests(unittest.TestCase):
         ally.current_mana, actor.current_mana, ally.shields = 2, 0, 1
         status = BoxerTauntStatus(ally.unit_id)
         actor.add_status(status)
-        status.on_owner_turn_start(battle)
-        self.assertTrue(battle.attack_target_allowed(actor, ally)[0])
-        battle.perform_action({"type": "attack", "unit_id": actor.unit_id, "target_unit_id": ally.unit_id})
+        battle.start_current_turn()
         resolve_pending_chain(battle)
+        self.assertEqual(actor.attacks_used, 1)
         self.assertTrue(ally.has_status("弗伦萨普攻弱化"))
         self.assertEqual((ally.current_mana, actor.current_mana), (1, 1))
 
@@ -50603,7 +50602,7 @@ class NewBatch069MoonBeastBehaviorTests(unittest.TestCase):
         battle, actor, enemy = self.fixture()
         skill = actor.get_skill("moon_flash")
         payload = {"x": 2, "y": 2}
-        self.assertIn(Position(2, 2), skill.anchors(battle, actor))
+        self.assertIn(Position(2, 2).to_dict(), skill.preview(battle, actor)["cells"])
         self.assertIn(enemy, skill.get_target_units_for_payload(battle, actor, payload))
         base_attack, base_speed = enemy.stat("attack"), enemy.stat("speed")
         enemy.shields = enemy.protection_shields = 1
@@ -54721,7 +54720,7 @@ class NewBatch043DrillRatBehaviorTests(unittest.TestCase):
             battle.perform_action({"type": "end_turn", "unit_id": actor.unit_id})
             prompt = battle.pending_damage_choice
             self.assertEqual(prompt["kind"], "required_placement")
-            choice = "3,2" if index == 0 else "2,2"
+            choice = "7,2" if index == 0 else "2,2"
             battle.perform_action({"type": "damage_choice", "unit_id": actor.unit_id,
                                    "target_unit_id": choice})
             for _ in range(3):
@@ -56441,6 +56440,8 @@ class NewBatch201AncientOrcBehaviorTests(unittest.TestCase):
         battle, actor, _, enemy, _ = self.fixture()
         self.assertEqual((actor.level, actor.attribute, actor.race, actor.role),
                          (7, "土", "兽人", "勇者"))
+        self.assertEqual(actor.base_stats.to_dict(),
+                         dict(attack=4, defense=4, speed=4, attack_range=1, mana=5))
         self.assertEqual(set(actor.skill_map()),
                          {"pierce", "knockback", "chain_pull", "harden",
                           "ancient_orc_fenghuo", "ancient_orc_growth", "ancient_orc_roar"})
@@ -56452,6 +56453,10 @@ class NewBatch201AncientOrcBehaviorTests(unittest.TestCase):
         payload = {"type": "skill", "unit_id": actor.unit_id,
                    "skill_code": "ancient_orc_fenghuo", "cells": chosen}
         self.assertEqual(battle.build_queued_action(payload).target_unit_ids, [enemy.unit_id])
+        for invalid in (chosen[:3], [*chosen[:3], {"x": 10, "y": 10}]):
+            with self.assertRaises(ActionError):
+                battle.perform_action({**payload, "cells": invalid})
+        self.assertEqual(actor.get_skill("ancient_orc_fenghuo").uses_this_turn, 0)
 
     def test_fire_three_separate_chainable_hits(self):
         battle, actor, _, enemy, _ = self.fixture()
@@ -56461,10 +56466,14 @@ class NewBatch201AncientOrcBehaviorTests(unittest.TestCase):
                       if {"x": 6, "y": 4} in cells)
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": fire.code, "cells": chosen})
-        resolve_pending_chain(battle)
-        self.assertLess(enemy.current_hp, 20)
+        segments = {}
+        while battle.pending_chain is not None:
+            payload = battle.pending_chain.queued_action.payload
+            if payload.get("effect_code") == "ancient_orc_fire_segment":
+                segments.setdefault(payload["segment_index"], enemy.current_hp)
+            battle.perform_action({"type": "chain_skip"})
+        self.assertEqual(list(segments.items()), [(1, 20), (2, 19), (3, 18)])
         self.assertEqual(enemy.current_hp, 17)
-        self.assertEqual(sum("等待玩家 2 的连锁响应。" in line for line in battle.logs), 4)
 
     def test_growth_reset_only_on_source_hero_destruction_during_roar(self):
         from wujiang.tactical.heroes.ancient_orc import AncientOrcRoarField
@@ -59474,6 +59483,7 @@ class NewBatch203HammerDragonBehaviorTests(unittest.TestCase):
         self.assertEqual(skill.mana_cost_for_payload(battle, actor, {}), 0)
 
     def test_public_die_roll_creates_three_chainable_damage_segments(self):
+        import random
         from unittest.mock import patch
 
         battle, actor, _, enemy_dragon, enemy = self.fixture()
@@ -59484,12 +59494,31 @@ class NewBatch203HammerDragonBehaviorTests(unittest.TestCase):
                    "skill_code": "drsmash"}
         queued = battle.build_queued_action(payload)
         self.assertEqual(queued.target_unit_ids, [enemy.unit_id])
-        with patch.object(battle, "roll_die", return_value=3) as die:
-            battle.perform_action(payload)
-            resolve_pending_chain(battle)
-        die.assert_called_once()
+        original_rng = random.getstate()
+        roll_die = battle.roll_die
+        observed_states = []
+
+        def witness(sides, **options):
+            start = random.getstate()
+            expected = random.Random()
+            expected.setstate(start)
+            value = roll_die(sides, **options)
+            self.assertEqual((sides, value), (6, expected.randint(1, 6)))
+            self.assertEqual(random.getstate(), expected.getstate())
+            observed_states.append(start)
+            return value
+
+        try:
+            random.seed(17)
+            with patch.object(battle, "roll_die", side_effect=witness):
+                battle.perform_action(payload)
+                resolve_pending_chain(battle)
+        finally:
+            random.setstate(original_rng)
+        self.assertTrue(observed_states)
+        self.assertTrue(all(state == observed_states[0] for state in observed_states))
         self.assertEqual(enemy.current_hp, 2)
-        self.assertTrue(any("DRSMASH掷出 3" in line for line in battle.logs))
+        self.assertEqual(sum("DRSMASH掷出 3" in line for line in battle.logs), 1)
 
     def test_roar_declares_both_sides_ancient_dragons_and_their_summons(self):
         from wujiang.tactical.heroes.wolf_king import SummonedWolf
@@ -60086,6 +60115,23 @@ class NewBatch229ElectronicCoreBehaviorTests(unittest.TestCase):
                          {stat: before[stat] + bonuses[stat] for stat in before})
         self.assertEqual(mecha.current_mana, old_mana)
 
+    def test_multiform_caps_each_stat_gain_and_preserves_skill_grants(self):
+        battle, core, mecha, _ = self.fixture()
+        core.base_stats.mana = 2
+        before = {"attack": 9, "defense": 10, "speed": 11, "attack_range": 3, "mana": 9}
+        for stat, value in before.items():
+            setattr(mecha.base_stats, stat, value)
+        old_mana = mecha.current_mana
+        battle.perform_action({"type": "skill", "unit_id": core.unit_id,
+                               "skill_code": "electronic_multiform_dragon",
+                               "target_unit_id": mecha.unit_id})
+        resolve_pending_chain(battle)
+        self.assertEqual({stat: mecha.stat(stat) for stat in before},
+                         {"attack": 10, "defense": 10, "speed": 11, "attack_range": 5, "mana": 10})
+        self.assertEqual(mecha.current_mana, old_mana)
+        self.assertTrue(any(getattr(skill, "_electronic_core_borrowed", False)
+                            for skill in mecha.skills))
+
     def test_same_named_borrowed_skills_get_independent_user_counters(self):
         battle, core, mecha, _ = self.fixture()
         battle.perform_action({"type": "skill", "unit_id": core.unit_id,
@@ -60267,8 +60313,9 @@ class NewBatch204SpearDragonBehaviorTests(unittest.TestCase):
         self.assertIn({"x": 4, "y": 3}, preview["cells"])
 
     def test_dice_route_prompts_and_nonstacking_chainable_hit(self):
-        battle, spear, _, bard, dragon = self.fixture()
+        battle, spear, hammer, bard, dragon = self.fixture()
         dragon.position = Position(8, 7)
+        hammer.position = Position(1, 1)
         battle.roll_die = lambda *args, **kwargs: 2
         hp = bard.current_hp
         battle.perform_action({"type": "skill", "unit_id": spear.unit_id, "skill_code": "drdush"})
@@ -60595,40 +60642,52 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
     def fixture():
         battle = create_battle(["excel_r213", "bard"], ["elite_soldier", "bard"])
         actor = next(unit for unit in battle.player_units(1) if unit.hero_code == "excel_r213")
-        ally = next(unit for unit in battle.player_units(1) if unit is not actor)
+        ally = next(unit for unit in battle.hero_units(1) if unit is not actor)
         enemies = list(battle.player_units(2))
-        actor.position, ally.position = Position(3, 3), Position(1, 1)
+        ship = battle.mounted_unit_for(actor)
+        actor.position = ship.position = Position(4, 4)
+        ally.position = Position(1, 1)
         enemies[0].position, enemies[1].position = Position(7, 4), Position(8, 8)
         battle.configure_turn_order([actor.unit_id, enemies[0].unit_id, ally.unit_id, enemies[1].unit_id])
         battle.start_current_turn()
         return battle, actor, ally, enemies
 
-    @staticmethod
-    def summon(battle, actor):
-        payload = {"type": "skill", "unit_id": actor.unit_id,
-                   "skill_code": "yasha_four_leg_ship", "x": 4, "y": 4}
-        battle.perform_action(payload)
-        resolve_pending_chain(battle)
-        return next(unit for unit in battle.all_units() if unit.hero_code == "yasha_four_leg_ship")
-
-    def test_exact_kit_and_player_summon_full_footprint(self):
+    def test_exact_kit_and_opening_mounted_ship(self):
         battle, actor, _, _ = self.fixture()
         self.assertEqual((actor.level, actor.attribute, actor.race, actor.role),
                          (6, "水", "人类", "骑士"))
         self.assertEqual(set(actor.skill_map()),
                          {"yasha_four_leg_ship", "protection", "pierce", "fly_leap"})
-        preview = actor.get_skill("yasha_four_leg_ship").preview(battle, actor)
-        self.assertIn({"x": 4, "y": 4}, preview["cells"])
-        ship = self.summon(battle, actor)
+        ship = battle.mounted_unit_for(actor)
+        self.assertIs(battle.effect_recipient(actor), ship)
+        self.assertEqual(ship.mount_owner_id, actor.unit_id)
+        self.assertEqual(ship.summoner_id, actor.unit_id)
+        self.assertIn(ship, battle.current_turn_bundle_units())
+        self.assertFalse(actor.get_skill("yasha_four_leg_ship").can_use(battle, actor)[0])
+        self.assertEqual(len(battle.unit_cells(actor)), 1)
         self.assertEqual(set(battle.unit_cells(ship)),
                          {Position(4, 4), Position(5, 4), Position(4, 5), Position(5, 5)})
         self.assertEqual((ship.stat("attack"), ship.stat("defense"),
                           ship.stat("speed"), ship.targeting_range()), (5, 6, 3, 4))
         self.assertEqual(set(ship.skill_map()), {"yasha_ship_rush"})
 
+    def test_opening_reserves_each_ships_full_body_in_battle_and_autochess(self):
+        from wujiang.tactical.rooms.autochess import _entry_companion, _footprint
+
+        battle = create_battle(["bard", "excel_r213"], ["excel_r213", "elite_soldier"])
+        for rider in (unit for unit in battle.all_units() if unit.hero_code == "excel_r213"):
+            ship = battle.mounted_unit_for(rider)
+            self.assertIsNotNone(ship)
+            self.assertTrue(all(battle.in_bounds(cell) for cell in battle.unit_cells(ship)))
+            for other in battle.all_units():
+                if other is not rider and other is not ship:
+                    self.assertTrue(set(battle.unit_cells(ship)).isdisjoint(battle.unit_cells(other)))
+        self.assertEqual(set(_footprint("excel_r213")), {(0, 0), (0, 1), (1, 0), (1, 1)})
+        self.assertIn("四脚巨船", _entry_companion("excel_r213"))
+
     def test_ship_area_attack_declares_two_targets_and_hits_each_once(self):
         battle, actor, _, enemies = self.fixture()
-        ship = self.summon(battle, actor)
+        ship = battle.mounted_unit_for(actor)
         enemies[1].position = Position(7, 5)
         battle.configure_turn_order([actor.unit_id, enemies[0].unit_id, enemies[1].unit_id])
         battle.start_current_turn()
@@ -60638,7 +60697,7 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
         payload = {"type": "attack", "unit_id": ship.unit_id, "cells": [{"x": 6, "y": 4}]}
         queued = battle.build_queued_action(payload)
         self.assertEqual(set(queued.target_unit_ids), {unit.unit_id for unit in enemies})
-        self.assertTrue(queued.payload["single_hit_per_recipient"])
+        self.assertNotIn("single_hit_per_recipient", queued.payload)
         hp = [unit.current_hp for unit in enemies]
         battle.perform_action(payload)
         resolve_pending_chain(battle)
@@ -60649,7 +60708,7 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
         from wujiang.tactical.heroes.mechanics.water_weather import WaterWeatherField
 
         battle, actor, _, enemies = self.fixture()
-        ship = self.summon(battle, actor)
+        ship = battle.mounted_unit_for(actor)
         sea = WaterWeatherField("大海", list(battle.unit_cells(ship)), duration=5)
         battle.add_field_effect(sea, source=actor)
         self.assertEqual(ship.stat("speed"), 7)  # sea family +1 and ship's own +3
@@ -60674,7 +60733,7 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
         from wujiang.tactical.heroes.yasha_ship import YashaShipRecovery
 
         battle, actor, ally, enemies = self.fixture()
-        ship = self.summon(battle, actor)
+        ship = battle.mounted_unit_for(actor)
         recovery = next(item for item in ship.traits if isinstance(item, YashaShipRecovery))
         for source in (enemies[0], enemies[1]):
             result = battle.resolve_damage(DamageContext(
@@ -60693,7 +60752,7 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
 
     def test_rush_unit_and_terrain_preview_and_formal_move(self):
         battle, actor, _, enemies = self.fixture()
-        ship = self.summon(battle, actor)
+        ship = battle.mounted_unit_for(actor)
         enemies[0].position = Position(9, 4)
         skill = ship.get_skill("yasha_ship_rush")
         self.assertIn({"x": 9, "y": 4}, skill.preview(battle, ship)["cells"])
@@ -60707,22 +60766,52 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
         battle.perform_action(payload)
         resolve_pending_chain(battle)
         self.assertEqual(ship.position, Position(7, 4))
+        self.assertEqual(actor.position, ship.position)
+        self.assertIs(battle.mounted_unit_for(actor), ship)
         battle.blocked_cells.add((10, 6))
-        ship.position = Position(6, 6)
+        actor.position = ship.position = Position(6, 6)
         self.assertIn({"x": 10, "y": 6}, skill.preview(battle, ship)["cells"])
 
-    def test_three_ai_routes_offer_profitable_ship_summon(self):
+    def test_three_ai_routes_offer_ship_resummon_after_the_cooldown(self):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
         from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_skill
 
-        battle, actor, _, enemies = self.fixture()
-        enemies[0].position = Position(6, 4)
+        battle = create_battle("excel_r213", "elite_soldier")
+        actor, enemy = primary_hero(battle, 1), primary_hero(battle, 2)
+        ship = battle.mounted_unit_for(actor)
+        actor.position = ship.position = Position(4, 4)
+        enemy.position = Position(6, 4)
+        battle.configure_turn_order([actor.unit_id, enemy.unit_id])
+        battle.start_current_turn()
+
+        ship.alive = False
+        battle.cleanup_dead_units()
+        self.assertIsNone(battle.mounted_unit_for(actor))
+        skill = actor.get_skill("yasha_four_leg_ship")
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        for _ in range(2):
+            battle.perform_action({"type": "end_turn"})
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        for _ in range(2):
+            battle.perform_action({"type": "end_turn"})
+        self.assertTrue(skill.can_use(battle, actor)[0])
+        self.assertFalse(skill.can_use(battle, actor, {"x": 5, "y": 5})[0])
+
         action = next(item for item in battle.action_snapshot_for(actor)["actions"]
-                      if item.get("code") == "yasha_four_leg_ship")
+                      if item.get("code") == skill.code)
         self.assertTrue(any(candidate.score > 0 for candidate in build_skill_candidates(
             battle, actor, action, difficulty_profile("standard"), instant_only=False)))
         self.assertIsNotNone(simple_skill(battle, actor, action))
         self.assertIsNotNone(tendency_skill(battle, actor, action))
+
+        battle.perform_action({"type": "skill", "unit_id": actor.unit_id, "skill_code": skill.code,
+                               "x": actor.position.x, "y": actor.position.y})
+        resolve_pending_chain(battle)
+        rebuilt = battle.mounted_unit_for(actor)
+        self.assertIsNotNone(rebuilt)
+        self.assertIsNot(rebuilt, ship)
+        self.assertIn(actor.position, battle.unit_cells(rebuilt))
+        self.assertFalse(skill.can_use(battle, actor)[0])
 
     def test_ship_attack_and_rush_have_three_ai_routes(self):
         from wujiang.tactical.rooms.simple_ai import _attack_payload as simple_attack
@@ -60731,7 +60820,7 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
         from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_skill
 
         battle, actor, _, enemies = self.fixture()
-        ship = self.summon(battle, actor)
+        ship = battle.mounted_unit_for(actor)
         ship.refresh_for_turn(battle)
         enemies[0].position = Position(7, 4)
         snapshot = battle.action_snapshot_for(ship)
@@ -60742,7 +60831,9 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
                         tendency_attack(battle, ship, snapshot)):
             self.assertIsNotNone(payload)
             self.assertIn(enemies[0].unit_id, battle.build_queued_action(payload).target_unit_ids)
+        actor.position = ship.position = Position(2, 4)
         enemies[0].position = Position(9, 4)
+        enemies[1].position = Position(9, 8)
         ship.attacks_used = ship.attack_actions_per_turn()
         snapshot = battle.action_snapshot_for(ship)
         rush = next(item for item in snapshot["actions"] if item.get("code") == "yasha_ship_rush")
@@ -60757,7 +60848,7 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
         from wujiang.tactical.heroes.mechanics.water_weather import WaterWeatherField
 
         battle, actor, ally, enemies = self.fixture()
-        ship = self.summon(battle, actor)
+        ship = battle.mounted_unit_for(actor)
         ally.position = Position(6, 4)
         enemies[0].position = Position(9, 4)
         target = Position(9, 4)
@@ -60771,9 +60862,12 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
 
     def test_standard_ai_selects_rush_when_it_opens_an_attack(self):
         battle, actor, _, enemies = self.fixture()
-        ship = self.summon(battle, actor)
+        ship = battle.mounted_unit_for(actor)
         ship.refresh_for_turn(battle)
+        actor.position = ship.position = Position(2, 4)
         enemies[0].position = Position(9, 4)
+        enemies[1].position = Position(9, 8)
+        self.assertFalse(battle.basic_attack_preview_for_payload(ship)["target_unit_ids"])
         ship.attacks_used = ship.attack_actions_per_turn()
         ship.move_used = True
         chosen = choose_turn_action(battle, ship, "standard")
@@ -60958,6 +61052,9 @@ class NewBatch214YuanosukeBehaviorTests(unittest.TestCase):
         battle, actor, enemy, _ = self.fixture()
         self.assertEqual((actor.level, actor.attribute, actor.race, actor.role),
                          (7, "土", "人类", "剑士"))
+        stats = actor.base_stats
+        self.assertEqual((stats.attack, stats.defense, stats.speed, stats.attack_range, stats.mana),
+                         (4, 3, 4, 1, 5))
         self.assertEqual(set(actor.skill_map()),
                          {"protection", "fly_leap", "evasion", "rose_cut", "thorn_cut",
                           "lily_cut", "bellflower_cut", "wind_demon_cut"})
@@ -60973,11 +61070,11 @@ class NewBatch214YuanosukeBehaviorTests(unittest.TestCase):
         self.assertIn({"x": 7, "y": 3}, actor.get_skill("wind_demon_cut").preview(
             battle, actor)["cells"])
 
-    def test_one_free_extra_use_and_one_paid_use_per_slash(self):
+    def test_free_and_paid_modes_share_one_use_per_slash(self):
         battle, actor, enemy, _ = self.fixture()
         skill = actor.get_skill("rose_cut")
         payload = {"type": "skill", "unit_id": actor.unit_id,
-                   "skill_code": skill.code}
+                   "skill_code": skill.code, "payment_code": "free"}
         first = battle.build_queued_action(payload)
         self.assertEqual(first.payload["declared_blade_power"], actor.stat("attack") - 1)
         self.assertEqual(skill.mana_cost_for_payload(battle, actor, payload), 0)
@@ -60985,12 +61082,10 @@ class NewBatch214YuanosukeBehaviorTests(unittest.TestCase):
         battle.perform_action(payload)
         resolve_pending_chain(battle)
         self.assertEqual(actor.current_mana, mana)
-        self.assertEqual(skill.uses_this_turn, 0)
-        second = battle.build_queued_action(payload)
-        self.assertEqual(second.payload["declared_blade_power"], actor.stat("attack"))
-        battle.perform_action(payload)
-        resolve_pending_chain(battle)
-        self.assertEqual(actor.current_mana, mana - 1)
+        self.assertEqual(skill.uses_this_turn, 1)
+        with self.assertRaises(ActionError):
+            battle.perform_action({**payload, "payment_code": "paid"})
+        self.assertEqual(actor.current_mana, mana)
         self.assertFalse(skill.can_use(battle, actor, payload)[0])
         self.assertTrue(actor.get_skill("thorn_cut").can_use(battle, actor)[0])
 
@@ -61286,8 +61381,9 @@ class NewBatch299301LonelyFireworkBehaviorTests(unittest.TestCase):
 
     def test_skill_firework_hits_enemy_skill_user_with_chain_and_piercing(self):
         battle, actor, enemy = self.fixture("excel_r299", "excel_r300")
-        firework = self.summon(battle, actor, "skill")
+        self.summon(battle, actor, "skill")
         enemy.position = Position(5, 3)
+        enemy.base_stats.defense = 3
         enemy.shields = 1
         battle.configure_turn_order([enemy.unit_id, actor.unit_id])
         battle.start_current_turn()
@@ -61305,20 +61401,21 @@ class NewBatch299301LonelyFireworkBehaviorTests(unittest.TestCase):
                 battle.perform_action({"type": "chain_skip"})
             else:
                 break
-        self.assertLess(enemy.current_hp, before)
-        self.assertGreaterEqual(enemy.total_shields(), 0)
+        self.assertAlmostEqual(enemy.current_hp, before - 0.25)
+        self.assertEqual(enemy.total_shields(), 0)
         self.assertTrue(any("技能花火反噬" in line for line in battle.logs))
 
     def test_attack_firework_and_once_per_turn_target_gate(self):
         battle, actor, enemy = self.fixture("excel_r300")
         firework = self.summon(battle, actor, "attack")
         actor.position, enemy.position = Position(5, 3), Position(6, 3)
+        enemy.base_stats.defense = 4
         before = enemy.current_hp
         next(trait for trait in firework.traits if trait.name == "攻击花火特性").on_any_basic_attack_finished(
             battle, enemy, {}, [], False)
         battle.advance_followup_actions()
         resolve_pending_chain(battle)
-        self.assertLess(enemy.current_hp, before)
+        self.assertAlmostEqual(enemy.current_hp, before - 0.125)
 
     def test_zero_store_one_attack_limit_on_formal_declaration(self):
         battle, actor, enemy = self.fixture("excel_r300")
@@ -61338,13 +61435,14 @@ class NewBatch299301LonelyFireworkBehaviorTests(unittest.TestCase):
         from wujiang.tactical.heroes.lonely_fireworks import FireworkAura
         battle, actor, enemy = self.fixture("excel_r301")
         firework = self.summon(battle, actor, "move")
+        enemy.base_stats.defense = 3
         before = enemy.current_hp
         next(trait for trait in firework.traits if trait.name == "移动花火特性").on_unit_moved(battle, MoveContext(
             enemy, Position(6, 3), Position(6, 5),
             [Position(6, 3), Position(6, 4), Position(6, 5)]))
         battle.advance_followup_actions()
         resolve_pending_chain(battle)
-        self.assertLess(enemy.current_hp, before)
+        self.assertAlmostEqual(enemy.current_hp, before - 0.25)
         aura = next(effect for effect in battle.field_effects if isinstance(effect, FireworkAura)
                     and effect.source_unit_id == firework.unit_id)
         actor.position = Position(3, 3)
@@ -62751,12 +62849,11 @@ class NewBatch205MagicDragonBehaviorTests(unittest.TestCase):
             self.assertTrue(unit.has_status("龙纹"), unit.name)
             old_max, old_mana, old_speed = before[unit.unit_id]
             self.assertEqual(unit.max_mana(), old_max + 2)
-            self.assertEqual(unit.current_mana, old_mana + 2)
+            self.assertEqual(unit.current_mana, old_mana)
             self.assertEqual(unit.stat("speed"), old_speed + 2)
         status = enemy.get_status("龙纹")
-        enemy.current_mana -= 1
         status.on_owner_turn_start(battle)
-        self.assertEqual(enemy.current_mana, before[enemy.unit_id][1] + 2)
+        self.assertEqual(enemy.current_mana, before[enemy.unit_id][1] + 1)
 
     def test_three_ai_routes_offer_both_skills_and_placement(self):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
@@ -63252,17 +63349,19 @@ class NewBatch168MoonSpiritBehaviorTests(unittest.TestCase):
         selected = choose_turn_action(battle, actor, "standard")
         self.assertEqual(selected.get("skill_code"), "moon_arcana")
 
-    def test_enemy_chain_adds_one_point_per_reaction(self):
+    def test_enemy_chain_adds_one_point_per_declared_attack(self):
         from types import SimpleNamespace
         from wujiang.tactical.heroes.moon_spirit import MoonSpiritAttackTrait
 
         battle, actor, _ = self.fixture()
         trait = next(item for item in actor.traits if isinstance(item, MoonSpiritAttackTrait))
-        declared = SimpleNamespace(actor_id=actor.unit_id, action_type="attack")
+        declared = SimpleNamespace(actor_id=actor.unit_id, action_type="attack", payload={})
         enemy_reaction = SimpleNamespace(source_player_id=2)
         trait.on_action_chained(battle, declared, enemy_reaction)
         trait.on_action_chained(battle, declared, enemy_reaction)
-        self.assertEqual(trait.arcana_points, 2)
+        self.assertEqual(trait.arcana_points, 1)
+        another = SimpleNamespace(actor_id=actor.unit_id, action_type="attack", payload={})
+        trait.on_action_chained(battle, another, enemy_reaction)
         trait.on_action_chained(battle, SimpleNamespace(actor_id=actor.unit_id, action_type="skill"),
                                 enemy_reaction)
         self.assertEqual(trait.arcana_points, 2)
@@ -66006,6 +66105,7 @@ class NewBatch216FrostDragonBehaviorTests(unittest.TestCase):
         self.assertEqual(len(line), 6)
         self.assertEqual(len(thorn.patterns(battle, dragon)), 8)
         ally.current_mana = foes[0].current_mana = 2
+        ally.current_hp = ally.max_health = foes[0].current_hp = foes[0].max_health = 8
         ally.skills = foes[0].skills = []
         payload = {"type": "skill", "unit_id": dragon.unit_id,
                    "skill_code": thorn.code, "cells": [c.to_dict() for c in line]}
@@ -67215,37 +67315,40 @@ class NewBatch087LiZeroBehaviorTests(unittest.TestCase):
         resolve_pending_chain(battle)
         self.assertEqual((actor.stat("attack"), actor.stat("defense")), (2, 4))
 
-    def test_hiphop_gesture_releases_destruction_protection(self):
+    def test_li_zero_can_be_destroyed_before_and_after_hiphop_gesture(self):
         from wujiang.tactical.engine.core import DamageContext
 
-        battle, actor, _, enemy = self.fixture()
-        actor.current_hp = 0.5
-        battle.resolve_damage(DamageContext(
-            source=enemy, target=actor, attack_power=0, raw_damage=2,
-            is_skill=True, action_name="试探", ignore_magic_immunity=True))
-        self.assertTrue(actor.alive)
-        self.assertGreater(actor.current_hp, 0)
-        self.assertIn(actor.unit_id, battle.units)
-        self.assertEqual(getattr(actor, "destruction_count", 0), 0)
-        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
-                               "skill_code": "hiphop_gesture"})
-        resolve_pending_chain(battle)
-        self.assertEqual(actor.get_skill("hiphop_gesture").uses_this_battle, 1)
-        battle.resolve_damage(DamageContext(
-            source=enemy, target=actor, attack_power=0, raw_damage=2,
-            is_skill=True, action_name="试探", ignore_magic_immunity=True))
-        self.assertFalse(actor.alive)
+        for used_gesture in (False, True):
+            with self.subTest(used_gesture=used_gesture):
+                battle, actor, _, enemy = self.fixture()
+                if used_gesture:
+                    battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                                           "skill_code": "hiphop_gesture"})
+                    resolve_pending_chain(battle)
+                self.assertEqual(actor.get_skill("hiphop_gesture").uses_this_battle,
+                                 int(used_gesture))
+                actor.current_hp = 0.5
+                battle.resolve_damage(DamageContext(
+                    source=enemy, target=actor, attack_power=0, raw_damage=2,
+                    is_skill=True, action_name="试探", ignore_magic_immunity=True))
+                self.assertFalse(actor.alive)
+                self.assertNotIn(actor.unit_id, battle.units)
+                self.assertIn(actor, battle.destroyed_units)
 
-    def test_hiphop_protection_survives_forced_destruction_without_recovery(self):
-        battle, actor, _, _ = self.fixture()
-        battle.special_mode_codes = ("no_recovery",)
-        actor.current_hp = 0
-        actor.alive = False
-        battle.cleanup_dead_units()
-        self.assertTrue(actor.alive)
-        self.assertGreater(actor.current_hp, 0)
-        self.assertIn(actor.unit_id, battle.units)
-        self.assertEqual(getattr(actor, "destruction_count", 0), 0)
+    def test_direct_hp_loss_and_forced_destruction_before_hiphop_gesture(self):
+        for forced in (False, True):
+            with self.subTest(forced=forced):
+                battle, actor, _, _ = self.fixture()
+                actor.current_hp = 0.5
+                if forced:
+                    actor.alive = False
+                else:
+                    actor.take_damage_fraction(0.5)
+                    self.assertEqual(actor.current_hp, 0)
+                battle.cleanup_dead_units()
+                self.assertFalse(actor.alive)
+                self.assertNotIn(actor.unit_id, battle.units)
+                self.assertIn(actor, battle.destroyed_units)
 
     def test_named_presence_suppresses_only_native_flight(self):
         from wujiang.tactical.heroes.li_zero import LiZeroFlightTrait
@@ -68385,7 +68488,7 @@ class NewBatch217JoeBehaviorTests(unittest.TestCase):
         battle.start_current_turn()
         return battle, joe, ally, enemy
 
-    def test_exact_kit_and_fixed_feather_preview(self):
+    def test_exact_kit_and_remote_feather_preview(self):
         battle, joe, _, _ = self.fixture()
         self.assertEqual((joe.level, joe.attribute, joe.race, joe.role),
                          (5, "风", "鸟人", "剑士"))
@@ -68393,8 +68496,9 @@ class NewBatch217JoeBehaviorTests(unittest.TestCase):
                          {"joe_feather_fan", "joe_touchdown", "pierce", "rending", "evasion"})
         self.assertTrue(joe.has_flying)
         preview = joe.get_skill("joe_feather_fan").preview(battle, joe)
-        self.assertFalse(preview["requires_target"])
-        self.assertEqual(len(preview["cells"]), 49)
+        self.assertTrue(preview["requires_target"])
+        self.assertEqual(preview["selection"]["mode"], "pattern_cells")
+        self.assertIn(49, [len(pattern) for pattern in preview["selection"]["patterns"]])
 
     def test_feather_fan_clears_only_finite_statuses_on_both_sides(self):
         from wujiang.tactical.heroes.common import StatModifierStatus
@@ -68403,10 +68507,13 @@ class NewBatch217JoeBehaviorTests(unittest.TestCase):
         enemy.add_status(StatModifierStatus("敌军临时加攻", attack_delta=2, duration=2), source=enemy)
         ally.add_status(StatModifierStatus("友军临时减攻", attack_delta=-1, duration=2), source=enemy)
         enemy.add_status(StatModifierStatus("敌军永久加速", speed_delta=1), source=enemy)
+        for unit in (joe, enemy, ally):
+            unit.current_hp = unit.max_health = 8
         battle.configure_turn_order([joe.unit_id, enemy.unit_id, ally.unit_id])
         battle.start_current_turn()
         battle.perform_action({"type": "skill", "unit_id": joe.unit_id,
-                               "skill_code": "joe_feather_fan"})
+                               "skill_code": "joe_feather_fan",
+                               "cells": [dict(x=x, y=y) for x in range(2, 9) for y in range(2, 9)]})
         resolve_pending_chain(battle)
         self.assertIsNone(enemy.get_status("敌军临时加攻"))
         self.assertIsNone(ally.get_status("友军临时减攻"))
@@ -68473,6 +68580,7 @@ class NewBatch217JoeBehaviorTests(unittest.TestCase):
 
         battle, joe, ally, enemy = self.fixture()
         enemy.position = Position(8, 5)
+        enemy.current_hp = enemy.max_health = 8
         enemy.add_status(StatModifierStatus("强力临时攻势", attack_delta=4, duration=2), source=enemy)
         battle.configure_turn_order([joe.unit_id, enemy.unit_id, ally.unit_id])
         battle.start_current_turn()
@@ -68553,7 +68661,7 @@ class NewBatch217JoeBehaviorTests(unittest.TestCase):
 
 
 class NewBatch200ProudKnightBehaviorTests(unittest.TestCase):
-    """The latest R200 source row and its two saved answers."""
+    """The latest R200 source row and its saved answers."""
 
     @staticmethod
     def fixture():
@@ -68579,8 +68687,9 @@ class NewBatch200ProudKnightBehaviorTests(unittest.TestCase):
                      if unit.hero_code == SteelHorse.hero_code)
         self.assertEqual(knight.mounted_on_unit_id, horse.unit_id)
         self.assertEqual((horse.stat("attack"), horse.stat("defense"),
-                          horse.stat("speed"), horse.stat("attack_range")),
-                         (1, 5, 4, 1))
+                          horse.stat("speed"), horse.stat("attack_range"), horse.max_mana()),
+                         (0, 5, 4, 0, 0))
+        self.assertEqual((horse.targeting_range(), knight.targeting_range()), (0, 1))
 
     def test_coin_summons_are_public_and_cost_once(self):
         from wujiang.tactical.heroes.proud_knight import HolyWarhorse
@@ -73170,7 +73279,12 @@ class NewBatch207KampBehaviorTests(unittest.TestCase):
         battle, actor, enemy = self.fixture()
         blast = actor.get_skill("kamp_lightning_blast")
         cells = next(cells for cells in blast.patterns(battle, actor)
-                     if enemy.position in cells)
+                     if enemy.position in cells and actor.position not in cells)
+        witness = create_hero("bard", actor.player_id)
+        battle.add_unit(witness, Position(2, 5))
+        witness.current_hp = witness.max_health = 8
+        enemy.current_hp = enemy.max_health = 16
+        self.assertNotIn(witness.position, cells)
         before = enemy.current_hp
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": blast.code,
@@ -73178,7 +73292,21 @@ class NewBatch207KampBehaviorTests(unittest.TestCase):
         resolve_pending_chain(battle)
         self.assertLess(enemy.current_hp, before)
         self.assertEqual(blast.uses_this_turn, 1)
-        self.assertTrue(any("雷电余波" in message for message in battle.logs))
+        self.assertEqual(witness.current_hp, 7.5)
+
+    def test_blast_can_destroy_fragile_caster_in_its_own_area(self):
+        battle, actor, enemy = self.fixture()
+        actor.current_hp = 0.25
+        enemy.current_hp = enemy.max_health = 16
+        blast = actor.get_skill("kamp_lightning_blast")
+        cells = next(cells for cells in blast.patterns(battle, actor)
+                     if actor.position in cells and enemy.position in cells)
+        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                               "skill_code": blast.code,
+                               "cells": [cell.to_dict() for cell in cells]})
+        resolve_pending_chain(battle)
+        self.assertFalse(actor.alive)
+        self.assertLess(enemy.current_hp, 16)
 
     def test_thunder_seal_blocks_targeting_and_only_affected_reactor(self):
         from wujiang.tactical.heroes.kamp import KampThunderSeal
@@ -73342,7 +73470,8 @@ class NewBatch207KampBehaviorTests(unittest.TestCase):
             queued = battle.build_skill_effect_action(
                 actor=source, display_name=skill.name, effect_code=skill.code,
                 payload={"target_unit_id": enemy.unit_id}, target_units=[enemy],
-                include_cell_units=False, effect_resolver=skill._resolve)
+                target_cells=battle.unit_cells(enemy), include_cell_units=False,
+                effect_resolver=skill._resolve)
             skill._resolve(battle, source, queued)
         seals = [status for status in enemy.statuses if isinstance(status, KampThunderSeal)]
         self.assertEqual({status.source_id for status in seals},
@@ -74062,8 +74191,8 @@ class NewBatch209DragonRightEyeBehaviorTests(unittest.TestCase):
             "type": "skill", "unit_id": attacker.unit_id,
             "skill_code": "kotaro_one_heart_blade", "target_unit_id": defender.unit_id})
         self.assertTrue(piercing.payload["ignore_shield"])
-        self.assertFalse(defender.get_skill("kotaro_parry").can_react_to(
-            battle2, defender, piercing)[0])
+        self.assertNotIn("kotaro_parry", {option.action_code for option in
+                         battle2.available_reaction_options(defender, piercing)})
 
     def test_one_heart_blade_previews_hidden_and_hits_through_immunities(self):
         from wujiang.tactical.heroes.common import MagicImmunityStatus
@@ -74303,7 +74432,7 @@ class NewBatch058PhoenixBehaviorTests(unittest.TestCase):
     def test_source_and_exact_kit(self):
         battle, actor, _, _ = self.fixture()
         self.assertEqual((actor.attribute, actor.level, actor.current_mana, actor.max_mana()),
-                         ("火", 9, 15, 15))
+                         ("火", 9, 5, 15))
         self.assertEqual(set(actor.skill_map()), {"light_wall", "phoenix_ashes", "phoenix_rebirth",
                          "phoenix_gargoyle", "phoenix_fire_descent"})
         self.assertTrue(actor.get_skill("phoenix_ashes").is_ultimate)
@@ -74314,7 +74443,7 @@ class NewBatch058PhoenixBehaviorTests(unittest.TestCase):
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": "phoenix_rebirth"})
         resolve_pending_chain(battle)
-        self.assertEqual(actor.current_mana, 13.5)
+        self.assertEqual(actor.current_mana, 3.5)
         self.assertEqual((actor.stat("attack"), actor.attack_actions_per_turn()), (4, 2))
         self.assertTrue(actor.magic_immunity and actor.physical_immunity and actor.cannot_move)
         with mock.patch.object(actor, "innate_traits_suppressed", return_value=True):
@@ -74390,8 +74519,50 @@ class NewBatch058PhoenixBehaviorTests(unittest.TestCase):
                                "skill_code": skill.code, **payload})
         resolve_pending_chain(battle)
         self.assertEqual(actor.attacks_used, 0)
-        self.assertEqual(actor.current_mana, 10)
+        self.assertEqual(actor.current_mana, 0)
         self.assertEqual(actor.position, Position(15, 9))
+
+    def test_ai_chooses_rebirth_before_other_opening_actions(self):
+        from wujiang.tactical.rooms.ai import choose_turn_bundle_action as standard_choice
+        from wujiang.tactical.rooms.simple_ai import choose_turn_bundle_action as simple_choice
+        from wujiang.tactical.rooms.tendency.decide import choose_turn_bundle_action as tendency_choice
+
+        for route, choose in (("standard", standard_choice), ("simple", simple_choice),
+                              ("tendency", tendency_choice)):
+            with self.subTest(route=route):
+                battle = create_battle("excel_r058", "excel_r126")
+                actor, enemy = primary_hero(battle, 1), primary_hero(battle, 2)
+                actor.position, enemy.position = Position(4, 4), Position(5, 4)
+                enemy.max_health = enemy.current_hp = 2.0
+                battle.configure_turn_order([actor.unit_id, enemy.unit_id])
+                battle.start_current_turn()
+                self.assertIn(enemy.unit_id, battle.action_snapshot_for(actor)["attack_targets"])
+
+                payload, chosen = choose(battle, [actor], route)
+                self.assertIs(chosen, actor)
+                self.assertEqual(payload.get("skill_code"), "phoenix_rebirth")
+                battle.perform_action(payload)
+                resolve_pending_chain(battle)
+                self.assertTrue(actor.has_status("新生"))
+                self.assertEqual(actor.current_mana, 3.5)
+
+    def test_rebirth_ai_keeps_form_with_targets_after_upkeep_leaves_low_mana(self):
+        battle, actor, _, _ = self.fixture()
+        skill = actor.get_skill("phoenix_rebirth")
+        skill.execute(battle, actor, {})
+        actor.current_mana = 2.5
+        battle.turn_number += 1
+        actor.get_status("新生").on_owner_turn_start(battle)
+
+        self.assertEqual(actor.current_mana, 1)
+        self.assertTrue(skill.can_use(battle, actor)[0])
+        self.assertLess(skill.ai_payload_value(battle, actor, {}), 0)
+
+    def test_rebirth_ai_does_not_open_without_targets_it_can_affect(self):
+        battle, actor, enemies, _ = self.fixture()
+        enemies[0].position = Position(19, 9)
+        enemies[1].physical_immunity = True
+        self.assertLess(actor.get_skill("phoenix_rebirth").ai_payload_value(battle, actor, {}), 0)
 
     def test_all_ai_routes_have_legal_rebirth_and_gargoyle(self):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
@@ -75418,14 +75589,15 @@ class NewBatch212HondaBehaviorTests(unittest.TestCase):
 
     def test_charge_moves_stepwise_and_queues_basic_attack(self):
         battle, actor, enemy = self.fixture()
-        enemy.position = Position(5, 2)
+        enemy.position = Position(5, 1)
+        enemy.current_hp = enemy.max_health = 20
         before = enemy.current_hp
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": "sengoku_charge", "direction": {"dx": 1, "dy": 0}})
         self.assertIsNotNone(battle.pending_chain)
         self.assertEqual(battle.pending_chain.queued_action.action_type, "attack")
         resolve_pending_chain(battle)
-        self.assertEqual(actor.position, Position(3, 2))
+        self.assertEqual(actor.position, Position(6, 2))
         self.assertLess(enemy.current_hp, before)
         self.assertEqual(actor.attacks_used, 0)
 
@@ -75437,7 +75609,7 @@ class NewBatch212HondaBehaviorTests(unittest.TestCase):
             for route in ("standard", "simple", "tendency"):
                 with self.subTest(skill=skill_code, route=route):
                     battle, actor, enemy = self.fixture()
-                    enemy.position = Position(5, 2)
+                    enemy.position = Position(5, 1)
                     skill = actor.get_skill(skill_code)
                     action = next(item for item in battle.action_snapshot_for(actor)["actions"]
                                   if item.get("code") == skill_code)
@@ -77363,23 +77535,47 @@ class NewBatch102CorpseKnightBehaviorTests(unittest.TestCase):
     def board():
         battle = create_battle(["excel_r102"], ["excel_r031"])
         knight, enemy = primary_hero(battle, 1), primary_hero(battle, 2)
-        knight.position, enemy.position = Position(2, 2), Position(6, 4)
+        horse = battle.mounted_unit_for(knight)
+        knight.position = horse.position = Position(2, 2)
+        enemy.position = Position(6, 4)
         return battle, knight, enemy
 
     def test_exact_kit_large_drain_and_horse(self):
-        battle, knight, enemy = self.board()
+        battle, knight, _ = self.board()
         self.assertEqual([skill.code for skill in knight.skills],
                          ["zombie_horse", "large_drain_mana", "pierce", "protection",
                           "corpse_soldier", "rotten_feast", "corpse_card"])
-        self.assertFalse(any(unit.hero_code == "corpse_zombie_horse" for unit in battle.all_units()))
         self.assertEqual(knight.get_skill("large_drain_mana").direct_unit_target_range(battle, knight), 3)
-        battle.perform_action({"type": "skill", "unit_id": knight.unit_id,
-                               "skill_code": "zombie_horse"})
-        resolve_pending_chain(battle)
         horse = battle.mounted_unit_for(knight)
         self.assertIsNotNone(horse)
+        self.assertEqual((horse.summoner_id, horse.mount_owner_id), (knight.unit_id, knight.unit_id))
+        self.assertIs(battle.effect_recipient(knight), horse)
+        self.assertTrue(horse.turn_ready)
+        self.assertIn(horse, battle.current_turn_bundle_units())
+        skill = knight.get_skill("zombie_horse")
+        self.assertEqual(skill.uses_this_battle, 0)
+        self.assertFalse(skill.can_use(battle, knight)[0])
         self.assertEqual((horse.stat("attack"), horse.stat("defense"), horse.stat("speed"),
                           horse.stat("attack_range"), horse.stat("mana")), (1, 5, 3, 1, 0))
+
+    def test_opening_horse_reserves_two_cells_in_bp_and_autochess(self):
+        from wujiang.tactical.rooms.autochess import _entry_companion, _footprint
+
+        battle = create_room_battle(
+            [RoomBattleEntry("bard", 1, 1), RoomBattleEntry("excel_r102", 1, 3)],
+            [RoomBattleEntry("excel_r102", 2, 2)], mode="bp", board_width=16, board_height=11,
+        )
+        for knight in (unit for unit in battle.all_units() if unit.hero_code == "excel_r102"):
+            horse = battle.mounted_unit_for(knight)
+            self.assertIsNotNone(horse)
+            cells = set(battle.unit_cells(horse))
+            self.assertEqual(cells, {knight.position, knight.position.offset(0, 1)})
+            self.assertTrue(all(battle.in_bounds(cell) for cell in cells))
+            for other in battle.all_units():
+                if other not in (knight, horse):
+                    self.assertTrue(cells.isdisjoint(battle.unit_cells(other)))
+        self.assertEqual(set(_footprint("excel_r102")), {(0, 0), (0, 1)})
+        self.assertIn("僵尸马", _entry_companion("excel_r102"))
 
     def test_soldier_requires_a_real_destroyed_origin_and_has_exact_stats(self):
         from wujiang.tactical.heroes.corpse_knight import CorpseSoldier
@@ -77467,6 +77663,8 @@ class NewBatch102CorpseKnightBehaviorTests(unittest.TestCase):
         clone = next(unit for unit in battle.all_units() if isinstance(unit, CorpseKnightCopy))
         self.assertFalse(soldier.alive)
         self.assertEqual(clone.position, Position(4, 3))
+        self.assertIsNone(battle.mounted_unit_for(clone))
+        self.assertEqual(sum(unit.hero_code == "corpse_zombie_horse" for unit in battle.all_units()), 1)
         self.assertEqual(knight.current_mana, 1.5)
         self.assertEqual(clone.current_mana, knight.current_mana)
         self.assertEqual({skill.code for skill in clone.skills},
@@ -77525,7 +77723,6 @@ class NewBatch102CorpseKnightBehaviorTests(unittest.TestCase):
         soldier = CorpseSoldier(1, knight.unit_id)
         battle.summon_unit(soldier, Position(5, 4), summoner=knight)
         knight.get_skill("corpse_card").uses_this_battle = 1
-        knight.get_skill("zombie_horse").cooldown_remaining = 2
         chosen = choose_turn_action(battle, knight, "standard")
         self.assertEqual(chosen.get("skill_code"), "rotten_feast")
         battle.perform_action(chosen)

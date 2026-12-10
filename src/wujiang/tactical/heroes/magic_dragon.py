@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
     ActionError, Battle, BattleFieldEffect, DamageContext, Position, Skill,
     Stats, TargetContext, Trait, Unit,
 )
-from wujiang.tactical.heroes.ancient_dragon_family import ancient_dragon_targets
+from wujiang.tactical.heroes.ancient_dragon_family import StationaryDragonDiscount, ancient_dragon_targets
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import StatModifierStatus, positions_to_dict
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
@@ -23,7 +24,7 @@ class DragonPlushAura(BattleFieldEffect):
     """A live decoy controls target declarations from its current 7×7."""
 
     def __init__(self, plush_id: str) -> None:
-        super().__init__("DRPLUSH诱敌", "周围7×7内敌军只能攻击或对DRPLUSH使用技能。")
+        super().__init__("DRPLUSH诱敌", "周围7×7内敌军的攻击与主动技能只能影响诱敌方的合法绒偶。")
         self.plush_id = plush_id
         self.source_unit_id = plush_id
 
@@ -42,15 +43,17 @@ class DragonPlushAura(BattleFieldEffect):
         return square_around_cells(battle, battle.unit_cells(plush), 3) if plush is not None else []
 
     def _allowed(self, battle: Battle, actor: Unit) -> set[str]:
-        return {effect.plush_id for effect in battle.field_effects
-                if isinstance(effect, DragonPlushAura) and effect.covers(battle, actor)}
+        sides = {battle.units[effect.plush_id].player_id for effect in battle.field_effects
+                 if isinstance(effect, DragonPlushAura) and effect.covers(battle, actor)}
+        return {unit.unit_id for unit in battle.all_units()
+                if isinstance(unit, DragonPlush) and unit.player_id in sides and _present(unit)}
 
     def can_attack_target(self, battle: Battle, actor: Unit, target: Unit) -> tuple[bool, str]:
         if not self.covers(battle, actor):
             return True, ""
         allowed = self._allowed(battle, actor)
         if allowed and target.unit_id not in allowed:
-            return False, "DRPLUSH诱敌：须攻击覆盖自己的绒偶。"
+            return False, "DRPLUSH诱敌：只能攻击使你受诱敌影响的阵营的绒偶。"
         return True, ""
 
     def can_attack_target_with_payload(self, battle: Battle, actor: Unit,
@@ -66,17 +69,33 @@ class DragonPlushAura(BattleFieldEffect):
             return False, "DRPLUSH诱敌：区域普攻不得同时击中其他单位。"
         return True, ""
 
+    def can_attack_area(self, battle: Battle, actor: Unit, targets: list[Unit], *,
+                        settling: bool = False) -> tuple[bool, str]:
+        if settling or not self.covers(battle, actor):
+            return True, ""
+        allowed = self._allowed(battle, actor)
+        if not targets or any(unit.unit_id not in allowed for unit in targets):
+            return False, "DRPLUSH诱敌：区域普攻只能击中允许攻击的绒偶。"
+        return True, ""
+
     def blocks_skill_payload(self, battle: Battle, actor: Unit, skill: Skill,
                              payload: dict[str, Any] | None) -> tuple[bool, str]:
-        if not self.covers(battle, actor):
+        if not skill.is_active or not self.covers(battle, actor):
             return False, ""
         allowed = self._allowed(battle, actor)
         if not allowed:
             return False, ""
-        if skill.target_mode == "self":
-            return True, "DRPLUSH诱敌：不能对自身使用技能。"
-        if not payload:
+        if payload:
+            try:
+                if not skill.effective_skill_for_payload(battle, actor, payload).is_active:
+                    return False, ""
+            except (ActionError, KeyError, TypeError, ValueError):
+                return False, ""
+        if skill.moves_owner_on_use(battle, actor, payload):
+            return True, "DRPLUSH诱敌：不能对自身使用主动技能。"
+        if not payload and skill.target_mode != "self":
             return False, ""
+        payload = payload or {}
         try:
             recipients = skill.get_target_units_for_payload(battle, actor, payload)
         except (ActionError, KeyError, TypeError, ValueError):
@@ -84,19 +103,25 @@ class DragonPlushAura(BattleFieldEffect):
         if not recipients and payload.get("target_unit_id"):
             chosen = battle.units.get(str(payload["target_unit_id"]))
             recipients = [chosen] if chosen is not None else []
+        if not recipients and skill.target_mode == "self" and not skill.target_cells_are_geometry_only:
+            return True, "DRPLUSH诱敌：不能对自身使用主动技能。"
         if any(unit.unit_id not in allowed for unit in recipients):
-            return True, "DRPLUSH诱敌：技能只能影响覆盖自己的绒偶。"
+            return True, "DRPLUSH诱敌：主动技能只能影响诱敌方的绒偶。"
         return False, ""
 
     def ai_requires_skill_candidate_legality(self, battle: Battle, actor: Unit,
                                              skill: Skill) -> bool:
-        return self.covers(battle, actor)
+        return skill.is_active and self.covers(battle, actor)
 
     def _cancel_other(self, battle: Battle, ctx: TargetContext | DamageContext) -> None:
         source = ctx.actor if isinstance(ctx, TargetContext) else ctx.source
         if (source is None or ctx.cancelled or ctx.from_field_effect
                 or not (ctx.is_skill or "attack" in ctx.tags)
                 or not self.covers(battle, source)):
+            return
+        action = battle.resolving_action
+        from_skill = ctx.is_skill or (action is not None and action.action_type == "skill")
+        if from_skill and not battle.resolving_active_skill_from(source):
             return
         allowed = self._allowed(battle, source)
         if allowed and ctx.target.unit_id not in allowed:
@@ -112,7 +137,7 @@ class DragonPlushAura(BattleFieldEffect):
 
 class DragonPlushAuraTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("DRPLUSH诱敌", "周围7×7内敌军只能攻击或对本绒偶使用技能。")
+        super().__init__("DRPLUSH诱敌", "周围7×7内敌军的攻击与主动技能只能影响诱敌方的合法绒偶。")
         self.field: DragonPlushAura | None = None
 
     def on_enter_battle(self, battle: Battle) -> None:
@@ -137,7 +162,7 @@ class DragonPlush(AbstractHero):
     base_stats = Stats(attack=0, defense=4, speed=3, attack_range=1, mana=0)
     stat_minimums = {"attack": 0.0, "mana": 0.0}
     raw_skill_text = ""
-    raw_trait_text = "周围7×7内敌军只能攻击或对本绒偶使用技能；视为名字中带有龙族。"
+    raw_trait_text = "周围7×7内敌军的攻击与主动技能只能影响诱敌方的合法绒偶；视为名字中带有龙族。"
 
     def __init__(self, player_id: int) -> None:
         super().__init__(player_id, is_summon=True)
@@ -149,16 +174,12 @@ class DragonPlush(AbstractHero):
         return [DragonPlushAuraTrait()]
 
 
-class StationaryPlushTrait(Trait):
+class StationaryPlushTrait(StationaryDragonDiscount):
     def __init__(self) -> None:
-        super().__init__("原地免费DRPLUSH", "本人进攻轮未移动时可另免费使用一次DRPLUSH。")
-        self.free_used_turn = -1
+        super().__init__("原地免费DRPLUSH", "本人轮未移动时，DRPLUSH可免费使用一次。使用此免费资格后，本轮不能普通移动。")
 
     def free_available(self, battle: Battle, actor: Unit) -> bool:
-        return actor is self.owner and not actor.moved_this_turn and self.free_used_turn != battle.turn_number
-
-    def consume_free_use(self, battle: Battle) -> None:
-        self.free_used_turn = battle.turn_number
+        return super().free_available(battle, actor) and not actor.innate_traits_suppressed()
 
 
 def _stationary_trait(actor: Unit) -> StationaryPlushTrait | None:
@@ -210,7 +231,8 @@ class DragonPlushSkill(Skill):
     def legal_cells(self, battle: Battle, actor: Unit) -> list[Position]:
         if not _present(actor):
             return []
-        probe = DragonPlush(actor.player_id)
+        with isolated_ids():
+            probe = DragonPlush(actor.player_id)
         cells = set(cell for body in battle.unit_cells(actor) for cell in battle.neighbors(body))
         return sorted((cell for cell in cells if battle.can_place_unit(probe, cell)),
                       key=lambda cell: (cell.y, cell.x))
@@ -235,19 +257,26 @@ class DragonPlushSkill(Skill):
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
-    def _placement_value(self, battle: Battle, actor: Unit, cell: Position) -> float:
+    @staticmethod
+    def _placement_inputs(battle: Battle, actor: Unit, cells: list[Position]
+                          ) -> tuple[dict[str, int], dict[Position, tuple[list[str], int]]]:
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)
                    and battle.unit_can_be_selected(unit, actor=actor)[0]]
         friends = [unit for unit in battle.player_units(actor.player_id) if _present(unit)]
         existing = [unit for unit in friends if isinstance(unit, DragonPlush)
                     and not unit.innate_traits_suppressed()]
-        enemy_pressure = 0.0
-        for enemy in enemies:
-            if battle.unit_distance_to_cell(enemy, cell) > 3:
-                continue
-            covered = sum(1 for plush in existing if battle.distance_between_units(enemy, plush) <= 3)
-            enemy_pressure += 1.0 if covered == 0 else (0.15 if covered == 1 else 0.0)
-        friend_cover = sum(1.0 for unit in friends if battle.unit_distance_to_cell(unit, cell) <= 3)
+        covered = {enemy.unit_id: sum(battle.distance_between_units(enemy, plush) <= 3 for plush in existing)
+                   for enemy in enemies}
+        geometry = {
+            cell: ([enemy.unit_id for enemy in enemies if battle.unit_distance_to_cell(enemy, cell) <= 3],
+                   sum(battle.unit_distance_to_cell(friend, cell) <= 3 for friend in friends))
+            for cell in cells
+        }
+        return covered, geometry
+
+    @staticmethod
+    def _placement_value(covered: dict[str, int], enemies: list[str], friend_cover: int) -> float:
+        enemy_pressure = sum((1.0, 0.15, 0.0)[min(covered[enemy], 2)] for enemy in enemies)
         if not enemy_pressure:
             return -15.0
         return 24.0 * enemy_pressure + 8.0 * friend_cover - 5.0
@@ -256,33 +285,57 @@ class DragonPlushSkill(Skill):
         cells = self.legal_cells(battle, actor)
         if not cells:
             return -1000.0
-        values = sorted((self._placement_value(battle, actor, cell) for cell in cells), reverse=True)
-        expected_count = min(3.5, len(cells))
-        whole = int(expected_count)
-        score = sum(values[:whole])
-        if whole < len(values):
-            score += (expected_count - whole) * values[whole]
-        return score
+        covered, geometry = self._placement_inputs(battle, actor, cells)
+        placed: list[Position] = []
+
+        def rank(cell: Position) -> tuple[float, str]:
+            enemies, friends = geometry[cell]
+            nearby_plush = sum(cell.distance_to(previous) <= 3 for previous in placed)
+            return self._placement_value(covered, enemies, friends + nearby_plush), f"{cell.x},{cell.y}"
+
+        weighted_score = 0.0
+        for index in range(min(6, len(cells))):
+            chosen = max(cells, key=rank)
+            score, _ = rank(chosen)
+            # This placement contributes to every public face that reaches it.
+            weighted_score += score * (6 - index)
+            for enemy in geometry[chosen][0]:
+                covered[enemy] += 1
+            placed.append(chosen)
+            cells.remove(chosen)
+        return weighted_score / 6
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def ai_optional_choice_score(self, battle: Battle, actor: Unit,
                                  prompt: dict[str, Any], choice: str) -> float | None:
-        if prompt.get("kind") != "required_placement" or actor is not self.owner:
+        if (prompt.get("kind") != "required_placement" or prompt.get("action_name") != "DRPLUSH选择绒偶落格"
+                or actor is not self.owner):
             return None
         try:
             x, y = (int(part) for part in choice.split(",", 1))
         except (TypeError, ValueError):
             return None
         cell = Position(x, y)
-        return self._placement_value(battle, actor, cell) if cell in self.legal_cells(battle, actor) else None
+        if cell not in self.legal_cells(battle, actor):
+            return None
+        earlier = battle.payload_positions(prompt.get("choice_context") or {}, "earlier_plush_cells")
+        # A required-choice replay may hold prior picks in its prompt before their units commit.
+        earlier = [pick for pick in earlier if not any(isinstance(unit, DragonPlush)
+                   and unit.summoner_id == actor.unit_id for unit in battle.units_at(pick))]
+        covered, geometry = self._placement_inputs(battle, actor, [cell, *earlier])
+        for pick in earlier:
+            for enemy in geometry[pick][0]:
+                covered[enemy] += 1
+        enemies, friends = geometry[cell]
+        return self._placement_value(covered, enemies, friends + sum(cell.distance_to(pick) <= 3 for pick in earlier))
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         rolled = 3 if (direct_scoring() or getattr(battle, "_ai_probe_active", False)) else battle.roll_die(
             6, action_name="DRPLUSH召唤六面骰", beneficiary_player_id=actor.player_id)
         battle.log_public_event(f"{actor.name} 的DRPLUSH掷出 {rolled}。", source=actor)
-        summoned = 0
+        placements: list[Position] = []
         for _ in range(rolled):
             cells = self.legal_cells(battle, actor)
             if not cells:
@@ -291,6 +344,7 @@ class DragonPlushSkill(Skill):
             choice = battle.optional_position_choice(
                 actor, options, action_name="DRPLUSH选择绒偶落格", kind="required_placement",
                 choice_context={"source_unit_id": actor.unit_id,
+                                "earlier_plush_cells": positions_to_dict(placements),
                                 "option_labels": {key: f"在 {key} 召唤DRPLUSH" for key in options}},
             )
             if choice not in options:
@@ -300,7 +354,8 @@ class DragonPlushSkill(Skill):
             if not battle.can_place_unit(plush, destination):
                 break
             battle.summon_unit(plush, destination, summoner=actor)
-            summoned += 1
+            placements.append(destination)
+        summoned = len(placements)
         if summoned < rolled and not (direct_scoring() or getattr(battle, "_ai_probe_active", False)):
             battle.log_public_event(f"{actor.name} 只召出了{summoned}/{rolled}只DRPLUSH，身边空格不足。",
                                     source=actor)
@@ -310,7 +365,7 @@ class DragonMarkStatus(StatModifierStatus):
     def __init__(self, *, self_cast: bool) -> None:
         super().__init__("龙纹", mana_delta=2, speed_delta=2,
                          duration=5 if self_cast else 4, tick_scope="owner_turn_end",
-                         description="魔上限与当前魔+2、速+2；本人轮初自然回魔1，持续4本人轮。")
+                         description="魔上限+2、速+2；本人轮初自然回魔1，持续4本人轮。")
 
     def on_owner_turn_start(self, battle: Battle) -> None:
         super().on_owner_turn_start(battle)
@@ -319,6 +374,10 @@ class DragonMarkStatus(StatModifierStatus):
             if gained:
                 battle.log_public_event(f"{self.owner.name} 因龙纹自然回魔{gained:g}。",
                                         source=self.owner, target=self.owner)
+
+    def on_removed(self, battle: Battle) -> None:
+        if self.owner is not None:
+            self.owner.clamp_mana()
 
 
 class DragonMarkSkill(Skill):
@@ -329,7 +388,7 @@ class DragonMarkSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("dragon_mark", "龙纹",
-                         "大招；周围5×5双方古龙真武将及直属召唤物魔上限/当前魔+2、速+2、自然回魔，持续4本人轮。",
+                         "大招；自己及周围5×5双方古龙真武将与其直属召唤物魔上限+2、速+2、自然回魔，持续4本人轮。",
                          max_uses_per_battle=1, target_mode="self")
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
@@ -338,15 +397,20 @@ class DragonMarkSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
-        return ancient_dragon_targets(battle, actor)
+        cells = battle.payload_positions(payload, "dragon_mark_cells") or self.get_target_cells_for_payload(battle, actor, payload)
+        return ancient_dragon_targets(battle, actor, cells=cells, include_caster=True,
+                                      declared_ids=payload.get("dragon_mark_targets"))
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
-        return {"dragon_mark_targets": [unit.unit_id for unit in ancient_dragon_targets(battle, actor)]}
+        cells = self.get_target_cells_for_payload(battle, actor, payload)
+        targets = ancient_dragon_targets(battle, actor, cells=cells, include_caster=True)
+        return {"dragon_mark_cells": positions_to_dict(cells),
+                "dragon_mark_targets": [unit.unit_id for unit in targets]}
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         return {"cells": positions_to_dict(self.get_target_cells_for_payload(battle, actor, {})),
-                "target_unit_ids": [unit.unit_id for unit in ancient_dragon_targets(battle, actor)],
+                "target_unit_ids": [unit.unit_id for unit in self.get_target_units_for_payload(battle, actor, {})],
                 "secondary_cells": [], "requires_target": False}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
@@ -358,8 +422,8 @@ class DragonMarkSkill(Skill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         value = -30.0
-        for target in ancient_dragon_targets(battle, actor):
-            if target.has_status("龙纹") or (target is not actor and target.magic_immunity):
+        for target in self.get_target_units_for_payload(battle, actor, payload):
+            if target.has_status("龙纹") or (target.player_id != actor.player_id and target.magic_immunity):
                 continue
             benefit = 24.0 + min(2.0, max(0.0, target.max_mana() + 2 - target.current_mana)) * 14.0
             value += benefit if target.player_id == actor.player_id else -benefit * 1.1
@@ -369,11 +433,7 @@ class DragonMarkSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        declared = set(payload.get("dragon_mark_targets") or
-                       [unit.unit_id for unit in ancient_dragon_targets(battle, actor)])
-        for target in ancient_dragon_targets(battle, actor):
-            if target.unit_id not in declared:
-                continue
+        for target in self.get_target_units_for_payload(battle, actor, payload):
             if target is not actor:
                 checked = battle.validate_target(actor, target, action_name=self.name, is_skill=True,
                                                  is_hostile=target.player_id != actor.player_id,
@@ -381,10 +441,12 @@ class DragonMarkSkill(Skill):
                 if checked.cancelled:
                     continue
             old = target.get_status("龙纹")
+            mark = DragonMarkStatus(self_cast=target is actor)
+            target.add_status(mark, source=actor)
+            if mark not in target.statuses:
+                continue
             if old is not None:
                 target.remove_status(old, battle)
-            target.add_status(DragonMarkStatus(self_cast=target is actor), source=actor)
-            target.gain_mana(2)
             battle.record_skill_effect(target)
             battle.log_public_event(f"{target.name} 得到龙纹：魔和速+2，四轮自然回魔。",
                                     source=actor, target=target)

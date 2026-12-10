@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
     ActionError, Battle, BattleFieldEffect, DamageContext, Position, Skill,
-    Stats, StatusEffect, Trait, Unit,
+    Stats, StatusEffect, Trait, Unit, battle_state_rollback,
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import positions_to_dict
@@ -362,14 +363,14 @@ class ConspiracyShield(Skill):
 
 
 class ImperialDuelStatus(StatusEffect):
-    """A paired duel: three owner turns of compulsion, four of damage isolation."""
+    """One paired duel lasting three owner turns."""
 
     def __init__(self, opponent_id: str) -> None:
-        super().__init__("进击的帝王", "前三本人轮不能移动或使用技能，必须攻击对手；前四本人轮仅受对手普攻伤。")
+        super().__init__("进击的帝王", "三本人轮不能移动或使用技能，有合法普攻时必须声明一次，仅受决斗对手的普攻伤。")
         self.opponent_id = opponent_id
         self.lock_turns_left = 3
-        self.protection_turns_left = 4
-        self.required_attack_target_id = opponent_id
+        self.protection_turns_left = 3
+        self.attack_declared_turn = None
 
     def opponent(self, battle: Battle) -> Unit | None:
         unit = battle.units.get(self.opponent_id)
@@ -377,6 +378,10 @@ class ImperialDuelStatus(StatusEffect):
 
     def forces_attack_target(self, battle: Battle) -> bool:
         return self.lock_turns_left > 0 and self.opponent(battle) is not None
+
+    def active_opponent_ids(self, battle: Battle) -> set[str]:
+        return {status.opponent_id for status in self.owner.statuses
+                if isinstance(status, ImperialDuelStatus) and status.forces_attack_target(battle)}
 
     @property
     def prevents_movement(self) -> bool:
@@ -394,7 +399,7 @@ class ImperialDuelStatus(StatusEffect):
         return (True, "进击的帝王期间不能使用技能。") if self.forces_attack_target(battle) else (False, "")
 
     def can_attack_target(self, battle: Battle, actor: Unit, target: Unit) -> tuple[bool, str]:
-        if self.forces_attack_target(battle) and target.unit_id != self.opponent_id:
+        if self.forces_attack_target(battle) and target.unit_id not in self.active_opponent_ids(battle):
             return False, "进击的帝王期间只能普攻决斗对手。"
         return True, ""
 
@@ -402,28 +407,69 @@ class ImperialDuelStatus(StatusEffect):
                                       payload: dict[str, Any] | None = None) -> dict[str, Any]:
         if self.forces_attack_target(battle):
             return {"restrict_area_attack_to_declared_targets": True,
-                    "declared_area_target_ids": [self.opponent_id]}
+                    "declared_area_target_ids": sorted(self.active_opponent_ids(battle))}
         return {}
 
-    def _protects_from(self, ctx: DamageContext) -> bool:
-        return (ctx.target is self.owner and self.protection_turns_left > 0
-                and not (ctx.source is not None and ctx.source.unit_id == self.opponent_id
+    def on_owner_action_declared(self, battle: Battle, action_type: str, payload: dict[str, Any]) -> None:
+        if action_type != "attack" or not self.forces_attack_target(battle):
+            return
+        declared = getattr(battle, "_currently_declaring_action", None)
+        if declared is not None and self._attack_reaches_opponent(declared, self.active_opponent_ids(battle)):
+            self.attack_declared_turn = battle.turn_number
+
+    @staticmethod
+    def _attack_reaches_opponent(declared: Any, opponent_ids: set[str]) -> bool:
+        return (not opponent_ids.isdisjoint(declared.target_unit_ids)
+                or any(segment["target_unit_id"] in opponent_ids
+                       for segment in declared.payload.get("separate_attack_segments", ())))
+
+    def required_turn_attack_payload(self, battle: Battle, actor: Unit, *,
+                                     preferred: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        if (not self.forces_attack_target(battle) or actor.cannot_attack
+                or not actor.can_take_turn_actions(battle)
+                or any(getattr(status, "attack_declared_turn", None) == battle.turn_number
+                       for status in actor.statuses if isinstance(status, ImperialDuelStatus))):
+            return None
+        from wujiang.tactical.rooms.ai import attack_payloads_for_action
+
+        opponents = self.active_opponent_ids(battle)
+        with isolated_ids(), battle_state_rollback(battle, ai_probe=False), battle.suppress_logs():
+            if preferred is not None and self._legal_duel_attack(battle, preferred, opponents):
+                return preferred
+            for spec in battle.basic_attack_action_specs(actor):
+                attack_payload = dict(spec.get("attack_payload") or {})
+                preview = battle.basic_attack_preview_for_payload(actor, attack_payload)
+                action = {"kind": "attack", "attack_payload": attack_payload, "preview": preview}
+                for payload in attack_payloads_for_action(battle, actor, action):
+                    if self._legal_duel_attack(battle, payload, opponents):
+                        return payload
+        return None
+
+    def _legal_duel_attack(self, battle: Battle, payload: dict[str, Any], opponents: set[str]) -> bool:
+        try:
+            return self._attack_reaches_opponent(battle.build_queued_action(payload), opponents)
+        except ActionError:
+            return False
+
+    def _protects_from(self, battle: Battle, ctx: DamageContext) -> bool:
+        return (ctx.target is self.owner and self.lock_turns_left > 0 and self.protection_turns_left > 0
+                and not (ctx.source is not None and ctx.source.unit_id in self.active_opponent_ids(battle)
                          and not ctx.is_skill and "attack" in ctx.tags))
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        if self._protects_from(ctx):
+        if self._protects_from(battle, ctx):
             ctx.cancelled = True
             ctx.reason = f"{ctx.target.name} 的进击的帝王隔绝了对手普攻以外的伤害。"
 
     def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
-        if self._protects_from(ctx):
+        if self._protects_from(battle, ctx):
             ctx.raw_damage = 0.0
 
     def on_owner_turn_end(self, battle: Battle) -> None:
         if self.lock_turns_left > 0:
             self.lock_turns_left -= 1
         self.protection_turns_left -= 1
-        if self.protection_turns_left <= 0 and self.owner is not None:
+        if self.lock_turns_left <= 0 and self.owner is not None:
             self.owner.remove_status(self, battle)
 
     def on_unit_destruction_finalized(self, battle: Battle, destroyed_unit: Unit,
@@ -452,7 +498,7 @@ class EmperorAdvance(Skill):
 
     def __init__(self) -> None:
         super().__init__("emperor_advance", "进击的帝王",
-                         "剑士每3本人轮一次；破魔、没有伤害；移动恰好两格后选择当前范内敌人，可连锁命中且无视魔免。命中后双方三轮不能移动或用技能、必须互相普攻，四轮只受对手普攻伤；三轮内击毁对手者攻+1、魔+1、血+1/2。",
+                         "剑士每3本人轮一次；破魔、没有伤害；移动恰好两格后选择当前范内敌人，可连锁命中且无视魔免。命中后双方三轮不能移动或用技能，有合法普攻时必须声明一次对手，只受决斗对手普攻伤。三轮内一方被破坏，存活者攻+1、魔+1、血+1/2。",
                          cooldown_turns=3, target_mode="cell")
 
     def _targets_at(self, battle: Battle, actor: Unit, landing: Position) -> list[Unit]:
@@ -549,7 +595,8 @@ class EmperorAdvance(Skill):
             return
         if target.player_id == actor.player_id or not battle.unit_can_be_selected(target, actor=actor)[0]:
             return
-        if battle.distance_between_units(actor, target) > actor.targeting_range():
+        if (battle.distance_between_units(actor, target) > actor.targeting_range()
+                or not set(queued.target_cells).intersection(battle.unit_cells(target))):
             return
         hit = battle.validate_target(actor, target, action_name=self.name,
                                      is_skill=True, is_hostile=True,

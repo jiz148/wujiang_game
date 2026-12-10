@@ -182,7 +182,8 @@ class BattleReactionMixin:
             unit.targeting_range(), *(unit.stat(stat) for stat in ("attack", "defense", "speed", "mana")),
         )
         restrictions = (unit.cannot_move, unit.cannot_attack, unit.cannot_heal, unit.cannot_use_skills)
-        location = (unit.player_id, unit.position, frozenset(self.unit_cells(unit)), unit.mounted_on_unit_id)
+        identity_and_location = (unit.player_id, unit.race, unit.position, frozenset(self.unit_cells(unit)),
+                                 unit.mounted_on_unit_id)
         ignores_direct_effects = unit.direct_effects_blocked()
         components = list(unit.iter_components())
         components.extend(effect for effect in self.field_effects if not ignores_direct_effects
@@ -197,7 +198,7 @@ class BattleReactionMixin:
             elif (not getattr(status, "expires_after_action_token", None)
                   and not getattr(status, "expires_after_declaration_id", None)):
                 nonnegative_statuses.add((type(status), status.name))
-        return stats_and_resources, restrictions, location, blocked_skills, negative_statuses, nonnegative_statuses
+        return stats_and_resources, restrictions, identity_and_location, blocked_skills, negative_statuses, nonnegative_statuses
 
 
     def _immediate_reaction_recipients(self, queued_action: QueuedAction, units: list[Unit]) -> tuple[str, ...]:
@@ -227,15 +228,15 @@ class BattleReactionMixin:
                     target_cells=list(queued_action.target_cells),
                 ))
                 affected = []
-                for uid, (resources, restrictions, location, blocked_skills, negative, nonnegative) in before.items():
+                for uid, (resources, restrictions, identity_and_location, blocked_skills, negative, nonnegative) in before.items():
                     unit = self.units.get(uid)
                     if uid in damage_ids or unit is None or not unit.alive or unit.banished:
                         affected.append(uid)
                         continue
-                    new_resources, new_restrictions, new_location, new_blocked, new_negative, new_nonnegative = (
+                    new_resources, new_restrictions, new_identity_and_location, new_blocked, new_negative, new_nonnegative = (
                         self._reaction_impact_state(unit)
                     )
-                    if (new_location != location
+                    if (new_identity_and_location != identity_and_location
                             or any(new < old for old, new in zip(resources, new_resources))
                             or any(new and not old for old, new in zip(restrictions, new_restrictions))
                             or bool(new_blocked - blocked_skills) or bool(nonnegative - new_nonnegative)
@@ -420,6 +421,17 @@ class BattleReactionMixin:
         actor = self.get_unit(option.unit_id)
         if option.action_type == "skill":
             skill = actor.get_skill(option.action_code)
+            if skill.is_displacement_skill and self.field_effects:
+                from copy import deepcopy
+
+                from wujiang.tactical.heroes.ancient_orc import roar_invalidates_displacement
+
+                if roar_invalidates_displacement(self, lambda: skill.react(
+                    self, actor, deepcopy(reaction_payload or {}), deepcopy(queued_action),
+                )):
+                    skill.finalize_use(self, actor)
+                    self.log(f"【{skill.name}】与远古怒吼冲突，发动无效。")
+                    return
             skill.react(self, actor, reaction_payload or {}, queued_action)
             skill.finalize_use(self, actor)
             self.log(f"{actor.name} 连锁使用【{skill.name}】。")

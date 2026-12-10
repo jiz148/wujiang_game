@@ -149,8 +149,12 @@ class RoomTurnMixin:
             payload = {"type": "respawn_select", "unit_id": unit.unit_id, "x": fallback.x, "y": fallback.y}
             action_label = "自动选择复活位置"
         else:
-            payload = {"type": "end_turn"}
-            action_label = "自动结束回合"
+            payload, _ = self.battle.required_turn_attack(self.battle.current_turn_bundle_units())
+            if payload is None:
+                payload = {"type": "end_turn"}
+                action_label = "自动结束回合"
+            else:
+                action_label = "自动声明必需的普攻"
         self.battle.log(f"{seat.name or f'席位 {seat.player_id}'} 操作超时，系统已{action_label}。")
         self._perform_battle_action(payload, reason="turn_timeout")
         self.last_turn_timeout = {

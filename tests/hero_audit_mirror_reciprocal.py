@@ -54,11 +54,9 @@ class MirrorReciprocalAudit(MirrorMovementAudit):
                       for unit in (first, second)], pending_followups=len(battle.pending_followup_actions))
         atomic_json(path, record)
 
-        # The first forced move is required by the first link. Separate out any
-        # observed relays while checking the monotone bound on every move.
+        # All four forced relays resolve in order before the fifth is blocked.
         moves = record['moves']
-        self.assertGreaterEqual(len(moves), 2)
-        self.assertLessEqual(len(moves), 5)
+        self.assertEqual(len(moves), 5)
         sides = (first, second)
         for index, entry in enumerate(moves):
             x, y = 4 + index // 2, 4 if index % 2 == 0 else 8
@@ -66,9 +64,36 @@ class MirrorReciprocalAudit(MirrorMovementAudit):
             self.assertEqual((entry['start'], entry['end']), (dict(x=x, y=y), dict(x=x + 1, y=y)))
             self.assertEqual((entry['forced'], entry['via_skill']), (index > 0, index > 0))
             self.assertEqual('mirror_movement_follow' in entry['tags'], index > 0)
-        if record['relayed']:
-            self.assertEqual((first.position, second.position), (core.Position(7, 4), core.Position(6, 8)))
+        self.assertEqual((first.position, second.position), (core.Position(7, 4), core.Position(6, 8)))
         self.assertEqual((first.normal_move_actions_used, second.normal_move_actions_used), (1, 0))
         self.assertEqual(blocker.position, core.Position(7, 8))
         self.assertIsNone(battle.pending_chain)
         self.assertFalse(battle.pending_followup_actions)
+
+    def opposing_path_steps_finish_each_relay(self):
+        first, second = (create_hero('excel_r165', side) for side in (1, 2))
+        battle = core.Battle(width=8, height=7)
+        battle.add_unit(first, core.Position(3, 2))
+        battle.add_unit(second, core.Position(3, 4))
+        battle.configure_turn_order([first.unit_id, second.unit_id])
+        battle.start_battle()
+        self.play(battle, self.cast(first, second))
+        self.end(battle, first)
+        self.play(battle, self.cast(second, first))
+        self.end(battle, second)
+        self.assertIs(battle.current_turn_unit(), first)
+
+        path = Path('outcome.json')
+        record = dict(moves=[])
+        first.add_status(ReciprocalMovementTrace(path, record, {first.unit_id, second.unit_id}), source=first)
+        self.move(battle, first, (4, 2), (3, 2))
+        relays = record['moves'][1:]
+        directions = [entry['end']['x'] - entry['start']['x'] for entry in relays]
+        self.assertEqual(directions, [1] * 8 + [-1] * 14)
+        self.assertEqual((first.position, second.position), (core.Position(0, 2), core.Position(0, 4)))
+        self.assertEqual((first.normal_move_actions_used, second.normal_move_actions_used), (1, 0))
+        self.assertEqual((first.normal_move_steps_used, second.normal_move_steps_used), (2, 0))
+        self.assertIsNone(battle.pending_chain)
+        self.assertFalse(battle.pending_followup_actions)
+        atomic_json(path, dict(moves=record['moves'], directions=directions,
+                    final=[first.position.to_dict(), second.position.to_dict()], actual_units=2))

@@ -35,6 +35,7 @@ class AILateTacticalScoringServices(Protocol):
     distance_between_units: Callable[..., Any]
     distance_to_position: Callable[..., Any]
     hostile_unit_value: Callable[..., Any]
+    legal_attack_payload: Callable[..., Any]
     natsume_unit_danger: Callable[..., Any]
     paid_reaction_score: Callable[..., Any]
     r21_attack_value: Callable[..., Any]
@@ -49,6 +50,23 @@ class AILateTacticalScoringServices(Protocol):
     reviewed_r17_position_value: Callable[..., Any]
     scored_death_probability: Callable[..., Any]
     simulated_reaction_score: Callable[..., Any]
+    choose_chain_reaction: Callable[..., Any]
+
+
+def uesugi_damage_state(battle: Battle) -> list[tuple[Unit, float, bool]]:
+    return [(unit, unit.current_hp, unit.alive) for unit in battle.all_units()]
+
+
+def uesugi_damage_score(actor: Unit, before: list[tuple[Unit, float, bool]]) -> float:
+    """Price HP loss and removal from play, accounting for friendly fire."""
+    damage = friendly_loss = 0.0
+    for unit, hp, alive in before:
+        loss = max(0.0, hp - unit.current_hp) * 100 + 90 * (alive and not unit.alive)
+        if unit.player_id == actor.player_id:
+            friendly_loss += loss
+        else:
+            damage += loss
+    return damage - 1.3 * friendly_loss
 
 
 class AILateTacticalScoring:
@@ -168,15 +186,87 @@ class AILateTacticalScoring:
             cache_request=("r23_complete_settled_value", key, queued), eager_cache=True))
 
 
+    def _settle_uesugi_probe(self, battle: Battle, action: dict[str, Any]) -> bool:
+        try:
+            battle.perform_action(action)
+            while battle.pending_chain is not None and battle.pending_damage_choice is None:
+                reactor = battle.get_unit(battle.pending_chain.current_unit_id())
+                options = battle.reaction_snapshot_for(reactor)["actions"]
+                reply = self.services.choose_chain_reaction(battle, reactor, options, "standard")
+                battle.perform_action(reply or {"type": "chain_skip"})
+        except (ActionError, KeyError, TypeError, ValueError):
+            return False
+        return battle.pending_damage_choice is None
+
+    def _uesugi_damaging_followup(self, battle: Battle, actor: Unit, targets: list[Unit]) -> bool:
+        if not targets or not actor.can_take_turn_actions(battle):
+            return False
+        before = uesugi_damage_state(battle)
+        if not actor.cannot_attack and actor.attacks_used < actor.attack_actions_per_turn():
+            for target in targets:
+                if battle.distance_between_units(actor, target) > actor.targeting_range():
+                    continue
+                command = self.services.legal_attack_payload(battle, actor, target)
+                if command is not None:
+                    with ai_probe_rollback(battle):
+                        if self._settle_uesugi_probe(battle, command) and uesugi_damage_score(actor, before) > 0:
+                            return True
+
+        pierce = actor.skill_map().get("pierce")
+        if pierce is None or not pierce.can_use(battle, actor)[0]:
+            return False
+        target_cells = {cell for target in targets for cell in battle.unit_cells(target)}
+        for cells in pierce.patterns(battle, actor):
+            if target_cells.isdisjoint(cells):
+                continue
+            command = {"type": "skill", "unit_id": actor.unit_id, "skill_code": pierce.code,
+                       "cells": [cell.to_dict() for cell in cells]}
+            with ai_probe_rollback(battle):
+                if self._settle_uesugi_probe(battle, command) and uesugi_damage_score(actor, before) > 0:
+                    return True
+        return False
+
+    def _uesugi_flash_score(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
+        command = {"type": "skill", "unit_id": actor.unit_id, **payload}
+        followup = command.pop("_ai_uesugi_followup", False)
+        origin = actor.position
+        if origin is None:
+            return -1000.0
+        with ai_probe_rollback(battle):
+            battle._forecasting_action = True
+            before = uesugi_damage_state(battle)
+            if not self._settle_uesugi_probe(battle, command):
+                return -1000.0
+            score = uesugi_damage_score(actor, before)
+            if not followup:
+                return score if score > 0 else -8.0
+            if score < 0 or actor.position is None or actor.position == origin:
+                return -8.0
+            closer = [target for target in living_hostile_combatants(battle, actor.player_id)
+                      if target.position is not None
+                      and battle.distance_between_units(actor, target) <= max(2, actor.targeting_range())
+                      and battle.distance_between_units(actor, target) < battle.unit_distance_to_cell(target, origin)]
+            if not self._uesugi_damaging_followup(battle, actor, closer):
+                return -8.0
+        with ai_probe_rollback(battle):
+            battle._forecasting_action = True
+            return -8.0 if self._uesugi_damaging_followup(battle, actor, closer) else 24.0
+
+
     def r215219_skill_score(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         """Replay both sides, then price the actual landing and short attack window."""
+        code = str(payload.get("skill_code") or "")
+        if code == "flash_slash":
+            return self._uesugi_flash_score(battle, actor, payload)
         with ai_probe_rollback(battle):
             battle._forecasting_action = True
             battle.pending_followup_actions.clear()
             before = self.services.r23_action_state(battle)
             positions = {unit.unit_id: unit.position for unit in battle.all_units()}
-            position_value = {unit.unit_id: self.services.reviewed_r17_position_value(battle, actor, unit)
-                              for unit in battle.all_units()}
+            position_value = {
+                unit.unit_id: self.services.reviewed_r17_position_value(battle, actor, unit)
+                for unit in battle.all_units()
+            }
             try:
                 queued = battle.build_queued_action({"type": "skill", "unit_id": actor.unit_id, **payload})
                 skill = actor.get_skill(queued.payload["skill_code"])
@@ -188,7 +278,6 @@ class AILateTacticalScoring:
                     battle.resolve_queued_action(battle.pending_followup_actions.popleft())
             except (ActionError, KeyError, TypeError, ValueError):
                 return -1000.0
-            code = str(payload.get("skill_code") or "")
             score = self.services.r23_action_delta(actor, before) - 8.0
             if code.startswith("bird_soul"):
                 old_stats = before[actor.unit_id][6]
@@ -212,11 +301,12 @@ class AILateTacticalScoring:
             for unit in battle.all_units():
                 if unit.unit_id not in positions or unit.position == positions[unit.unit_id]:
                     continue
-                gain = self.services.reviewed_r17_position_value(battle, actor, unit) - position_value[unit.unit_id]
-                score += gain * (0.8 if unit.player_id == actor.player_id else -0.8)
+                after = self.services.reviewed_r17_position_value(battle, actor, unit)
+                weight = 0.8 if unit.player_id == actor.player_id else -0.8
+                score += (after - position_value[unit.unit_id]) * weight
             if code.startswith("bird_dash") and score <= 0:
                 return -1000.0
-            return score
+        return score
 
 
     def r23_passive_defense_value(self, battle: Battle, defender: Unit) -> float:

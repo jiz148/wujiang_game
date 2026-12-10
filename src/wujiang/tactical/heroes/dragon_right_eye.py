@@ -9,7 +9,8 @@ from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, HealContext, QueuedAction, Skill, StatusEffect,
     TargetContext, Trait, Unit,
 )
-from wujiang.tactical.heroes.common import positions_to_dict
+from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
+from wujiang.tactical.heroes.common import FlyingTrait, OverhealTrait, StationaryRecoveryTrait, positions_to_dict
 from wujiang.tactical.heroes.mechanics.masamune import SixBladeStyleStatus
 
 
@@ -41,17 +42,19 @@ class FanTianGateStatus(StatusEffect):
 class FanTianGateSkill(Skill):
     ai_enemy_impact_requirement = False
     ai_payload_value_owned = True
-    requires_direct_unit_target_line = False
+    is_ultimate = True
 
     def __init__(self) -> None:
         super().__init__("kotaro_fantian_gate", "樊天门",
-                         "本场一次；己方天位骑士永久攻守速各+1，六刀流不降低其能力。",
-                         max_uses_per_battle=1, target_mode="ally")
+                         "本场一次；范内天位骑士永久攻守速各+1，六刀流不降低其能力。",
+                         max_uses_per_battle=1, target_mode="unit")
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.player_units(actor.player_id)
+        return [unit for unit in battle.all_units()
                 if _present(unit) and not unit.is_summon and not unit.is_clone
-                and "天位骑士" in unit.name and not unit.has_status("樊天门")]
+                and "天位骑士" in unit.name and not unit.has_status("樊天门")
+                and battle.unit_can_be_selected(unit, actor=actor)[0]
+                and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())]
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -60,10 +63,10 @@ class FanTianGateSkill(Skill):
             return ok, reason
         targets = self.targets(battle, actor)
         if not targets:
-            return False, "场上没有尚未受到樊天门支援的己方天位骑士。"
+            return False, "范内没有尚未受到樊天门支援的天位骑士。"
         if payload and payload.get("target_unit_id") and str(payload["target_unit_id"]) not in {
                 unit.unit_id for unit in targets}:
-            return False, "请选择己方天位骑士。"
+            return False, "请选择范内的天位骑士。"
         return True, ""
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -77,14 +80,17 @@ class FanTianGateSkill(Skill):
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                 "target_unit_id": unit.unit_id} for unit in self.targets(battle, actor)]
+                 "target_unit_id": unit.unit_id} for unit in self.targets(battle, actor)
+                if unit.player_id == actor.player_id]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         targets = self.get_target_units_for_payload(battle, actor, payload)
-        return (75.0 + 12.0 * targets[0].attack_actions_per_turn()) if targets else -1000.0
+        if not targets or targets[0].player_id != actor.player_id or targets[0].skill_non_damage_effects_blocked():
+            return -1000.0
+        return 75.0 + 12.0 * targets[0].attack_actions_per_turn()
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -92,11 +98,12 @@ class FanTianGateSkill(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         targets = self.get_target_units_for_payload(battle, actor, payload)
         if not targets:
-            raise ActionError("樊天门目标已经失效。")
+            return
         target = targets[0]
-        # This is an allied identity buff to the knight himself. The ordinary
-        # hit-recipient route redirects a mounted rider to the horse, which
-        # would grant the status to the wrong unit.
+        declared = battle.declared_target_position(payload)
+        if (declared is not None and declared not in battle.unit_cells(target)) or target.skill_non_damage_effects_blocked():
+            return
+        # This buff belongs to the selected knight even if the knight is mounted.
         target.add_status(FanTianGateStatus(actor.unit_id), source=actor)
         battle.record_skill_effect(target)
         battle.log_public_event(f"{actor.name} 用樊天门支援{target.name}。", source=actor, target=target)
@@ -108,6 +115,35 @@ class HeavenEyeStatus(StatusEffect):
                          duration=2, tick_scope="owner_turn_end")
         self.source_unit_id = source_unit_id
         self.borrowed = borrowed
+
+    @property
+    def provides_temporary_flight(self) -> bool:
+        return isinstance(self.borrowed, FlyingTrait)
+
+    def bind(self, owner: Unit) -> HeavenEyeStatus:
+        super().bind(owner)
+        other_flight = any(getattr(status, "provides_temporary_flight", False) for status in owner.statuses)
+        self._prior_flight = owner.has_flying and not other_flight
+        self._prior_pass_through = owner.ignore_units_while_moving and not other_flight
+        self._prior_overheal = owner.allow_overheal
+        self.borrowed.bind(owner)
+        return self
+
+    def on_removed(self, battle: Battle) -> None:
+        owner = self.owner
+        if owner is None:
+            return
+        if isinstance(self.borrowed, OverhealTrait):
+            owner.allow_overheal = getattr(self, "_prior_overheal", False)
+        if not self.provides_temporary_flight:
+            return
+        if any(isinstance(trait, FlyingTrait) for trait in owner.traits):
+            FlyingTrait.refresh_flight_state(owner)
+            return
+        owner.has_flying = getattr(self, "_prior_flight", False) or any(
+            getattr(status, "provides_temporary_flight", False) for status in owner.statuses)
+        owner.ignore_units_while_moving = owner.has_flying or getattr(self, "_prior_pass_through", False) or any(
+            getattr(trait, "grants_pass_through", False) for trait in owner.traits)
 
     def provided_components(self) -> Iterable[Trait]:
         if self.owner is None or self.owner.innate_traits_suppressed():
@@ -133,7 +169,7 @@ class HeavenEyeSkill(Skill):
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.enemy_units(actor.player_id)
-                if _present(unit) and self.traits_for(unit)
+                if _present(unit) and not unit.is_summon and not unit.is_clone and self.traits_for(unit)
                 and battle.unit_can_be_selected(unit, actor=actor)[0]]
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -170,7 +206,10 @@ class HeavenEyeSkill(Skill):
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     @staticmethod
-    def trait_value(trait: Trait) -> float:
+    def trait_value(trait: Trait, actor: Unit) -> float:
+        if (isinstance(trait, StationaryRecoveryTrait) and actor.current_hp >= actor.max_health
+                and actor.current_mana >= actor.max_mana()):
+            return -10.0
         value = 18.0
         for stat in ("attack", "defense", "speed", "attack_range"):
             try:
@@ -187,7 +226,7 @@ class HeavenEyeSkill(Skill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
-        return max((self.trait_value(trait) for trait in self.traits_for(target)), default=-1000.0) if target in self.targets(battle, actor) else -1000.0
+        return max((self.trait_value(trait, actor) for trait in self.traits_for(target)), default=-1000.0) if target in self.targets(battle, actor) else -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -202,7 +241,7 @@ class HeavenEyeSkill(Skill):
             return -1000.0
         index = int(choice)
         traits = self.traits_for(target)
-        return self.trait_value(traits[index]) if 0 <= index < len(traits) else -1000.0
+        return self.trait_value(traits[index], actor) if 0 <= index < len(traits) else -1000.0
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
@@ -225,7 +264,7 @@ class HeavenEyeSkill(Skill):
         memo.update({id(unit): unit for unit in battle.all_units()})
         borrowed = deepcopy(donor, memo)
         Trait.__init__(borrowed, donor.name, donor.description)
-        borrowed.bind(actor)
+        borrowed.reset_use_state_for_copy()
         for prior in [status for status in actor.statuses if isinstance(status, HeavenEyeStatus)]:
             actor.remove_status(prior, battle)
         actor.add_status(HeavenEyeStatus(target.unit_id, borrowed), source=actor)
@@ -273,7 +312,7 @@ class KotaroParryStatus(StatusEffect):
 
 class KotaroParryTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("龙眼挡开", "每敌方英雄轮可选择挡开两次对本体的非破魔攻技。")
+        super().__init__("龙眼挡开", "每敌方英雄轮可选择挡开两次对本体的攻技，破魔不能越过挡开。")
 
 
 class KotaroParrySkill(Skill):
@@ -281,7 +320,7 @@ class KotaroParrySkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("kotaro_parry", "龙眼挡开",
-                         "特性反应：每敌方英雄轮至多两次，挡开本体受到的非破魔攻技。",
+                         "特性反应：每敌方英雄轮至多两次，挡开本体受到的攻技及附效。",
                          passive=True, timing="passive", target_mode="self")
         self.enemy_turn_number = -1
         self.uses_in_enemy_turn = 0
@@ -298,8 +337,6 @@ class KotaroParrySkill(Skill):
                 or queued_action.action_type not in {"attack", "skill", "skill_effect"}
                 or actor.unit_id not in queued_action.reaction_target_unit_ids):
             return False, "本将未被敌方攻技影响。"
-        if queued_action.payload.get("ignore_shield"):
-            return False, "破魔攻技不可由龙眼挡开。"
         count = self.uses_in_enemy_turn if self.enemy_turn_number == battle.turn_number else 0
         return (True, "") if count < 2 else (False, "本敌方英雄轮已挡开两次。")
 
@@ -346,7 +383,7 @@ class OneHeartBladeSkill(Skill):
     def __init__(self) -> None:
         super().__init__("kotaro_one_heart_blade", "一心一刀",
                          "每4本人轮一次；一次破魔且不可连锁的当前攻技能伤，无视隐身、魔免及物免。",
-                         cooldown_turns=4, target_mode="enemy")
+                         cooldown_turns=4, target_mode="unit")
 
     def directly_damages_on_use(self) -> bool:
         return True
@@ -369,10 +406,22 @@ class OneHeartBladeSkill(Skill):
                 and queued_action.payload.get("skill_code") == self.code
                 and reactor.player_id != self.owner.player_id)
 
+    def _is_reachable_target(self, battle: Battle, actor: Unit, unit: Unit) -> bool:
+        return (_present(unit)
+                and battle.unit_can_be_selected(unit, actor=actor, ignore_stealth=True)[0]
+                and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range()))
+
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.enemy_units(actor.player_id)
-                if _present(unit) and battle.unit_can_be_selected(unit, actor=actor, ignore_stealth=True)[0]
-                and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())]
+        return [unit for unit in battle.all_units()
+                if self._is_reachable_target(battle, actor, unit)]
+
+    def ai_public_hidden_target(self, battle: Battle, actor: Unit, unit: Unit) -> bool:
+        return unit.player_id != actor.player_id and self._is_reachable_target(battle, actor, unit)
+
+    def ai_public_hidden_target_score(self) -> float:
+        # The player preview exposes a legal cell and ID, never the hidden health
+        # and defenses. Value that special opportunity below a known strong hit.
+        return 105.0
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -396,14 +445,15 @@ class OneHeartBladeSkill(Skill):
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                 "target_unit_id": unit.unit_id} for unit in self.targets(battle, actor)]
+                 "target_unit_id": unit.unit_id} for unit in self.targets(battle, actor)
+                if unit.player_id != actor.player_id]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
-        if target not in self.targets(battle, actor):
+        if target not in self.targets(battle, actor) or target.player_id == actor.player_id:
             return -1000.0
         damage = battle.damage_rule.calculate_damage(actor.stat("attack"), target.stat("defense"))
         bypass = 35.0 if target.total_shields() or target.magic_immunity or target.physical_immunity else 0.0
@@ -427,3 +477,17 @@ class OneHeartBladeSkill(Skill):
             ignore_magic_immunity=True, ignore_physical_immunity=True,
             tags={"skill", self.code},
         ))
+
+
+class KotaroAIPolicy(HeroAIPolicy):
+    def skill_score_bonus(self, battle: Battle, actor: Unit, action: dict,
+                          payload: dict, score: float) -> float:
+        free = actor.skill_map().get("chess_synergy_pierce") if payload.get("skill_code") == "pierce" else None
+        if free is None:
+            return 0.0
+        equivalent = {**payload, "skill_code": free.code}
+        if (free.can_use(battle, actor, equivalent)[0]
+                and free.mana_cost_for_payload(battle, actor, equivalent)
+                < actor.get_skill("pierce").mana_cost_for_payload(battle, actor, payload)):
+            return -1e-6
+        return 0.0

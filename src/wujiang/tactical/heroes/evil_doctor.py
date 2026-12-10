@@ -340,6 +340,12 @@ class MedicalRitualSkill(Skill):
         for target in self.get_target_units_for_payload(battle, actor, payload):
             if target.get_status("病医仪式") is not None:
                 continue
+            hit = battle.validate_target(actor, target, action_name=self.name, is_skill=True,
+                                         is_hostile=False, resolve_defenses=False,
+                                         record_effect_on_validation=False, tags={"skill", self.code})
+            if hit.cancelled or hit.target.get_status("病医仪式") is not None:
+                continue
+            target = hit.target
             target.current_hp = round(target.max_health / 16, 4)
             target.add_status(MedicalRitualStatus(), source=actor)
             battle.log_public_event(f"{target.name} 的血变为满血1/16，进入病医仪式。",

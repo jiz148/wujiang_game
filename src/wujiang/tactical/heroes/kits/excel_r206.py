@@ -1,12 +1,13 @@
 """Source-preserving object assembly for excel_r206 / 反击拳手."""
 
 from wujiang.tactical.heroes.hero_kit import FragmentMappedHeroKit, register_hero_kit
-from wujiang.tactical.heroes.mechanics.boxer import BoxerBlockCounterSkill, RingTauntSkill
+from wujiang.tactical.heroes.mechanics.boxer import BoxerAttackPolicy, BoxerBlockCounterSkill, RingTauntSkill
 
 
 def install(r) -> None:
     register_hero_kit(FragmentMappedHeroKit(
         "excel_r206",
+        ai_policy=BoxerAttackPolicy(),
         skills={
             "擂台嘲讽": RingTauntSkill,
         },

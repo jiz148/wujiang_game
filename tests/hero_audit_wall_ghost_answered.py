@@ -26,7 +26,7 @@ class WallGhostAnsweredAudit(WallGhostMazeAudit):
             self.assertLessEqual(rejected_cells | accepted_cells, set(maze.available_cells(battle, actor)))
             self.assertFalse(battle.units_at(empty_center))
 
-            movable = [unit for unit in battle.all_units() if not unit.is_terrain
+            movable = [unit for unit in battle.all_units() if not getattr(unit, 'is_terrain', False)
                        and self.ordinary_exits(battle, unit, set())]
             self.assertIn(enemy, movable)
             self.assertFalse(self.ordinary_exits(battle, enemy, rejected_cells))

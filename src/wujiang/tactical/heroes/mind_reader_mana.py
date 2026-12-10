@@ -181,6 +181,11 @@ class ManaMindReadSkill(Skill):
             return
         actor.spend_mana(1)
         knockback = KnockbackSkill()
+        from wujiang.tactical.heroes.ancient_orc import roar_invalidates_displacement
+
+        if roar_invalidates_displacement(battle, lambda: knockback.apply_from_center(battle, actor)):
+            battle.log_public_event(f"{actor.name} 猜错并失魔1，【震开】与远古怒吼冲突。", source=actor)
+            return
         knockback.apply_from_center(battle, actor)
         battle.log_public_event(f"{actor.name} 猜错，失魔1并发动震开。", source=actor)
 

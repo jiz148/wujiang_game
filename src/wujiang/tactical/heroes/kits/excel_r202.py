@@ -17,7 +17,7 @@ def install(r) -> None:
         },
         traits={
             "攻击3*3": StarSquareAttackTrait,
-            "此单位周围13*13的敌方单位不能对此单位以外的单位攻击或技能，范围攻击或技能必须同时影响此单位，与此特性冲突的特性或技能无效化": StarChallengeTrait,
+            "此单位周围13*13的敌方单位不能对此单位以外的单位攻击或主动技能，范围攻击或技能必须同时影响此单位，与此特性冲突的特性或技能无效化": StarChallengeTrait,
             "周围13*13每有对方单位破坏，此单位守+1": StarDefenseGrowthTrait,
         },
         extra_trait_factories=(StarJudgementResetTrait,),

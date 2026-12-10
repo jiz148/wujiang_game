@@ -14,34 +14,53 @@ class TwoMovesAuditStatus(core.StatusEffect):
         return value + 1
 
 
+class PathlessMoveAuditSkill(core.Skill):
+    def __init__(self):
+        super().__init__('audit_pathless_move', '无路径位移对照', '直接移动到预设落点')
+
+    def execute(self, battle, actor, payload):
+        battle.move_unit(actor, core.Position(5, 4), via_skill=True, allow_anywhere=True)
+
+
 class MirrorEdgesAudit(MirrorCommonAudit):
-    def single_bent_move_differs_from_two_real_straight_moves(self):
+    def bent_move_follows_each_real_step(self):
         normal = [(4, 3), (4, 4)]
 
-        def run(actions):
+        def run(actions, blocker, *, pathless=False):
             mage, target = (create_hero(code, side) for code, side in
                             (('excel_r165', 1), ('elite_soldier', 2)))
             battle = core.Battle(width=12, height=10)
             battle.add_unit(mage, core.Position(3, 3))
             battle.add_unit(target, core.Position(9, 5))
-            battle.blocked_cells.add((10, 6))
+            battle.blocked_cells.add(blocker)
             battle.configure_turn_order([mage.unit_id, target.unit_id])
             battle.start_battle()
             mage.add_status(TwoMovesAuditStatus('额外移动对照'))
             self.assertEqual(mage.normal_move_actions_per_turn(), 2)
             self.play(battle, self.skill(mage, 'mirror_movement', target_unit_id=target.unit_id))
+            if pathless:
+                mage.skills.append(PathlessMoveAuditSkill())
+                self.play(battle, self.skill(mage, 'audit_pathless_move'))
             for steps in actions:
                 self.play(battle, dict(type='move', unit_id=mage.unit_id, path=[dict(x=x, y=y) for x, y in steps]))
             self.assertEqual((mage.position, mage.normal_move_actions_used, target.normal_move_actions_used),
-                             (core.Position(4, 4), len(actions), 0))
+                             (core.Position(5, 4) if pathless else core.Position(4, 4), len(actions), 0))
             return target.position.to_dict()
 
-        combined = run([normal])
-        separate = run([[normal[0]], [normal[1]]])
-        self.assertEqual(combined, dict(x=9, y=5))
+        combined = run([normal], (10, 6))
+        separate = run([[normal[0]], [normal[1]]], (10, 6))
+        first_step_blocked = run([normal], (10, 5))
+        pathless_clear = run([], (11, 5), pathless=True)
+        pathless_blocked = run([], (10, 6), pathless=True)
+        self.assertEqual(combined, separate)
         self.assertEqual(separate, dict(x=10, y=5))
+        self.assertEqual(first_step_blocked, dict(x=9, y=6))
+        self.assertEqual(pathless_clear, dict(x=11, y=6))
+        self.assertEqual(pathless_blocked, dict(x=9, y=5))
         atomic_json(Path('outcome.json'), dict(mage_path=normal, blocker=dict(x=10, y=6),
-                    target_start=dict(x=9, y=5), single_move=combined, two_straight_moves=separate))
+                    target_start=dict(x=9, y=5), single_move=combined, two_straight_moves=separate,
+                    first_step_blocked=first_step_blocked, pathless_clear=pathless_clear,
+                    pathless_blocked=pathless_blocked))
 
     def movement_prefers_a_target_that_can_actually_be_pulled(self):
         actor, boxed, enemy, ally = (create_hero(code, side) for code, side in

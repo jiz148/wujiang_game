@@ -15,6 +15,7 @@ from wujiang.tactical.heroes.common import (
 )
 from wujiang.tactical.heroes.grand_magus_astrasa import AstrasaDivineBlastSkill
 from wujiang.tactical.heroes.magus_cleric import MagusBlinkSkill
+from wujiang.tactical.prediction import reaction_probe_active
 
 
 def _present(unit: Unit | None) -> bool:
@@ -446,6 +447,9 @@ class SummonIceWall(Skill):
         wall = MagusIceWall(actor.unit_id, empty)
         battle.add_field_effect(wall, source=actor)
         battle.log_public_event(f"{actor.name} 在 {len(empty)} 格造出冰墙。", source=actor)
+        # The later caster-only choice does not affect who can react to the damage.
+        if reaction_probe_active():
+            return
         mover = battle.mounted_unit_for(actor) or actor
         options = [cell for cell in empty if cell != mover.position
                    and battle.can_place_unit(mover, cell, ignore=mover, mover=mover)]

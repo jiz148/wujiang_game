@@ -84,6 +84,7 @@ class FLargeManaDrainSkill(DrainManaSkill):
 class FLargeDragonBreathSkill(DragonBreathSkill):
     ai_area_bonus_codes = frozenset({"dragon_breath", "remote_dragon_breath", "large_dragon_breath"})
     ai_effective_impact_rule = R18_IMPACT
+    ai_omit_surviving_displacement_value = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -92,7 +93,13 @@ class FLargeDragonBreathSkill(DragonBreathSkill):
         self.description = "2魔、每本人轮最多2次；近身选择3×3区域，按当前攻伤害双方。"
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
-        return nearby_rectangle_patterns(battle, actor, 3, 3)
+        from wujiang.tactical.rooms.ai_acceleration import decision_local_positioning_plan
+
+        patterns = decision_local_positioning_plan(
+            lambda: (self.code, id(battle), battle.width, battle.height, tuple(battle.unit_cells(actor))),
+            lambda: tuple(tuple(cells) for cells in nearby_rectangle_patterns(battle, actor, 3, 3)),
+        )
+        return [list(cells) for cells in patterns]
 
 
 class FLargeMachineGunSkill(MachineGunSkill):

@@ -341,33 +341,49 @@ class MirrorReactionSkill(MimicSkill):
         return prevented()
 
 
+def _mirror_directions(ctx: MoveContext) -> tuple[list[tuple[int, int]], bool]:
+    steps = [(end.x - start.x, end.y - start.y) for start, end in zip(ctx.path, ctx.path[1:])]
+    if steps and all(max(abs(dx), abs(dy)) == 1 for dx, dy in steps):
+        return steps, True
+    dx, dy = ctx.end.x - ctx.start.x, ctx.end.y - ctx.start.y
+    sx, sy = (dx > 0) - (dx < 0), (dy > 0) - (dy < 0)
+    return [(sx if index < abs(dx) else 0, sy if index < abs(dy) else 0)
+            for index in range(max(abs(dx), abs(dy)))], False
+
+
 def _mirror_step(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
-    """A separate follow-up lets the recipient chain after the owner's move."""
     target = battle.units.get(str(queued.payload.get("mirror_target_id") or ""))
-    if not _present(actor) or not _present(target) or target is actor:
+    link = actor.get_status("镜面移动")
+    if (not _present(actor) or not _present(target) or target is actor
+            or not isinstance(link, MirrorMovementStatus) or link.target_id != target.unit_id):
         return
-    dx = int(queued.payload.get("mirror_dx") or 0)
-    dy = int(queued.payload.get("mirror_dy") or 0)
-    for _ in range(max(abs(dx), abs(dy))):
+    relay_token = queued.payload.setdefault("mirror_relay_token", battle._current_action_resolution_token)
+    directions = queued.payload["mirror_directions"]
+    for index, (dx, dy) in enumerate(directions):
         if not _present(target):
-            break
-        step_x = (dx > 0) - (dx < 0)
-        step_y = (dy > 0) - (dy < 0)
-        if step_x == step_y == 0:
-            break
-        destination = Position(target.position.x + step_x, target.position.y + step_y)
-        if not battle.in_bounds(destination) or not battle.can_place_unit(target, destination,
-                                                                           ignore=target, mover=target):
-            break
+            return
+        destination = target.position.offset(dx, dy)
         try:
             moved = battle.move_unit(target, destination, via_skill=True, forced=True,
                                      max_distance=1, tags={"mirror_movement_follow"})
         except ActionError:
-            break
-        if moved.cancelled or target.position != destination:
-            break
-        dx -= step_x
-        dy -= step_y
+            moved = None
+        if moved is None or moved.cancelled or target.position != destination:
+            if not queued.payload["mirror_has_path"]:
+                return
+            continue
+        remaining = directions[index + 1:]
+        if remaining and isinstance(target.get_status("镜面移动"), MirrorMovementStatus):
+            # A relay must reach its boundary before a later path step can change direction.
+            battle.queue_skill_effect_action(
+                actor=actor, display_name="镜面移动牵引", effect_code="mirror_movement_path",
+                include_cell_units=False,
+                payload={"mirror_target_id": target.unit_id, "mirror_directions": remaining,
+                         "mirror_has_path": queued.payload["mirror_has_path"],
+                         "mirror_relay_token": relay_token},
+                hostile=False, effect_resolver=_mirror_step,
+            )
+            return
 
 
 class MirrorMovementStatus(StatusEffect):
@@ -381,16 +397,23 @@ class MirrorMovementStatus(StatusEffect):
         target = battle.units.get(self.target_id)
         if owner is None or ctx.unit is not owner or not _present(target) or target is owner:
             return
-        dx, dy = ctx.end.x - ctx.start.x, ctx.end.y - ctx.start.y
-        if dx == dy == 0:
+        directions, has_path = _mirror_directions(ctx)
+        if not directions:
             return
-        battle.queue_skill_effect_action(
+        payload = {"mirror_target_id": target.unit_id, "mirror_directions": directions,
+                   "mirror_has_path": has_path, "ignore_shield": True}
+        continuation = None
+        if "mirror_movement_follow" in ctx.tags and battle.resolving_action is not None:
+            relay_token = battle.resolving_action.payload["mirror_relay_token"]
+            payload["mirror_relay_token"] = relay_token
+            continuation = next((action for action in battle.pending_followup_actions
+                                 if action.payload.get("effect_code") == "mirror_movement_path"
+                                 and action.payload.get("mirror_relay_token") == relay_token), None)
+        queued = battle.build_skill_effect_action(
             actor=owner, display_name="镜面移动牵引", effect_code="mirror_movement_follow",
-            target_units=[target], include_cell_units=False,
-            payload={"mirror_target_id": target.unit_id, "mirror_dx": dx,
-                     "mirror_dy": dy, "ignore_shield": True},
-            effect_resolver=_mirror_step,
+            target_units=[target], include_cell_units=False, payload=payload, effect_resolver=_mirror_step,
         )
+        battle.queue_followup_action(queued, before=continuation)
 
 
 class MirrorMovementSkill(Skill):

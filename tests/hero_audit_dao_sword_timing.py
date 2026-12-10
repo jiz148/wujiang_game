@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from time import perf_counter, process_time
 
+from hero_audit_cat_choice import CatChoiceAudit
 from hero_audit_dao_answered import DaoAnsweredAudit
 from wujiang.tactical.rooms import ai
 from wujiang.tactical.rooms.ai_types import difficulty_profile
@@ -35,7 +36,7 @@ class DaoSwordTiming(DaoAnsweredAudit):
         expected_defeated = original['standard_result']['defeated']
 
         for _ in range(2):
-            battle = self.restore(raw)
+            battle = CatChoiceAudit.restore(raw)
             sword = battle.get_unit(expected['unit_id'])
             owner = battle.get_unit(sword.summoner_id)
             self.assertEqual(sword.hero_code, 'dao_sword')

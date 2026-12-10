@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from functools import lru_cache
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
     ActionError, Battle, BattleFieldEffect, DamageContext,
     HealContext, Position, QueuedAction, Skill, Stats, Trait, Unit,
 )
+from wujiang.tactical.engine.geometry import range_coordinates, rectangle_pattern_coordinates
 from wujiang.tactical.heroes.black_flame_dragon import BlackFlameAreaSkill
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import (
-    MultiTargetChainShieldSkill, payload_position, positions_to_dict,
+    MultiTargetChainShieldSkill, pattern_signature, payload_cells, payload_position, positions_to_dict,
 )
 from wujiang.tactical.heroes.mechanics.sunny_weather import SunnyWeatherEffect
 
@@ -50,21 +54,36 @@ class WheelSunlight(SunnyWeatherEffect):
         return _square(battle, wheel, 7) if wheel is not None else []
 
 
-def _burn_resolver(battle: Battle, actor: Unit, action: QueuedAction) -> None:
-    cells = battle.payload_positions(action.payload, "cells")
-    for target in battle.effect_units_at_cells(cells, ignore=actor):
-        if target.player_id != actor.player_id and _present(target):
-            battle.resolve_damage(DamageContext(
-                source=actor, target=target, attack_power=4, is_skill=True,
-                action_name="日轮余焰", tags={"sun_wheel_burn", "fire"},
-            ))
+def _resolve_wheel_area(battle: Battle, actor: Unit, action: QueuedAction) -> None:
+    declared = set(action.target_unit_ids)
+    for target in battle.effect_units_at_cells(action.target_cells, ignore=actor):
+        if target.unit_id not in declared or not _present(target):
+            continue
+        if action.payload.get("effect_code") == "sun_wheel_burn" and target.player_id == actor.player_id:
+            continue
+        battle.resolve_damage(DamageContext(
+            source=actor, target=target, attack_power=4, is_skill=True,
+            action_name=action.display_name, tags={str(action.payload["effect_code"]), "fire"},
+            area_cell_hits=battle.unit_hit_count_for_cells(target, action.target_cells),
+        ))
+
+
+# Saved battles can still refer to the original queued resolver name.
+_burn_resolver = _resolve_wheel_area
 
 
 class WheelBurnArea(BattleFieldEffect):
     def __init__(self, wheel_id: str, cells: list[Position]) -> None:
-        super().__init__("日轮余焰", "敌方武将每回合结束时，区域内敌方单位受到威力4技能伤。")
+        super().__init__("日轮余焰", "同一日轮的余焰合并。每个敌方轮末，区内每名敌军受到一次威力4技能伤。")
         self.source_unit_id = wheel_id
         self.cells = tuple(cells)
+
+    def merge_into_existing(self, battle: Battle, existing_effects: list[BattleFieldEffect]) -> bool:
+        for effect in existing_effects:
+            if isinstance(effect, WheelBurnArea) and effect.source_unit_id == self.source_unit_id:
+                effect.cells = tuple(dict.fromkeys((*effect.cells, *self.cells)))
+                return True
+        return False
 
     def affected_cells(self, battle: Battle) -> list[Position]:
         return list(self.cells) if _present(battle.units.get(self.source_unit_id)) else []
@@ -73,18 +92,24 @@ class WheelBurnArea(BattleFieldEffect):
         return "灼"
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
+        if self not in battle.field_effects:
+            return
         wheel = battle.units.get(self.source_unit_id)
         if not _present(wheel):
             battle.remove_field_effect(self)
             return
         if ended_player_id == wheel.player_id:
             return
+        # Older battle snapshots retained each cast as a separate field.
+        for effect in list(battle.field_effects):
+            if effect is not self and isinstance(effect, WheelBurnArea) and effect.merge_into_existing(battle, [self]):
+                battle.remove_field_effect(effect)
         targets = [unit for unit in battle.effect_units_at_cells(self.cells, ignore=wheel)
                    if _present(unit) and unit.player_id != wheel.player_id]
         if targets:
             battle.queue_skill_effect_action(
                 actor=wheel, display_name="日轮余焰", effect_code="sun_wheel_burn",
-                effect_resolver=_burn_resolver, payload={"cells": positions_to_dict(self.cells)},
+                effect_resolver=_resolve_wheel_area,
                 target_units=targets, target_cells=list(self.cells),
                 include_cell_units=False, hostile=True,
             )
@@ -140,24 +165,17 @@ class SunWheelSummon(Skill):
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__("sun_wheel_summon", "日轮", "每场一次；在本人周围合法空位召唤3×3日轮。",
+        super().__init__("sun_wheel_summon", "日轮", "每场一次；在本人范内选择合法落点召唤3×3日轮。",
                          max_uses_per_battle=1, target_mode="cell")
 
     def destinations(self, battle: Battle, actor: Unit) -> list[Position]:
         if not _present(actor) or _owned_wheels(battle, actor):
             return []
-        probe = SunWheel(actor.player_id)
-        body = battle.unit_cells(actor)
-        anchors = []
-        for x in range(battle.width - 2):
-            for y in range(battle.height - 2):
-                anchor = Position(x, y)
-                occupied = battle.unit_cells_at(probe, anchor)
-                if (min(max(abs(a.x - b.x), abs(a.y - b.y)) for a in occupied for b in body) != 1
-                        or not battle.can_place_unit(probe, anchor, mover=probe)):
-                    continue
-                anchors.append(anchor)
-        return anchors
+        with isolated_ids():
+            probe = SunWheel(actor.player_id)
+        anchors = battle.cells_within_distance(actor, actor.targeting_range())
+        return sorted((anchor for anchor in anchors if battle.can_place_unit(probe, anchor)),
+                      key=lambda cell: (cell.x, cell.y))
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -184,8 +202,7 @@ class SunWheelSummon(Skill):
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         cells = self.destinations(battle, actor)
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
-        cells.sort(key=lambda cell: min((battle.unit_distance_to_cell(enemy, cell)
-                                        for enemy in enemies), default=99))
+        cells.sort(key=lambda cell: self.position_score(battle, cell, enemies), reverse=True)
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
                  "x": cell.x, "y": cell.y} for cell in cells[:20]]
 
@@ -200,8 +217,13 @@ class SunWheelSummon(Skill):
         if cell not in self.destinations(battle, actor):
             return -1000.0
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
-        near = sum(battle.unit_distance_to_cell(unit, cell) <= 6 for unit in enemies)
-        return 55.0 + 17.0 * near
+        return self.position_score(battle, cell, enemies)
+
+    @staticmethod
+    def position_score(battle: Battle, cell: Position, enemies: list[Unit]) -> float:
+        center = cell.offset(1, 1)
+        covered = sum(battle.unit_distance_to_cell(unit, center) <= 7 for unit in enemies)
+        return 55.0 + 17.0 * covered
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -213,35 +235,78 @@ class SunWheelSummon(Skill):
         battle.summon_unit(SunWheel(actor.player_id), cell, summoner=actor)
 
 
+@lru_cache(maxsize=32)
+def _blast_pattern_index(width: int, height: int, size: int, center: Position,
+                         reach: tuple[tuple[int, int], ...]) -> dict | None:
+    candidates = rectangle_pattern_coordinates(width, height, size, size, reach)
+    if candidates is None:
+        return None
+    return {cells: tuple(Position(x, y) for x, y in cells) for cells in candidates
+            if all(abs(x - center.x) <= 7 and abs(y - center.y) <= 7 for x, y in cells)}
+
+
 class SunWheelBlast(BlackFlameAreaSkill):
     size = 4
 
     def __init__(self) -> None:
         super().__init__("sun_wheel_blast", "日轮焚照",
-                         "本人轮一次：周围15×15选4×4，威力4技能伤；区域在敌方轮末继续灼烧。",
+                         "本人轮一次：周围15×15选4×4，威力4技能伤；与本日轮的余焰合并，在敌方轮末灼烧。",
                          max_uses_per_turn=1, target_mode="cell")
 
+    def pattern_index(self, battle: Battle, actor: Unit) -> dict | None:
+        if not _present(actor):
+            return {}
+        if battle.width * battle.height > 1024:
+            return None
+        origin = actor.position
+        center = origin.offset(1, 1) if actor.hero_code == SunWheel.hero_code else origin
+        reach = range_coordinates(battle.width, battle.height, origin.x, origin.y,
+                                  tuple(actor.footprint_offsets), actor.targeting_range())
+        return _blast_pattern_index(battle.width, battle.height, self.size, center, reach)
+
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
+        index = self.pattern_index(battle, actor)
+        if index is not None:
+            return [list(pattern) for pattern in index.values()]
         region = set(_square(battle, actor, 7))
-        return [cells for cells in super().patterns(battle, actor)
-                if len(cells) == 16 and set(cells) <= region]
+        return [cells for cells in super().patterns(battle, actor) if set(cells) <= region]
+
+    def chosen(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Position]:
+        declared = battle.payload_positions(payload, f"declared_{self.code}_cells")
+        if declared:
+            return declared
+        index = self.pattern_index(battle, actor)
+        if index is None:
+            return super().chosen(battle, actor, payload)
+        chosen = index.get(pattern_signature(payload_cells(payload)))
+        if chosen is None:
+            raise ActionError("所选格子不符合该技能的形状要求。")
+        return list(chosen)
 
     def score_cells(self, battle: Battle, actor: Unit, cells: list[Position],
                     *, half_shield: bool = False, require_positive: bool = True) -> float:
         value = -10.0
+        sunny_bonus = sum(field.attack_power_delta(battle, actor)
+                          for field in battle.field_effects if isinstance(field, SunnyWeatherEffect))
         for target in battle.effect_units_at_cells(cells, ignore=actor):
             if target.magic_immunity:
                 continue
             sign = 1 if target.player_id != actor.player_id else -1.5
-            raw = min(target.current_hp, battle.damage_rule.calculate_damage(4, target.stat("defense")))
+            power = max(0, 4 + sunny_bonus + max(0, battle.unit_hit_count_for_cells(target, cells) - 1))
+            raw = min(target.current_hp, battle.damage_rule.calculate_damage(power, target.stat("defense")))
             value += sign * (raw * 100 if not target.total_shields() else 20)
         return value
 
     def apply_damage(self, battle: Battle, actor: Unit, cells: list[Position],
                      *, half_shield: bool = False) -> None:
-        battle.queue_area_damage_effect(actor=actor, display_name=self.name,
-                                        cells=cells, attack_power=4,
-                                        tags={"sun_wheel_blast", "fire"}, exclude_actor=True)
+        original = battle.resolving_action
+        targets = battle.effect_units_at_cells(cells, ignore=actor)
+        if original is not None and original.actor_id == actor.unit_id and original.payload.get("skill_code") == self.code:
+            targets = [target for target in targets if target.unit_id in original.target_unit_ids]
+        battle.queue_skill_effect_action(
+            actor=actor, display_name=self.name, effect_code=self.code, effect_resolver=_resolve_wheel_area,
+            target_units=targets, target_cells=cells, include_cell_units=False,
+        )
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = self.chosen(battle, actor, payload)
@@ -317,10 +382,11 @@ class WheelDamageTransfer(Trait):
             return
         amount = ctx.raw_damage
         ctx.raw_damage = 0.0
+        ctx.preserve_followup_effects = True
         ctx.modifier_receipts.add("wheel_transferred")
         battle.resolve_damage(DamageContext(source=ctx.source, target=wheel, attack_power=0,
             raw_damage=amount, is_skill=ctx.is_skill, action_name="日轮代伤",
-            ignore_shield=True, tags={"wheel_transferred"}))
+            hit_defenses_resolved=True, tags={"wheel_transferred"}))
         battle.log_public_event(f"{owner.name} 把 {amount:g} 点生命伤转给日轮。", source=owner, target=wheel)
 
     def ai_optional_choice_score(self, battle: Battle, actor: Unit,
@@ -332,13 +398,16 @@ class WheelDamageTransfer(Trait):
         if wheel is None or wheel not in _owned_wheels(battle, actor):
             return -1000.0
         damage = float(context.get("damage") or 0)
-        return (100 if damage >= actor.current_hp else 15 + damage * 30) - (35 if damage >= wheel.current_hp else 0)
+        if damage >= actor.current_hp:
+            return 65.0 if damage >= wheel.current_hp else 100.0
+        return -1.0 if damage >= wheel.current_hp else 15.0 + damage * 30.0
 
 
 class SkySacrificeWall(MultiTargetChainShieldSkill):
     ai_optional_choice_owned = True
     ai_paid_reaction_shield = True
     ai_owned_reaction_only = True
+    requires_choice_replay_when_used = True
 
     def __init__(self) -> None:
         super().__init__("sky_sacrifice_wall", "祭天之盾",
@@ -353,8 +422,14 @@ class SkySacrificeWall(MultiTargetChainShieldSkill):
     def selectable_targets(self, battle: Battle, actor: Unit, queued_action: QueuedAction,
                            *, ignore_existing_shields: bool = False) -> list[Unit]:
         eligible = {unit.unit_id: unit for unit in self.ally_targets(battle, actor)}
-        return [eligible[unit_id] for unit_id in queued_action.reaction_target_unit_ids
-                if unit_id in eligible and battle.target_can_chain_against(eligible[unit_id], queued_action)]
+        cells = set(queued_action.target_cells)
+        # The ordinary reaction roster omits the attacker's allies. A wall may
+        # protect either side when their declared recipient is still affected.
+        nominal = replace(queued_action, immediate_reaction_recipient_ids=None)
+        return [unit for unit_id in queued_action.target_unit_ids if (unit := eligible.get(unit_id)) is not None
+                and (not cells or cells.intersection(battle.unit_cells(unit)))
+                and battle.target_can_chain_against(
+                    unit, nominal if unit.player_id == queued_action.source_player_id else queued_action)]
 
     def affordable_target_limit(self, battle: Battle, actor: Unit,
                                 queued_action: QueuedAction | None = None) -> int:
@@ -423,8 +498,9 @@ class SkySacrificeWall(MultiTargetChainShieldSkill):
                 self.apply_shields(battle, actor, [target])
                 used += 1
         for _ in range(4 - used):
-            options = [unit_id for unit_id, unit in selectable.items()
-                       if _present(unit) and unit.can_gain_new_shields()]
+            selectable = {unit.unit_id: unit for unit in self.selectable_targets(
+                battle, actor, queued_action, ignore_existing_shields=True)}
+            options = list(selectable)
             if not options:
                 break
             chosen = battle.optional_position_choice(

@@ -11,9 +11,54 @@ from wujiang.tactical.heroes.common import (
     StatModifierStatus, match_payload_pattern,
     pattern_selection_preview, positions_to_dict,
 )
+from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
 from wujiang.tactical.heroes.mechanics.dragon_breath import RemoteDragonBreathSkill
 from wujiang.tactical.heroes.mechanics.frost_weather import FrostWeatherEffect, ice_lineage as _ice_lineage
+from wujiang.tactical.heroes.mechanics.next_five_effects import damage_followup_effect_applies
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ORTHOGONAL_DIRECTIONS
+
+
+class FrostDragonAIPolicy(HeroAIPolicy):
+    def normal_move_shortlist(self, battle: Battle, actor: Unit, cells: list[Position]):
+        from wujiang.tactical.rooms.ai_move_candidates import NormalMoveShortlist, normal_move_details
+        from wujiang.tactical.rooms.ai_targets import living_hostile_combatants
+
+        if not actor.has_flying:
+            return NormalMoveShortlist(tuple(cells), None, None)
+        attack_values: dict[Position, float] = {}
+        if actor.cannot_attack or actor.attacks_used >= actor.attack_actions_per_turn():
+            return normal_move_details(battle, actor, cells, attack_values)
+
+        attack, reach = actor.stat("attack"), actor.targeting_range()
+        targets = []
+        for enemy in living_hostile_combatants(battle, actor.player_id):
+            if enemy.physical_immunity or enemy.total_shields() or enemy.dodge_charges:
+                continue
+            damage = enemy.damage_fraction_after_limits(
+                battle.damage_rule.calculate_damage(attack, enemy.stat("defense")))
+            if damage > 0:
+                value = min(damage, enemy.current_hp) * 100 + 90 * (damage >= enemy.current_hp)
+                targets.append((enemy, battle.unit_cells(enemy), value))
+
+        origin = actor.position
+        try:
+            for cell in cells:
+                actor.position = cell
+                body = battle.unit_cells_at(actor, cell)
+                for enemy, footprint, value in targets:
+                    if value <= attack_values.get(cell, 0):
+                        continue
+                    for target_cell in footprint:
+                        if not any(part.distance_to(target_cell) <= reach
+                                   and battle.cells_are_straight_aligned(part, target_cell) for part in body):
+                            continue
+                        payload = {"target_unit_id": enemy.unit_id, **target_cell.to_dict()}
+                        if battle.attack_target_allowed(actor, enemy, payload=payload)[0]:
+                            attack_values[cell] = value
+                            break
+        finally:
+            actor.position = origin
+        return normal_move_details(battle, actor, cells, attack_values)
 
 
 class FrostRemoteDragonLeech(RemoteDragonBreathSkill):
@@ -23,6 +68,15 @@ class FrostRemoteDragonLeech(RemoteDragonBreathSkill):
         super().__init__()
         self.name = "远程龙吸"
         self.description = "远程龙吸：费2魔，每本人轮最多2次，范内选择2×2区域，按当前攻造成技能伤。"
+
+    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Position]:
+        return (battle.payload_positions(payload, "declared_area_cells")
+                or super().get_target_cells_for_payload(battle, actor, payload))
+
+    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Unit]:
+        return battle.effect_units_at_cells(self.get_target_cells_for_payload(battle, actor, payload), ignore=actor)
 
 
 class FrostWeatherSkill(Skill):
@@ -165,6 +219,8 @@ class FrostFrontSkill(Skill):
 
 
 class FrostGaleSkill(FrostFrontSkill):
+    ai_nonhostile_throttle_exempt = True
+
     def __init__(self) -> None:
         super().__init__("frost_gale", "冰霜狂风",
                          "本人轮首次免费，此后费1.5魔；身前4×4无伤破魔命中，速守各-1三本人轮，可叠加。",
@@ -190,7 +246,12 @@ class FrostGaleSkill(FrostFrontSkill):
         return True
 
     def target_value(self, target: Unit) -> float:
-        return 48.0 + (24.0 if target.stat("speed") > 1 else 0.0)
+        speed_loss = min(1.0, max(0.0, target.stat("speed") - target.stat_minimums["speed"]))
+        defense_loss = min(1.0, max(0.0, target.stat("defense") - target.stat_minimums["defense"]))
+        value = speed_loss * 24.0 + defense_loss * 48.0
+        if not value and any(status.name == "冰霜狂风" and status.duration in (1, 2) for status in target.statuses):
+            value = 12.0
+        return value + (12.0 if target.total_shields() > 0 else 0.0)
 
     def _resolve(self, battle: Battle, actor: Unit, queued: QueuedAction) -> None:
         for unit_id in queued.target_unit_ids:
@@ -208,7 +269,7 @@ class FrostGaleSkill(FrostFrontSkill):
                 resolve_defenses=False, tags={"skill", self.code})
             if ctx.cancelled:
                 continue
-            if hostile and target.total_shields() > 0:
+            if target.total_shields() > 0:
                 target.consume_one_shield()
                 battle.log_public_event(f"{target.name} 的一层护盾被冰霜狂风贯穿。",
                                         source=actor, target=target)
@@ -231,8 +292,11 @@ class FrostGaleSkill(FrostFrontSkill):
 class IceThornSkill(FrostFrontSkill):
     def __init__(self) -> None:
         super().__init__("ice_thorn", "寒冰之刺",
-                         "每3本人轮一次；从身体正面任选一条直线六格，使命中的双方单位当前魔归零。",
+                         "每3本人轮一次，从身体正面任选一条直线六格，按当前攻伤害且将命中的单位当前魔归零。",
                          cooldown_turns=3, target_mode="cell")
+
+    def directly_damages_on_use(self) -> bool:
+        return True
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         body = battle.unit_cells(actor)
@@ -261,14 +325,15 @@ class IceThornSkill(FrostFrontSkill):
             if (target is None or not target.alive or target.banished
                     or not set(battle.unit_cells(target)).intersection(queued.target_cells)):
                 continue
-            target = battle.effect_recipient(target)
-            if target.direct_effects_blocked():
-                continue
-            ctx = battle.validate_target(
-                actor, target, action_name=self.name, is_skill=True,
-                is_hostile=target.player_id != actor.player_id,
-                tags={"skill", self.code})
-            if ctx.cancelled:
+            hit = battle.resolve_damage(DamageContext(
+                source=actor, target=target, action_name=self.name, is_skill=True,
+                attack_power=actor.stat("attack"),
+                area_cell_hits=battle.unit_hit_count_for_cells(target, queued.target_cells),
+                tags={"skill", self.code},
+            ))
+            target = hit.target
+            if (not target.alive or target.banished or target.skill_non_damage_effects_blocked()
+                    or not damage_followup_effect_applies(hit)):
                 continue
             lost = target.drain_mana(target.current_mana)
             if lost:

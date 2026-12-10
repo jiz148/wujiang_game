@@ -1,4 +1,4 @@
-"""The owner must choose a five-step landing whenever such landings exist."""
+"""Exact five-step landing boundary on an open board."""
 import unittest
 
 from wujiang.tactical.engine import core
@@ -19,11 +19,12 @@ class DrillChoice(unittest.TestCase):
         prompt = battle.pending_damage_choice
         self.assertEqual(prompt['unit_id'], actor.unit_id)
         self.assertIn('7,2', prompt['options'])
-        self.assertNotIn('3,2', prompt['options'])
-        self.assertTrue(all(max(abs(int(x) - origin.x), abs(int(y) - origin.y)) == 5
+        self.assertIn('3,2', prompt['options'])
+        self.assertNotIn('8,2', prompt['options'])
+        self.assertTrue(all(max(abs(int(x) - origin.x), abs(int(y) - origin.y)) <= 5
                             for x, y in (cell.split(',') for cell in prompt['options'])))
         with self.assertRaises(core.ActionError):
-            battle.perform_action(dict(type='damage_choice', unit_id=actor.unit_id, target_unit_id='3,2'))
+            battle.perform_action(dict(type='damage_choice', unit_id=actor.unit_id, target_unit_id='8,2'))
         self.assertEqual(actor.position, origin)
         battle.perform_action(dict(type='damage_choice', unit_id=actor.unit_id, target_unit_id='7,2'))
         self.assertEqual(actor.position, core.Position(7, 2))

@@ -71,10 +71,11 @@ class SacredMagusArcana(MirrorCommonAudit):
                     next_use_capped_at=source.max_mana(), fulfilled_uses=2))
 
     def standard_blinks_out_of_reach_when_normal_move_is_spent(self):
-        actor, pursuer = create_hero('excel_r169', 1), create_hero('excel_r102', 2)
+        actor, pursuer = create_hero('excel_r169', 1), create_hero('elite_soldier', 2)
         battle = self.make_board([(actor, 5, 5), (pursuer, 5, 6)], (actor, pursuer))
         actor.current_hp, actor.normal_move_actions_used = 0.25, 1
         pursuer.base_stats.attack, pursuer.base_stats.defense = 10, 7
+        pursuer.base_stats.speed, pursuer.base_stats.attack_range = 2, 1
         initial = actor.position
         self.assertGreaterEqual(pursuer.normal_move_distance() + pursuer.targeting_range(), initial.distance_to(pursuer.position))
         skill_code = 'sacred_blink'

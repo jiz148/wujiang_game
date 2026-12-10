@@ -1,6 +1,7 @@
 """R161 stationary Breath, formal round boundaries, and retained standard-AI input."""
 
 from pathlib import Path
+from time import perf_counter, process_time
 
 from hero_audit_gold_horn import GoldHornAudit
 from hero_audit_great_god_choices import GreatGodChoices
@@ -61,14 +62,23 @@ class YinglongBreathAudit(GoldHornAudit):
             source, target, bystander = (trial.get_unit(unit.unit_id) for unit in (actor, guard, outside))
             skill = source.get_skill(self.breath_code)
             self.assertEqual({(cell['x'], cell['y']) for cell in action['cells']}, {(9, 5), (9, 6), (10, 5), (10, 6)})
+            actual_units = len(trial.all_units())
+            wall_start, cpu_start = perf_counter(), process_time()
             trial.perform_action(action)
             self.settle(trial)
+            elapsed = [(perf_counter() - wall_start) * 1_000, (process_time() - cpu_start) * 1_000]
             self.assertTrue(all(unit.unit_id not in trial.units for unit in (first, second)))
             self.assertEqual((target.current_hp, target.total_shields(), bystander.current_hp), (12, 0, 12))
             self.assertEqual((source.current_mana, skill.uses_this_turn, self.locked(source)), (0, 1, True))
             with self.assertRaises(core.ActionError):
                 trial.perform_action(self.move(source, 6, 5))
             self.assertEqual((source.position, source.normal_move_actions_used), (core.Position(5, 5), 0))
+            if not Path('trigger.json').exists():
+                atomic_json(Path('trigger.json'), dict(
+                    requested_units=30, actual_units=actual_units, seed=self.audit_spec['seed'],
+                    selection='原地实际免费龙息并锁住本轮位移', action=action,
+                    samples_wall_cpu_ms=[elapsed], verified_components=['YinglongStationaryBreath', 'YinglongNoMove'],
+                    mana=source.current_mana, uses=skill.uses_this_turn, move_denied=True, locked=self.locked(source)))
             trial.perform_action(control)
             self.settle(trial)
             self.assertEqual((target.current_hp, source.current_mana, skill.uses_this_turn), (11, 0, 2))
@@ -185,18 +195,19 @@ class YinglongBreathAudit(GoldHornAudit):
         self.assertEqual((actor.current_mana, actor.get_skill(self.breath_code).uses_this_turn), (0, 1))
 
     def lock_ends_at_actual_turn_boundary(self):
-        actor, cat, puller = (create_hero(code, side) for code, side in
-                              (('excel_r161', 1), ('excel_r142', 2), ('li', 2)))
-        board = self.make_board([(actor, 5, 5), (cat, 6, 5), (puller, 5, 8)], (actor, puller, cat))
-        actor.current_mana, cat.current_mana, puller.current_mana = 0, 2, 2
+        actor, reactor, puller = (create_hero(code, side) for code, side in
+                                  (('excel_r161', 1), ('excel_r161', 2), ('li', 2)))
+        board = self.make_board([(actor, 5, 5), (reactor, 6, 5), (puller, 5, 8)], (actor, puller, reactor))
+        actor.current_mana, reactor.current_mana, puller.current_mana = 0, 2, 2
         origin = actor.position
         breath = self.rectangle(actor, 6, 5)
         board.perform_action(breath)
-        self.assertEqual(board.pending_chain.current_unit_id(), cat.unit_id)
-        self.assertIn('knockback', {option['action_code'] for option in board.reaction_snapshot_for(cat)['actions']})
-        board.perform_action(dict(type='chain_react', unit_id=cat.unit_id, action_code='knockback'))
+        self.assertIsNotNone(board.pending_chain)
+        self.assertEqual(board.pending_chain.current_unit_id(), reactor.unit_id)
+        self.assertIn('knockback', {option['action_code'] for option in board.reaction_snapshot_for(reactor)['actions']})
+        board.perform_action(dict(type='chain_react', unit_id=reactor.unit_id, action_code='knockback'))
         self.settle(board)
-        self.assertEqual((actor.position, cat.current_mana, cat.get_skill('knockback').uses_this_turn), (origin, 1, 1))
+        self.assertEqual((actor.position, reactor.current_mana, reactor.get_skill('knockback').uses_this_turn), (origin, 1, 1))
         self.assertTrue(self.locked(actor))
         board.perform_action({'type': 'end_turn'})
         self.settle(board)

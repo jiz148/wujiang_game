@@ -712,6 +712,11 @@ class HeroAIPolicy:
                                      role: str, profile: Any, builder: Any) -> list:
         return []
 
+    def preparatory_move(self, battle: Battle, actor: Unit, candidates: list,
+                         moves: list, profile: Any) -> tuple[object, float] | None:
+        """Value an existing legal move by the same-turn action it enables."""
+        return None
+
     def lightweight_normal_move_payload(self, battle: Battle, actor: Unit,
                                         cells: list[Position], *, retreating: bool = False) -> dict | None:
         """Optional legal path for simple/tendency AI before their generic destination choice."""
@@ -756,6 +761,9 @@ class HeroAIPolicy:
 
     def skill_candidate_payloads(self, context: AISkillCandidateContext) -> list[dict] | None:
         return None
+
+    def mounted_movement_skill_payloads(self, context: AISkillCandidateContext) -> list[dict]:
+        return []
 
     def skill_candidate_patterns(self, context: AISkillCandidateContext,
                                  patterns: list) -> list | None:

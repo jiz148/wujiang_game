@@ -356,6 +356,17 @@ class AIMobilityEffectScoring:
             reused = try_area_score(self,battle,actor,payload,'r18',skill)
             if reused is not None:
                 return reused
+        if getattr(skill, "ai_omit_surviving_displacement_value", False):
+            if not _position_queries_unchanged(self, battle):
+                return self._r18_effect_probe(battle, actor, skill, payload, profile, positions=True)
+            value = self._r18_effect_probe(battle, actor, skill, payload, profile, positions=False)
+            if type(value) is not _PositionBaselineRequest:
+                return value
+            value = self._r18_effect_probe(battle, actor, skill, payload, profile, positions=True,
+                                           position_units=value.unit_ids)
+            if value is not _POSITION_BASELINE_REQUIRED:
+                return value
+            return self._r18_effect_probe(battle, actor, skill, payload, profile, positions=True)
         if (direct_scoring() and os.environ.get('WUJIANG_AI_LAZY_POSITION_BASELINE', '1') != '0'
                 and _position_queries_unchanged(self, battle)):
             value = self._r18_effect_probe(battle, actor, skill, payload, profile, positions=False)
@@ -403,8 +414,15 @@ class AIMobilityEffectScoring:
             except (ActionError, KeyError, ValueError, TypeError):
                 return -1000.0
             ignore_destroyed = getattr(skill, "ai_ignore_destroyed_position_delta", False)
-            moved = frozenset(unit.unit_id for unit in units
-                              if unit.position != before[unit.unit_id][5] and (unit.alive or not ignore_destroyed))
+            omit_surviving_moves = getattr(skill, "ai_omit_surviving_displacement_value", False)
+            moved = frozenset(
+                unit.unit_id for unit in units
+                if unit.position != before[unit.unit_id][5]
+                and (unit.alive or not ignore_destroyed)
+                # Keep the existing score for destroyed or removed units.
+                and not (omit_surviving_moves and unit.alive and not unit.banished
+                         and unit.position is not None and before[unit.unit_id][5] is not None)
+            )
             if not positions and moved and displacement_value is None:
                 # The complete probe restores state, RNG and IDs before the
                 # original position-sensitive scorer is entered once.

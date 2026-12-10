@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from typing import Callable
 from typing import Optional
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import ActionError
 from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import BattleFieldEffect
@@ -181,12 +182,18 @@ class RemoteAreaDamageSkill(Skill):
         return match_payload_pattern(payload, self.patterns(battle, actor))
 
     def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:
-        return {"declared_area_cells": positions_to_dict(self.chosen_cells(battle, actor, payload))}
+        cells = self.chosen_cells(battle, actor, payload)
+        return {"declared_area_cells": positions_to_dict(cells),
+                "declared_area_target_ids": [unit.unit_id for unit in battle.effect_units_at_cells(cells)]}
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         declared = payload.get("declared_area_cells")
         cells = [Position(int(cell["x"]), int(cell["y"])) for cell in declared] if declared is not None else self.chosen_cells(battle, actor, payload)
-        for unit in battle.units_at_cells(cells):
+        targets = battle.effect_units_at_cells(cells)
+        if "declared_area_target_ids" in payload:
+            declared_ids = set(payload["declared_area_target_ids"])
+            targets = [unit for unit in targets if unit.unit_id in declared_ids]
+        for unit in targets:
             damage_ctx = battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -211,20 +218,16 @@ class RemoteAreaDamageSkill(Skill):
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
         preview = pattern_selection_preview(self.patterns(battle, actor))
-        cell_keys = {(cell["x"], cell["y"]) for cell in preview["cells"]}
-        targets = [
-            unit.unit_id
-            for unit in battle.all_units()
-            if any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
-        ]
+        positions = [Position(cell["x"], cell["y"]) for cell in preview["cells"]]
+        targets = [unit.unit_id for unit in battle.effect_units_at_cells(positions)]
         preview.update({"target_unit_ids": targets, "secondary_cells": [], "requires_target": True})
         return preview
 
     def get_target_cells_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Position]:
         return self.chosen_cells(battle, actor, payload)
 
-    def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
-        return [unit for unit in battle.units_at_cells(self.chosen_cells(battle, actor, payload))]  # type: ignore[list-item]
+    def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Unit]:
+        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))
 
     def ignores_shield_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
         return True
@@ -299,26 +302,39 @@ class ThunderGodSkill(Skill):
     def __init__(self) -> None:
         super().__init__("thunder_god", "雷神", "大招：在范内召唤雷神，持续 5轮；若被敌方普攻或技能伤害破坏则重置此技能。", max_uses_per_battle=1, target_mode="cell")
 
-    def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
+    @staticmethod
+    def _summon_probe(actor: HeroUnit) -> ThunderGodSummon:
+        with isolated_ids():
+            summon = ThunderGodSummon(actor.player_id)
+        summon.summoner_id = actor.unit_id
+        return summon
+
+    def _destination(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> Position:
         destination = payload_position(payload)
         ensure_distance(actor, destination, actor.targeting_range())
-        if battle.is_occupied(destination):
-            raise ActionError("召唤位置已被占用。")
+        summon = self._summon_probe(actor)
+        allowed, reason = battle.unit_entry_allowed(summon)
+        if not allowed:
+            raise ActionError(reason)
+        if not battle.can_place_unit(summon, destination):
+            raise ActionError("雷神不能召唤到该位置。")
+        return destination
+
+    def get_target_cells_for_payload(self, battle: Battle, actor: HeroUnit,
+                                     payload: dict[str, Any]) -> list[Position]:
+        return [self._destination(battle, actor, payload)]
+
+    def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
+        destination = self._destination(battle, actor, payload)
         summon = ThunderGodSummon(actor.player_id)
         battle.summon_unit(summon, destination, summoner=actor)
         summon.add_status(SummonLifetimeStatus(rounds=5, expire_log="{unit} 的召唤持续时间结束。"))
         summon.add_status(ThunderResetWatcherStatus())
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
-        if actor.position is None:
-            return {"cells": [], "target_unit_ids": [], "secondary_cells": [], "requires_target": True}
-        cells = [
-            Position(x, y)
-            for x in range(battle.width)
-            for y in range(battle.height)
-            if actor.position.distance_to(Position(x, y)) <= actor.targeting_range()
-            and not battle.is_occupied(Position(x, y))
-        ]
+        summon = self._summon_probe(actor)
+        cells = ([cell for cell in battle.cells_within_distance(actor, actor.targeting_range())
+                  if battle.can_place_unit(summon, cell)] if battle.unit_entry_allowed(summon)[0] else [])
         return {"cells": positions_to_dict(cells), "target_unit_ids": [], "secondary_cells": [], "requires_target": True}
 
 class WaterWaveSkill(Skill):

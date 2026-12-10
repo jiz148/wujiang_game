@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
-from wujiang.tactical.engine.core import ActionError, Battle, Position, Skill, Stats, Trait, Unit
+from wujiang.platform.id_sequence import isolated_ids
+from wujiang.tactical.engine.core import ActionError, Battle, Position, Skill, Stats, StatusEffect, Trait, Unit
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import StatModifierStatus, positions_to_dict
 from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
+from wujiang.tactical.heroes.mechanics.status_replacement import replace_status_by_name
+
+
+_STEEL_HORSE_RECALL = "钢铁马召回冷却"
+_warhorse_scoring = ContextVar("proud_knight_warhorse_candidate_scoring", default=None)
 
 
 def _present(unit: Unit | None) -> bool:
@@ -34,7 +42,9 @@ class SteelHorse(AbstractHero):
     attribute = "钢"
     race = "召唤物"
     level = 1
-    base_stats = Stats(attack=1, defense=5, speed=4, attack_range=1, mana=0)
+    base_stats = Stats(attack=0, defense=5, speed=4, attack_range=0, mana=0)
+    stat_minimums = {"attack": 0, "attack_range": 0}
+    targeting_range_minimum = 0
     footprint_width = 1
     footprint_height = 2
 
@@ -91,6 +101,17 @@ class SteelHorseStart(Trait):
         battle.add_unit(horse, owner.position)
         battle.set_mounted_state(owner, horse)
 
+    def on_owned_summon_destroyed(self, battle: Battle, summon: Unit) -> None:
+        owner = self.owner
+        if owner is None or not isinstance(summon, SteelHorse) or summon.mount_owner_id != owner.unit_id:
+            return
+        own_turn_still_open = (battle.unit_belongs_to_current_turn(owner)
+                               and getattr(battle, "_resolving_turn_end_player_id", None) is None)
+        duration = 2 if own_turn_still_open else 1
+        replace_status_by_name(battle, owner, StatusEffect(
+            _STEEL_HORSE_RECALL, "隔一个完整本人轮后才可重新召回。", duration=duration,
+            tick_scope="owner_turn_end"))
+
 
 class SteelHorseSkill(Skill):
     ai_payload_value_owned = True
@@ -106,12 +127,15 @@ class SteelHorseSkill(Skill):
             return ok, reason
         if _owned_steel_horse(battle, actor) is not None:
             return False, "钢铁马仍在场。"
+        if actor.has_status(_STEEL_HORSE_RECALL):
+            return False, "钢铁马被破坏后需隔一个完整本人轮才能召回。"
         if actor.position is None:
             return False, "骑士不在场。"
-        horse = SteelHorse(actor.player_id)
-        horse.is_mount = True
-        horse.mount_owner_id = actor.unit_id
-        return (True, "") if battle.can_place_unit(horse, actor.position) else (False, "当前位置不能召回钢铁马。")
+        with isolated_ids():
+            horse = SteelHorse(actor.player_id)
+            horse.is_mount = True
+            horse.mount_owner_id = actor.unit_id
+            return (True, "") if battle.can_place_unit(horse, actor.position) else (False, "当前位置不能召回钢铁马。")
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         return {"cells": positions_to_dict(battle.unit_cells(actor)),
@@ -152,15 +176,17 @@ class HolyWarhorseSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("proud_holy_warhorse", "神圣战骑",
-                         "本人轮一次；永久降低所选一项能力1，公开反复投币，每次正面在范内召一只神圣战骑，反面结束。",
+                         "本人轮一次；永久降低所选一项能力1，公开投币。"
+                         "正面且范内有合法空格就召一只神圣战骑并再投一次；反面或正面但无合法空格时结束。",
                          max_uses_per_turn=1, target_mode="cell")
 
     def positions(self, battle: Battle, actor: Unit) -> list[Position]:
         if actor.position is None:
             return []
-        horse = HolyWarhorse(actor.player_id)
-        return [cell for cell in battle.cells_within_distance(actor, actor.targeting_range())
-                if battle.can_place_unit(horse, cell, mover=horse)]
+        with isolated_ids():
+            horse = HolyWarhorse(actor.player_id)
+            return [cell for cell in battle.cells_within_distance(actor, actor.targeting_range())
+                    if battle.can_place_unit(horse, cell, mover=horse)]
 
     def choices(self, actor: Unit) -> list[str]:
         return [stat for stat in _STATS if actor.stat(stat) > actor.stat_minimums.get(stat, 0.0)]
@@ -170,16 +196,18 @@ class HolyWarhorseSkill(Skill):
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if not self.choices(actor) or not self.positions(battle, actor):
+        choices = self.choices(actor)
+        positions = self.positions(battle, actor)
+        if not choices or not positions:
             return False, "没有可降低的能力或可召唤格。"
         if payload and ("choice_code" in payload or "cells" in payload or "x" in payload):
-            if payload.get("choice_code") not in self.choices(actor):
+            if payload.get("choice_code") not in choices:
                 return False, "请选择可降低的一项能力。"
             try:
                 cell = self.chosen_position(payload)
             except (ActionError, KeyError, TypeError, ValueError):
                 return False, "请选择范内合法落格。"
-            if cell not in self.positions(battle, actor):
+            if cell not in positions:
                 return False, "神圣战骑落格不合法。"
         return True, ""
 
@@ -214,11 +242,50 @@ class HolyWarhorseSkill(Skill):
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
+    @contextmanager
+    def ai_candidate_score_scope(self, battle: Battle, actor: Unit):
+        token = _warhorse_scoring.set((self, battle, actor, {}))
+        try:
+            yield
+        finally:
+            _warhorse_scoring.reset(token)
+
+    def _landing_value(self, battle: Battle, actor: Unit, cell: Position) -> float:
+        enemies = [enemy for enemy in battle.enemy_units(actor.player_id)
+                   if _present(enemy) and battle.unit_can_be_selected(enemy, actor=actor)[0]]
+        if not enemies:
+            return -1000.0
+        with isolated_ids():
+            horse = HolyWarhorse(actor.player_id)
+            horse.position = cell
+            landings = battle.reachable_positions(horse, max_distance=horse.normal_move_distance(),
+                                                   use_movement_cost=True)
+        before = min(battle.unit_distance_to_cell(enemy, cell) for enemy in enemies)
+        closest = min((battle.unit_distance_to_cell(enemy, landing)
+                       for landing in landings for enemy in enemies), default=before)
+        best = min(before, closest)
+        if best <= 1:
+            return 75.0
+        if best < before:
+            return 58.0 - min(12, best) * 2.0
+        return -1000.0
+
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         if not self.can_use(battle, actor, payload)[0]:
             return -1000.0
         cost = {"attack": 28, "defense": 20, "speed": 14, "attack_range": 22, "mana": 12}
-        return 70.0 - cost[str(payload["choice_code"])]
+        cell = self.chosen_position(payload)
+        scope = _warhorse_scoring.get()
+        if scope is not None and scope[:3] == (self, battle, actor):
+            values = scope[3]
+            if cell not in values:
+                values[cell] = self._landing_value(battle, actor, cell)
+            benefit = values[cell]
+        else:
+            benefit = self._landing_value(battle, actor, cell)
+        sacrifice = str(payload["choice_code"])
+        mana_lost = max(0.0, actor.current_mana - max(0.0, actor.max_mana() - 1))
+        return benefit - cost[sacrifice] - (12 * mana_lost if sacrifice == "mana" else 0)
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -238,6 +305,7 @@ class HolyWarhorseSkill(Skill):
         while True:
             if not battle.roll_chance(0.5, action_name="神圣战骑投币",
                                       beneficiary_player_id=actor.player_id):
+                battle.log_public_event("神圣战骑反面。", source=actor)
                 break
             positions = self.positions(battle, actor)
             if not positions:
@@ -303,11 +371,19 @@ class HeavenConquestSkill(Skill):
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
+        from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
+
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
         if target not in self.targets(battle, actor):
             return -1000.0
-        distance = battle.distance_between_units(actor, target)
-        return 25.0 + min(6, max(0, distance - 1)) * 5.0 if distance > 1 else -1000.0
+        recipient = battle.effect_recipient(target)
+        before = battle.distance_between_units(actor, recipient)
+        if before <= 1:
+            return -1000.0
+        with ai_probe_rollback(battle):
+            self.execute(battle, actor, payload)
+            progress = before - battle.distance_between_units(actor, recipient) if _present(recipient) else 0
+        return 25.0 + min(6, progress) * 5.0 if progress > 0 else -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -329,12 +405,12 @@ class HeavenConquestSkill(Skill):
             if not battle.in_bounds(landing) or not battle.can_place_unit(target, landing, mover=target):
                 continue
             try:
-                battle.move_unit(target, landing, via_skill=True, forced=True,
-                                 straight_only=True, max_distance=steps,
-                                 tags={self.code})
+                movement = battle.move_unit(target, landing, via_skill=True, forced=True,
+                                            straight_only=True, max_distance=steps, tags={self.code})
             except ActionError:
                 continue
-            battle.log_public_event(f"{target.name} 被天征拉向{actor.name}。", source=actor, target=target)
+            if not movement.cancelled and target.position != start:
+                battle.log_public_event(f"{target.name} 被天征拉向{actor.name}。", source=actor, target=target)
             return
 
 

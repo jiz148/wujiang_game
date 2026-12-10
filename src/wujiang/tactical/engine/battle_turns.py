@@ -7,6 +7,16 @@ from typing import Any, Optional
 class BattleTurnMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    def required_turn_attack(self, actors, *, preferred=None) -> tuple[Optional[dict[str, Any]], Optional[Unit]]:
+        for actor in actors:
+            if not actor.can_take_turn_actions(self):
+                continue
+            for component in actor.iter_components():
+                required = getattr(component, "required_turn_attack_payload", None)
+                if required is not None and (payload := required(self, actor, preferred=preferred)) is not None:
+                    return payload, actor
+        return None, None
+
     def request_turn_end_after_resolution(self) -> None:
         """End the current hero turn after its complete action/follow-up tree."""
         if getattr(self, "_resolving_turn_end_player_id", None) is None:
@@ -48,6 +58,8 @@ class BattleTurnMixin:
             self.resolve_turn_end()
             return
         else:
+            if self.required_turn_attack(self.current_turn_bundle_units())[0] is not None:
+                raise ActionError("请先按当前效果声明一次合法普攻。")
             self._processed_any_turn_end_choices.clear()
             hero = self.current_turn_unit()
             if hero is not None and hero.alive and not hero.banished:
@@ -560,6 +572,11 @@ class BattleTurnMixin:
                     component.on_any_turn_start(self, hero)
             for effect in list(self.field_effects):
                 effect.on_turn_start(self, hero)
+            for unit in self.current_turn_bundle_units():
+                for status in list(unit.statuses):
+                    opening = getattr(status, "queue_turn_opening_action", None)
+                    if opening is not None:
+                        opening(self)
             if self.pending_followup_actions:
                 self.advance_followup_actions()
             if self.winner is not None:

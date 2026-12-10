@@ -1,6 +1,6 @@
 // Pointer and keyboard interaction on the battle board.
 import { $ } from '../core/dom.js';
-import { directionOnlySelection } from '../tactical/targeting.js';
+import { directionOnlySelection, skillPaymentOnly, skillPaymentPending } from '../tactical/targeting.js';
 import { backstepFollowUpTargetIds, canInteract, currentRespawnPrompt, inspectBoardUnit, isChainMode, isDamageChoiceMode, isRespawnMode, setStagedBackstepRetreatCell, stagedBackstepRetreatCell, unitById } from '../core/net.js';
 import { render } from '../core/render.js';
 import { state, ui } from '../core/state.js';
@@ -100,6 +100,7 @@ export function onBoardClick(x, y, occupant) {
     render();
     return;
   }
+  if (skillPaymentPending(action) || skillPaymentOnly(action)) return;
 
   if (action.code === "backstep_shot" && isChainMode()) {
     const retreatCell = stagedBackstepRetreatCell(action);

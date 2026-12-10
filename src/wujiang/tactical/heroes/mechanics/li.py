@@ -155,14 +155,19 @@ class ChainPullSkill(LiAreaScoring, Skill):
                 battle.log(f"{target.name} 已经在 {actor.name} 周围。")
                 return
             if battle.can_place_unit(target, destination, ignore=target):
-                moved = battle.move_unit(
-                    target,
-                    destination,
-                    via_skill=True,
-                    forced=True,
-                    max_distance=battle.width + battle.height,
-                    tags={"chain_pull"},
-                )
+                try:
+                    moved = battle.move_unit(
+                        target,
+                        destination,
+                        via_skill=True,
+                        forced=True,
+                        max_distance=battle.width + battle.height,
+                        tags={"chain_pull"},
+                    )
+                except ActionError as exc:
+                    if str(exc) != "找不到可行的移动路径。":
+                        raise
+                    continue
                 if not moved.cancelled:
                     battle.log(f"{actor.name} 用链条将 {target.name} 拉到身边。")
                 return
@@ -173,9 +178,10 @@ class ChainPullSkill(LiAreaScoring, Skill):
         return None
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
-        preview = pattern_selection_preview(self.patterns(battle, actor))
+        patterns = self.patterns(battle, actor)
+        preview = pattern_selection_preview(patterns)
         targets = []
-        for pattern in self.patterns(battle, actor):
+        for pattern in patterns:
             target = self.first_hit(battle, actor, pattern)
             if target is not None and target.unit_id not in targets:
                 targets.append(target.unit_id)

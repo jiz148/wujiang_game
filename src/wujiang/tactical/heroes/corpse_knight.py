@@ -61,7 +61,7 @@ class ZombieHorseSkill(Skill):
     ai_payload_value_owned = True
 
     def __init__(self) -> None:
-        super().__init__("zombie_horse", "僵尸马", "召唤并骑乘1×2、攻1守5速3范1魔0的僵尸马。",
+        super().__init__("zombie_horse", "僵尸马", "本体开场已乘骑僵尸马。使用时召唤并乘骑1×2、攻1守5速3范1魔0的僵尸马。",
                          target_mode="self")
 
     @staticmethod
@@ -108,6 +108,26 @@ class ZombieHorseSkill(Skill):
         horse = self.probe(actor)
         battle.summon_unit(horse, actor.position, summoner=actor)
         battle.set_mounted_state(actor, horse)
+
+
+class ZombieHorseStart(Trait):
+    def __init__(self) -> None:
+        super().__init__("骑士开场坐骑", "出场时已有自己的1×2僵尸马，并已乘骑。")
+
+    def on_enter_battle(self, battle: Battle) -> None:
+        rider = self.owner
+        if rider is None or rider.position is None or rider.is_summon or rider.is_clone:
+            return
+        if any(unit.hero_code == ZombieHorse.hero_code and unit.summoner_id == rider.unit_id
+               and unit.alive for unit in battle.all_units()):
+            return
+        horse = ZombieHorseSkill.probe(rider)
+        if not battle.can_place_unit(horse, rider.position):
+            return
+        horse.can_act_on_entry_turn = True
+        horse.turn_ready = True
+        battle.add_unit(horse, rider.position)
+        battle.set_mounted_state(rider, horse)
 
 
 class LargeDrainManaSkill(DrainManaSkill):

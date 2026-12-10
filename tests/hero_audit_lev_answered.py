@@ -1,12 +1,16 @@
 """R157 四项已答规则的独立正式实战用例。"""
 
+import gzip
 import time
 from pathlib import Path
 
+from hero_audit_cat_choice import CatChoiceAudit
 from hero_audit_lev_special import LevSpecialAudit
 from wujiang.tactical.engine import core
 from wujiang.tactical.heroes.battle_dance_lev import BattleDanceField
 from wujiang.tactical.heroes.registry import create_hero
+from wujiang.tactical.prediction import prediction_observer
+from wujiang.tactical.rooms import ai
 from wujiang.tools.ai_stress import atomic_json
 
 
@@ -218,6 +222,7 @@ class LevAnsweredAudit(LevSpecialAudit):
         battle = self.make_board(board_pieces, (lev, survivor))
         for unit in (ally, survivor, defeated, shielded, outsider):
             unit.max_health = unit.current_hp = 20
+        survivor.max_health = survivor.current_hp = 1
         survivor.base_stats.defense = 12
         defeated.current_hp = 0.75
         shielded.shields = 1
@@ -232,7 +237,7 @@ class LevAnsweredAudit(LevSpecialAudit):
             skill = actor.get_skill('jupiter')
             self.apply(board, action)
             self.assertNotIn(defeated.unit_id, board.units)
-            self.assertEqual((walker.current_hp, walker.stat('defense')), (19.9922, 12))
+            self.assertEqual((walker.current_hp, walker.stat('defense')), (0.9922, 12))
             self.assertTrue(walker.has_status('木星禁离'))
             self.assertEqual((shield.current_hp, shield.total_shields()), (20, 0))
             for unit_id in (ally.unit_id, outsider.unit_id, shielded.unit_id):
@@ -270,7 +275,26 @@ class LevAnsweredAudit(LevSpecialAudit):
                         outside_hp=20, ally_hp=20, freed_at=walker.position.to_dict(),
                         next_own_cooldowns=[1, 0], recast_shield_target_hp=shield.current_hp)
 
-        self.compare(battle, lev, '两名无盾敌军与列夫同场，一名可击破；同场另有盾敌和友军，场外有敌军', control, play)
+        self.save_board(battle, lev, '两名无盾敌军与列夫同场，一名可击破；同场另有盾敌和友军，场外有敌军')
+        manual = play(battle, control)
+        packed = gzip.decompress(Path('opportunity.pkl.gz').read_bytes())
+        standard = CatChoiceAudit.restore(packed)
+        observations = []
+        with prediction_observer(observations.append):
+            chosen, _ = ai.choose_turn_bundle_action(standard, list(standard.current_turn_bundle_units()), 'standard')
+        candidates = [row for event in observations for row in event['candidates'] if row['actor'] == lev.unit_id]
+        record = dict(manual=control, manual_result=manual, standard_choice=chosen,
+                      scores=[item for row in candidates for item in row['actions']])
+        if chosen.get('skill_code') != 'jupiter':
+            self.apply(standard, chosen)
+            record['alternative_result'] = dict(target_defeated=defeated.unit_id not in standard.units,
+                walker_hp=standard.get_unit(survivor.unit_id).current_hp,
+                shield_remaining=standard.get_unit(shielded.unit_id).total_shields())
+        atomic_json(Path('outcome.json'), record)
+        self.assertEqual(chosen.get('skill_code'), 'jupiter')
+        result = play(standard, chosen)
+        self.assertEqual(result, manual)
+        atomic_json(Path('outcome.json'), record | dict(standard_result=result))
 
     def jupiter_chain_entrant_is_not_a_recipient(self):
         lev = create_hero('excel_r157', 1)

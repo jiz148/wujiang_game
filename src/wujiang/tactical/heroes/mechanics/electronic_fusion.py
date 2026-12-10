@@ -370,7 +370,7 @@ class ElectronicRepairSkill(Skill):
     def destroyed_candidates(self, battle: Battle) -> list[Unit]:
         return [unit for unit in battle.destroyed_units
                 if unit.unit_id not in battle.units and not unit.alive
-                and isinstance(unit, HeroUnit) and unit.race == "机甲"
+                and isinstance(unit, HeroUnit) and unit.permanent_race == "机甲"
                 and not unit.is_summon and not unit.is_clone and not is_army_soldier(unit)
                 and not unit.banished]
 

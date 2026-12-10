@@ -16,17 +16,17 @@ class ShatterEntryWitness(core.Trait):
         self.initial_entrant_id = initial_entrant.unit_id
         self.damage_entrant_id = damage_entrant.unit_id
 
+    def on_owner_action_declared(self, battle, action_type, payload):
+        if action_type == 'skill' and payload.get('skill_code') == 'earth_shatter':
+            battle.move_unit(battle.get_unit(self.initial_entrant_id), core.Position(8, 4),
+                             forced=True, exact_distance=1)
+
     def on_chain_reaction_resolved(self, battle, declared, reaction):
-        if reaction.actor_id != self.evader_id or reaction.payload.get('action_code') != 'evasion':
-            return
-        if declared.payload.get('skill_code') == 'earth_shatter':
-            unit, landing = self.initial_entrant_id, core.Position(8, 4)
-        elif declared.payload.get('effect_code') == 'area_damage' and declared.payload.get('origin_skill_code') == 'earth_shatter':
-            unit, landing = self.damage_entrant_id, core.Position(8, 5)
-        else:
-            return
-        battle.move_unit(battle.get_unit(unit), landing, via_skill=True, forced=True,
-                         triggered_by_reaction=True, exact_distance=1)
+        if (reaction.actor_id == self.evader_id and reaction.payload.get('action_code') == 'evasion'
+                and declared.payload.get('effect_code') == 'area_damage'
+                and declared.payload.get('origin_skill_code') == 'earth_shatter'):
+            battle.move_unit(battle.get_unit(self.damage_entrant_id), core.Position(8, 5),
+                             forced=True, triggered_by_reaction=True, exact_distance=1)
 
 
 class SpartacusEdgesAudit(SpartacusCooperationAudit):
@@ -42,7 +42,7 @@ class SpartacusEdgesAudit(SpartacusCooperationAudit):
     def response(owner, option):
         return dict(type='damage_choice', unit_id=owner.unit_id, target_unit_id=option)
 
-    def shatter_does_not_damage_late_entrants_in_either_reaction_window(self):
+    def shatter_preserves_declared_recipients_through_actual_damage_window(self):
         owner, evader, initial, late, stays, friend = (create_hero(code, side) for code, side in (
             ('excel_r196', 1), ('excel_r164', 2), ('bard', 2), ('bard', 2), ('bard', 2), ('bard', 1)))
         board = self.make_board([(owner, 5, 5), (evader, 8, 5), (initial, 9, 4), (late, 9, 5),
@@ -53,25 +53,23 @@ class SpartacusEdgesAudit(SpartacusCooperationAudit):
         evader.current_mana = 1
         owner.traits.append(ShatterEntryWitness(evader, initial, late).bind(owner))
         cast = self.skill(owner, 'earth_shatter')
+        original = board.build_queued_action(cast)
+        self.assertCountEqual(original.target_unit_ids, (evader.unit_id, stays.unit_id, friend.unit_id))
         board.perform_action(cast)
-        parent = board.pending_chain
-        self.assertIsNotNone(parent)
-        self.assertEqual(parent.current_unit_id(), evader.unit_id)
-        self.assertCountEqual(parent.queued_action.target_unit_ids, (evader.unit_id, stays.unit_id, friend.unit_id))
-        first = dict(type='chain_react', unit_id=evader.unit_id, action_code='evasion', x=8, y=6)
-        board.perform_action(first)
         child = board.pending_chain
         self.assertIsNotNone(child)
         self.assertEqual((child.current_unit_id(), child.queued_action.payload['effect_code']), (evader.unit_id, 'area_damage'))
         recipients = list(child.queued_action.target_unit_ids)
-        second = dict(type='chain_react', unit_id=evader.unit_id, action_code='evasion', x=9, y=7)
-        board.perform_action(second)
+        self.assertCountEqual(recipients, (evader.unit_id, stays.unit_id, friend.unit_id))
+        self.assertEqual(initial.position, core.Position(8, 4))
+        evasion = dict(type='chain_react', unit_id=evader.unit_id, action_code='evasion', x=9, y=6)
+        board.perform_action(evasion)
         self.clear_choices(board)
         damage = [(unit.position.to_dict(), unit.current_hp) for unit in (evader, initial, late, stays, friend)]
-        atomic_json(Path('outcome.json'), dict(cast=cast, first=first, second=second, child_recipients=recipients,
+        atomic_json(Path('outcome.json'), dict(cast=cast, evasion=evasion, child_recipients=recipients,
                     result=damage, mana=evader.current_mana))
         self.assertNotIn(initial.unit_id, recipients)
-        self.assertEqual((evader.position, evader.current_hp, evader.current_mana), (core.Position(9, 7), 4, 0))
+        self.assertEqual((evader.position, evader.current_hp, evader.current_mana), (core.Position(9, 6), 4, 0.5))
         self.assertEqual((initial.position, initial.current_hp), (core.Position(8, 4), 4))
         self.assertEqual((late.position, late.current_hp), (core.Position(8, 5), 4))
         self.assertEqual((stays.current_hp, friend.current_hp), (3, 3))

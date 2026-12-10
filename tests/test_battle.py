@@ -8102,7 +8102,7 @@ class HeroBatchH12Tests(unittest.TestCase):
         battle = create_battle("excel_r198", "bard")
         rider = primary_hero(battle, 1)
         rider.position = Position(3, 3)
-        rider.attacks_used = 2
+        rider.actions_taken_this_turn.extend(("attack", "attack"))
         self.assertEqual(rider.normal_move_actions_per_turn(), 3)
 
         skill_by_code(rider, "summon_bicycle").execute(battle, rider, {"x": 4, "y": 3})
@@ -8213,9 +8213,15 @@ class HeroBatchH12Tests(unittest.TestCase):
 
         self.assertEqual(len(forced_statuses), 1)
         self.assertEqual(forced_statuses[0].required_attack_target_id, boxer.unit_id)
-        forced_statuses[0].on_owner_turn_start(battle)
-        self.assertTrue(battle.attack_target_allowed(bard, boxer)[0])
-        self.assertFalse(battle.attack_target_allowed(bard, cat)[0])
+        bard.base_stats.attack = 6
+        before_boxer, before_cat = boxer.current_hp, cat.current_hp
+        for _ in range(3):
+            if battle.current_turn_unit() is bard:
+                break
+            battle.perform_action({"type": "end_turn"})
+            resolve_pending_chain(battle)
+        self.assertIs(battle.current_turn_unit(), bard)
+        self.assertEqual((bard.attacks_used, boxer.current_hp, cat.current_hp), (1, before_boxer - 1, before_cat))
 
     def test_red_random_pierce_is_one_public_roll_per_action(self) -> None:
         battle = create_battle("excel_r291", "bard")

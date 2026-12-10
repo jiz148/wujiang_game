@@ -19,7 +19,7 @@ class BattleMovementMixin:
         else:
             occupants: dict[tuple[int, int], list[Unit]] = {(cell.x, cell.y): [] for cell in cells}
             for unit in self.units.values():
-                if not unit.alive or unit.banished or unit.position is None:
+                if not self.unit_has_board_presence(unit):
                     continue
                 x, y = unit.position.x, unit.position.y
                 for dx, dy in set(unit.footprint_offsets):
@@ -98,14 +98,14 @@ class BattleMovementMixin:
 
 
     def terrain_step_allowed(self, unit: Unit, start: Position, end: Position,
-                             *, skill_displacement: bool = False) -> bool:
+                             *, skill_displacement: bool = False, allow_terrain_trait: bool = True) -> bool:
         if any(not effect.allows_movement_step(self, unit, start, end)
                for effect in self.field_effects):
             return False
         if getattr(unit, "has_flying", False) or skill_displacement:
             return True
-        if any(component.allows_normal_terrain_traversal(self, unit)
-               for component in unit.iter_components()):
+        if allow_terrain_trait and any(component.allows_normal_terrain_traversal(self, unit)
+                                       for component in unit.iter_components()):
             return True
         cells = set(self.unit_cells_at(unit, start) + self.unit_cells_at(unit, end))
         if any((cell.x, cell.y) in self.special_terrain_cells for cell in cells):
@@ -605,7 +605,8 @@ class BattleMovementMixin:
                 component.on_unit_moved(self, ctx)
         self.enforce_sandstorm_stealth_rules()
         self.cleanup_dead_units()
-        if self.resolving_action is None and self.pending_chain is None:
+        if (self.resolving_action is None and self.pending_chain is None
+                and getattr(self, "_reaction_trait_suppression_action", None) is None):
             self.advance_followup_actions()
         return ctx
 

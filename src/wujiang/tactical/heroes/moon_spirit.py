@@ -16,7 +16,7 @@ def _present(unit: Unit | None) -> bool:
 
 class MoonSpiritAttackTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("月下射术", "9×9内任意方向普攻，追踪实际回避，可直接攻击骑手；每次敌方连锁本体普攻加1奥义点。")
+        super().__init__("月下射术", "9×9内任意方向普攻，追踪实际回避，可直接攻击骑手；每次普攻被敌方连锁则加1奥义点。")
         self.arcana_points = 0
 
     def ignores_basic_attack_target_line(self, battle: Battle, actor: Unit) -> bool:
@@ -27,15 +27,17 @@ class MoonSpiritAttackTrait(Trait):
 
     def basic_attack_payload_metadata(self, battle: Battle, actor: Unit,
                                       payload: dict[str, Any]) -> dict[str, Any]:
-        return {"attack_mounted_rider_directly": True,
+        return {"attack_mounted_rider_directly": True, "moon_arcana_point_awarded": False,
                 "attack_tags": [*payload.get("attack_tags", []), "attack_mounted_rider_directly"]}
 
     def on_action_chained(self, battle: Battle, declared_action: QueuedAction,
                           reaction: QueuedAction) -> None:
         owner = self.owner
         if (owner is None or declared_action.actor_id != owner.unit_id
-                or declared_action.action_type != "attack" or reaction.source_player_id == owner.player_id):
+                or declared_action.action_type != "attack" or reaction.source_player_id == owner.player_id
+                or declared_action.payload.get("moon_arcana_point_awarded")):
             return
+        declared_action.payload["moon_arcana_point_awarded"] = True
         self.arcana_points += 1
         battle.log_public_event(f"{owner.name} 的攻击被敌方连锁，奥义计数点变为 {self.arcana_points}。", source=owner)
 
@@ -48,7 +50,7 @@ class MoonSpiritAttackTrait(Trait):
         if target_id not in payload.get("completed_evasion_unit_ids", ()):
             return
         target = battle.units.get(target_id)
-        if not _present(target) or target.player_id == owner.player_id:
+        if not _present(target):
             return
         cell = battle.declared_cell_for_target(owner, target, {})
         if cell is None:
@@ -87,8 +89,7 @@ def _queue_arcana_strike(battle: Battle, actor: Unit, target: Unit, cells: list[
 def _arcana_strike(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
     for target_id in queued.target_unit_ids:
         target = battle.units.get(target_id)
-        if (not _present(target) or target.player_id == actor.player_id
-                or not battle.unit_hit_count_for_cells(target, queued.target_cells)):
+        if not _present(target) or not battle.unit_hit_count_for_cells(target, queued.target_cells):
             continue
         power = float(queued.payload.get("power", actor.stat("attack")))
         battle.resolve_damage(DamageContext(
@@ -108,14 +109,14 @@ class MoonArcanaSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("moon_arcana", "奥义", "每3本人轮一次；范5内单体，按奥义计数点逐次造成技能伤害并清零。",
-                         cooldown_turns=3, target_mode="enemy")
+                         cooldown_turns=3, target_mode="unit")
 
     def direct_unit_target_range(self, battle: Battle, actor: Unit,
                                  payload: dict[str, Any] | None = None) -> int:
         return 5
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.enemy_units(actor.player_id)
+        return [unit for unit in battle.all_units()
                 if _present(unit) and battle.unit_target_in_range_and_line(actor, unit, 5)
                 and battle.unit_can_be_selected(unit, actor=actor)[0]]
 
@@ -128,7 +129,7 @@ class MoonArcanaSkill(Skill):
             return False, "没有奥义计数点。"
         target_ids = {unit.unit_id for unit in self.targets(battle, actor)}
         if not target_ids:
-            return False, "范5内没有合法敌方目标。"
+            return False, "范5内没有合法目标。"
         if payload and payload.get("target_unit_id") and str(payload["target_unit_id"]) not in target_ids:
             return False, "奥义目标不合法。"
         return True, ""
@@ -155,14 +156,16 @@ class MoonArcanaSkill(Skill):
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                 "target_unit_id": unit.unit_id} for unit in self.targets(battle, actor)]
+                 "target_unit_id": unit.unit_id} for unit in self.targets(battle, actor)
+                if unit.player_id != actor.player_id]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
-        if target not in self.targets(battle, actor) or target.magic_immunity:
+        if (target is None or target.player_id == actor.player_id or target.magic_immunity
+                or target not in self.targets(battle, actor)):
             return -1000.0
         hits = max(0, _arcana_points(actor) - target.total_shields())
         damage = battle.damage_rule.calculate_damage(actor.stat("attack"), target.stat("defense"))

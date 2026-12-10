@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 from wujiang.tactical.engine.core import (
@@ -28,11 +29,12 @@ class StarSquareAttackTrait(Trait):
         if actor.position is None:
             return []
         body = battle.unit_cells(actor)
+        attack_range = actor.targeting_range()
         result: list[tuple[Position, list[Position]]] = []
         for y in range(battle.height - 2):
             for x in range(battle.width - 2):
                 anchor = Position(x, y)
-                if not any(origin.distance_to(anchor) <= actor.targeting_range()
+                if not any(origin.distance_to(anchor) <= attack_range
                            and battle.cells_are_straight_aligned(origin, anchor) for origin in body):
                     continue
                 result.append((anchor, [Position(x + dx, y + dy)
@@ -77,7 +79,7 @@ class StarSquareAttackTrait(Trait):
         if not payload or (not payload.get("cells") and not payload.get("reaction_attack")):
             return {}
         return {"attack_cells": positions_to_dict(self._area(battle, actor, payload)),
-                "area_attack": True, "single_hit_per_recipient": True,
+                "area_attack": True,
                 "attack_name": "星之罗宾普攻"}
 
     def basic_attack_preview(self, battle: Battle, actor: Unit,
@@ -100,9 +102,10 @@ class StarSquareAttackTrait(Trait):
     def ai_basic_attack_variant_payload(self, battle: Battle, actor: Unit,
                                         snapshot: dict[str, Any]) -> dict[str, Any] | None:
         best: tuple[float, Position] | None = None
+        attack = actor.stat("attack")
         for anchor, area in self._patterns(battle, actor):
             gain = sum(min(target.current_hp, battle.damage_rule.calculate_damage(
-                actor.stat("attack"), target.stat("defense")))
+                attack + battle.unit_hit_count_for_cells(target, area) - 1, target.stat("defense")))
                 for target in battle.effect_units_at_cells(area, ignore=actor)
                 if target.player_id != actor.player_id and not target.physical_immunity
                 and battle.unit_can_be_selected(target, actor=actor)[0])
@@ -118,7 +121,7 @@ class StarChallengeAura(BattleFieldEffect):
     """Enforce Robin's live 13×13 challenge at formal declaration and impact."""
 
     def __init__(self, robin_id: str) -> None:
-        super().__init__("星之挑战", "周围13×13的敌军攻技须影响星之罗宾。")
+        super().__init__("星之挑战", "周围13×13内的敌军攻击与主动技能须影响星之罗宾。")
         self.robin_id = robin_id
         self.source_unit_id = robin_id
 
@@ -150,7 +153,8 @@ class StarChallengeAura(BattleFieldEffect):
         if cells:
             affected.extend(battle.effect_units_at_cells(cells, ignore=actor))
         includes = robin in affected or bool(set(cells).intersection(battle.unit_cells(robin)))
-        has_other = any(unit is not robin for unit in affected)
+        has_other = (skill.moves_owner_on_use(battle, actor, payload)
+                     or any(unit is not robin for unit in affected))
         return includes, has_other
 
     def can_attack_target_with_payload(self, battle: Battle, actor: Unit,
@@ -168,23 +172,25 @@ class StarChallengeAura(BattleFieldEffect):
 
     def blocks_skill_payload(self, battle: Battle, actor: Unit, skill: Skill,
                              payload: dict[str, Any] | None) -> tuple[bool, str]:
-        if not self.covers(battle, actor):
+        if not skill.is_active or not self.covers(battle, actor):
             return False, ""
         if not payload and skill.target_mode != "self":
             return False, ""
         try:
+            if payload and not skill.effective_skill_for_payload(battle, actor, payload).is_active:
+                return False, ""
             includes, has_other = self._includes_robin(battle, actor, skill, payload or {})
         except (ActionError, KeyError, TypeError, ValueError):
             return False, ""  # Incomplete previews are checked at declaration.
         if skill.target_mode == "self" and not includes:
-            return True, "星之挑战：不能对罗宾以外的单位使用技能。"
+            return True, "星之挑战：不能对罗宾以外的单位使用主动技能。"
         if has_other and not includes:
-            return True, "星之挑战：技能影响其他单位时必须同时影响星之罗宾。"
+            return True, "星之挑战：主动技能影响其他单位时必须同时影响星之罗宾。"
         return False, ""
 
     def ai_requires_skill_candidate_legality(self, battle: Battle, actor: Unit,
                                              skill: Skill) -> bool:
-        return self.covers(battle, actor)
+        return skill.is_active and self.covers(battle, actor)
 
     def _impact_allowed(self, battle: Battle, source: Unit | None,
                         target: Unit, is_skill: bool) -> bool:
@@ -194,7 +200,10 @@ class StarChallengeAura(BattleFieldEffect):
         if target is robin:
             return True
         action = battle.resolving_action
-        if action is not None and action.actor_id == source.unit_id:
+        from_skill = is_skill or (action is not None and action.action_type == "skill")
+        if from_skill and not battle.resolving_active_skill_from(source):
+            return True
+        if action is not None and (action.actor_id == source.unit_id or from_skill):
             cells = action.target_cells or battle.payload_positions(action.payload, "attack_cells")
             if robin is not None and set(cells).intersection(battle.unit_cells(robin)):
                 return True
@@ -219,7 +228,7 @@ class StarChallengeAura(BattleFieldEffect):
 
 class StarChallengeTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("星之挑战", "周围13×13内敌军攻技若影响其他单位，必须同时影响本将。")
+        super().__init__("星之挑战", "周围13×13内敌军的攻击与主动技能若影响其他单位，必须同时影响本将。")
         self.field: StarChallengeAura | None = None
 
     def on_enter_battle(self, battle: Battle) -> None:
@@ -317,18 +326,35 @@ class StarJudgementSkill(Skill):
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
+        from wujiang.tactical.rooms.ai_damage_probes import probe_attack_damage_impact
+        from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
+
         try:
-            targets = self.get_target_units_for_payload(battle, actor, payload)
+            cells = self.chosen_cells(battle, actor, payload)
+            targets = battle.effect_units_at_cells(cells, ignore=actor)
         except (ActionError, KeyError, TypeError, ValueError):
             return -1000.0
         value = -22.0
         enemy_gain = False
+        attack = actor.stat("attack")
+        attack_payload = {"queued_resolution": True, "reaction_attack": True,
+                          "attack_cells": positions_to_dict(cells), "area_attack": True,
+                          "attack_tags": ["area_attack", self.code]}
         for target in targets:
             if target.physical_immunity:
                 continue
-            damage = battle.damage_rule.calculate_damage(actor.stat("attack"), target.stat("defense"))
-            hits = max(0, 3 - target.total_shields())
-            impact = min(target.current_hp, damage * hits) * 140.0 + min(3, target.total_shields()) * 12.0
+            covered_cells = battle.unit_hit_count_for_cells(target, cells)
+            shields = target.total_shields()
+            hits = max(0, 3 - shields)
+            damage = 0.0
+            if hits:
+                # Shielded strikes can clear charges without removing other damage defenses.
+                with ai_probe_rollback(battle) if shields else nullcontext():
+                    for _ in range(shields):
+                        target.consume_one_shield()
+                    damage = probe_attack_damage_impact(battle, actor, target, attack_payload,
+                                                        attack_power=attack, area_cell_hits=covered_cells).damage
+            impact = min(target.current_hp, damage * hits) * 140.0 + min(3, shields) * 12.0
             value += impact if target.player_id != actor.player_id else -1.5 * impact
             enemy_gain |= target.player_id != actor.player_id and impact > 0
         return value if enemy_gain and value > 0 else -1000.0
@@ -339,7 +365,7 @@ class StarJudgementSkill(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         queue_repeated_basic_attacks(battle, actor,
                                      cells=self.chosen_cells(battle, actor, payload),
-                                     count=3, name=self.name, code=self.code)
+                                     count=3, name=self.name, code=self.code, count_covered_cells=True)
 
 
 class StarJudgementResetTrait(Trait):
@@ -357,17 +383,11 @@ class StarJudgementResetTrait(Trait):
         skill.cooldown_remaining = 0
         battle.log_public_event(f"{owner.name} 抵住敌方攻势，重置【星的制裁】。", source=owner)
 
-    def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        owner = self.owner
-        if owner is not None and ctx.target is owner and owner.protection_shields > 0:
-            ctx.modifier_receipts.add("star_robin_protected")
-
     def on_after_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if ctx.target is self.owner and ctx.actual_damage > 0:
             self._reset(battle, ctx.source)
 
     def on_damage_cancelled(self, battle: Battle, ctx: DamageContext) -> None:
-        if (ctx.target is self.owner and ctx.shield_consumed
-                and "shield_blocked_damage" in ctx.modifier_receipts
-                and "star_robin_protected" in ctx.modifier_receipts):
+        if (ctx.target is self.owner
+                and "protection_shield_blocked_damage" in ctx.modifier_receipts):
             self._reset(battle, ctx.source)

@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
     ActionError, Battle, Position, QueuedAction, Skill, StatusEffect, Trait, Unit,
 )
 from wujiang.tactical.heroes.common import payload_direction, positions_to_dict
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS, square_around_cells
 from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
+from wujiang.tactical.prediction import direct_scoring
+
+
+_call_scoring = ContextVar("ogre_call_candidate_scoring", default=None)
 
 
 def _present(unit: Unit | None) -> bool:
@@ -27,6 +34,7 @@ class OgreHormoneStatus(StatusEffect):
 class OgreHormoneSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    offensive_skills = frozenset({"pierce", "chain_pull", "drain_mana", "ogre_eye", "ogre_tripwire", "ogre_onslaught"})
 
     def __init__(self) -> None:
         super().__init__("ogre_hormone", "激素", "费1.5魔，永久速+1，可叠加。",
@@ -39,16 +47,98 @@ class OgreHormoneSkill(Skill):
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
+    def _offense_from(self, battle: Battle, actor: Unit, destination: Position, *,
+                      baseline: dict[str, set[frozenset[str]]] | None = None) -> set[tuple[str, frozenset[str]]]:
+        from wujiang.tactical.rooms import ai
+        from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
+
+        opportunities: set[tuple[str, frozenset[str]]] = set()
+        profile = ai.difficulty_profile("standard")
+        with isolated_ids(), ai_probe_rollback(battle):
+            if destination != actor.position:
+                try:
+                    declaration = battle.build_queued_action({"type": "move", "unit_id": actor.unit_id,
+                                                               **destination.to_dict()})
+                    path = battle.payload_positions(declaration.payload, "path")
+                    movement = battle.move_unit(actor, destination, path=path or None)
+                except ActionError:
+                    return opportunities
+                if movement.cancelled or actor.position != destination or not _present(actor):
+                    return opportunities
+            actions = battle.basic_attack_action_entries(actor)
+            actions.extend(battle.skill_action_entry(actor, skill) for skill in actor.action_skills()
+                           if skill.code in self.offensive_skills)
+            for action in actions:
+                if not action["available"]:
+                    continue
+                if action["kind"] == "attack":
+                    code = "attack"
+                    candidates = ai.build_attack_candidates(battle, actor, action, profile)
+                elif action["code"] in self.offensive_skills:
+                    code = action["code"]
+                    candidates = ai.build_skill_candidates(battle, actor, action, profile, instant_only=False)
+                else:
+                    continue
+                for candidate in candidates:
+                    if candidate.score <= 0:
+                        continue
+                    try:
+                        declared = battle.build_queued_action(candidate.payload)
+                    except ActionError:
+                        continue
+                    enemies = frozenset(unit_id for unit_id in declared.target_unit_ids
+                                        if battle.units[unit_id].player_id != actor.player_id)
+                    if not enemies or (baseline is not None and
+                                       any(previous >= enemies for previous in baseline.get(code, ()))):
+                        continue
+                    opportunities.add((code, enemies))
+                    if baseline is not None:
+                        return opportunities
+        return opportunities
+
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
-        if (self.uses_this_turn or actor.current_mana < 2.5
-                or actor.remaining_normal_move_distance(battle) <= 0):
+        from wujiang.tactical.rooms import ai
+        from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
+
+        origin = actor.position
+        available_distance = actor.remaining_normal_move_distance(battle)
+        post_dose_mana = actor.current_mana - self.mana_cost_for_payload(battle, actor, payload)
+        enemies = [enemy for enemy in battle.enemy_units(actor.player_id)
+                   if _present(enemy) and battle.unit_can_be_selected(enemy, actor=actor)[0]]
+        if (origin is None or self.uses_this_turn or post_dose_mana < 1 or not enemies
+                or actor.cannot_move or actor.cannot_normal_move or available_distance <= 0):
             return -1000.0
-        now = int(actor.stat("speed")) + actor.targeting_range()
-        opened = [enemy for enemy in battle.enemy_units(actor.player_id)
-                  if _present(enemy) and battle.unit_can_be_selected(enemy, actor=actor)[0]
-                  and battle.distance_between_units(actor, enemy) == now + 1]
-        return 18.0 + min(len(opened), 2) * 7.0 if opened else -1000.0
+        baseline = [origin, *ai.ai_reachable_positions(battle, actor, max_distance=available_distance,
+                                                       use_movement_cost=True)]
+        baseline_cells = set(baseline)
+        max_offensive_distance = max(5, actor.targeting_range())
+
+        def near_enemy(cell: Position) -> bool:
+            return any(battle.unit_distance_to_cell(enemy, cell) <= max_offensive_distance for enemy in enemies)
+
+        with isolated_ids(), ai_probe_rollback(battle):
+            actor.current_mana = post_dose_mana
+            actor.add_status(OgreHormoneStatus(), source=actor)
+            boosted = ai.ai_reachable_positions(battle, actor, max_distance=actor.remaining_normal_move_distance(battle),
+                                                 use_movement_cost=True)
+            extended = [cell for cell in boosted if cell not in baseline_cells and near_enemy(cell)]
+        if not extended:
+            return -1000.0
+
+        existing: dict[str, set[frozenset[str]]] = {}
+        for cell in baseline:
+            if near_enemy(cell):
+                for code, targets in self._offense_from(battle, actor, cell):
+                    existing.setdefault(code, set()).add(targets)
+
+        with isolated_ids(), ai_probe_rollback(battle):
+            actor.current_mana = post_dose_mana
+            actor.add_status(OgreHormoneStatus(), source=actor)
+            for cell in extended:
+                if self._offense_from(battle, actor, cell, baseline=existing):
+                    return 25.0
+        return -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -165,20 +255,62 @@ class OgreCallSkill(Skill):
         return min((battle.unit_distance_to_cell(enemy, cell)
                     for enemy in battle.enemy_units(actor.player_id) if _present(enemy)), default=10**9)
 
+    @staticmethod
+    def _under_lethal_pressure(battle: Battle, ally: Unit) -> bool:
+        from wujiang.tactical.rooms.ai import r19_incoming_position_risk
+
+        if not any(_present(enemy) and not enemy.cannot_attack
+                   and battle.distance_between_units(enemy, ally) <= enemy.normal_move_distance() + enemy.targeting_range()
+                   for enemy in battle.enemy_units(ally.player_id)):
+            return False
+        risk = r19_incoming_position_risk(battle, ally, until_next_enemy_end=True)
+        return risk + 1e-9 >= 90 + 100 * ally.current_hp
+
+    def _safe_landing(self, battle: Battle, ally: Unit, cell: Position) -> bool:
+        from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
+
+        with ai_probe_rollback(battle):
+            ally.position = cell
+            return not self._under_lethal_pressure(battle, ally)
+
+    @contextmanager
+    def ai_candidate_score_scope(self, battle: Battle, actor: Unit):
+        if not direct_scoring():
+            yield
+            return
+        token = _call_scoring.set((self, battle, actor, {}))
+        try:
+            yield
+        finally:
+            _call_scoring.reset(token)
+
+    def _ally_benefit(self, battle: Battle, actor: Unit, ally: Unit) -> float:
+        before = self._nearest_enemy_distance(battle, actor, ally.position)
+        landings = self._landings(battle, actor, ally)
+        best = min(self._nearest_enemy_distance(battle, actor, cell) for cell in landings)
+        attack_window = (best <= ally.stat("speed") + ally.targeting_range()
+                         and before > ally.stat("speed") + ally.targeting_range())
+        benefit = 60 if attack_window else max(0, before - best) * 5
+        if self._under_lethal_pressure(battle, ally) and any(self._safe_landing(battle, ally, cell) for cell in landings):
+            benefit = max(90, benefit)
+        return benefit
+
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
         try:
             stat, ally = self._selection(battle, actor, payload)
         except ActionError:
             return -1000.0
-        before = self._nearest_enemy_distance(battle, actor, ally.position)
-        best = min(self._nearest_enemy_distance(battle, actor, cell)
-                   for cell in self._landings(battle, actor, ally))
-        attack_window = (best <= ally.stat("speed") + ally.targeting_range()
-                         and before > ally.stat("speed") + ally.targeting_range())
+        scope = _call_scoring.get()
+        if scope is not None and scope[:3] == (self, battle, actor):
+            benefits = scope[3]
+            if ally.unit_id not in benefits:
+                benefits[ally.unit_id] = self._ally_benefit(battle, actor, ally)
+            benefit = benefits[ally.unit_id]
+        else:
+            benefit = self._ally_benefit(battle, actor, ally)
         sacrifice = {"attack": 31, "defense": 31, "speed": 25,
                      "attack_range": 30, "mana": 18}[stat]
-        benefit = 60 if attack_window else max(0, before - best) * 5
         value = benefit - sacrifice
         return value if value > 0 else -1000.0
 
@@ -197,7 +329,8 @@ class OgreCallSkill(Skill):
         cell = Position(x, y)
         distance = self._nearest_enemy_distance(battle, actor, cell)
         access = 30 if distance <= ally.stat("speed") + ally.targeting_range() else 0
-        return access - distance * 3
+        rescue = 90 if self._under_lethal_pressure(battle, ally) and self._safe_landing(battle, ally, cell) else 0
+        return access - distance * 3 + rescue
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         try:
@@ -206,7 +339,7 @@ class OgreCallSkill(Skill):
             battle.log_public_event("召集目标或能力选择已失效。", source=actor)
             return
         checked = battle.validate_target(actor, ally, action_name=self.name,
-                                         is_skill=True, is_hostile=False)
+                                         is_skill=True, is_hostile=False, record_effect_on_validation=False)
         if checked.cancelled:
             return
         ally = checked.target
@@ -218,12 +351,15 @@ class OgreCallSkill(Skill):
         if chosen not in options:
             return
         x, y = (int(part) for part in chosen.split(",", 1))
+        destination = Position(x, y)
         try:
-            battle.move_unit(ally, Position(x, y), via_skill=True, forced=True,
-                             allow_anywhere=True, max_distance=max(battle.width, battle.height),
-                             tags={self.code, "teleport"})
+            movement = battle.move_unit(ally, destination, via_skill=True, forced=True,
+                                        allow_anywhere=True, max_distance=max(battle.width, battle.height),
+                                        tags={self.code, "teleport"})
         except ActionError:
             battle.log_public_event("召集落格已失效。", source=actor, target=ally)
+            return
+        if movement.cancelled or movement.end != destination:
             return
         actor.add_status(OgreCallSacrifice(stat), source=actor)
         if stat == "mana":
@@ -243,6 +379,11 @@ class OgreTargetSkill(Skill):
                 and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())]
 
     def selected(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> Unit:
+        if battle.is_declared_resolution(actor, payload, {"skill", "reaction_skill"}):
+            target = battle.units.get(str(payload.get("resolved_target_unit_id") or ""))
+            if _present(target) and target.player_id != actor.player_id:
+                return target
+            raise ActionError(f"{self.name}没有命中合法敌方单位。")
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
         if target not in self.targets(battle, actor):
             raise ActionError(f"{self.name}需要选择当前范内的敌方单位。")
@@ -350,13 +491,24 @@ class OgreTripwireSkill(OgreTargetSkill):
                          "每3本人轮一次；破魔且追踪回避；命中后至目标下个本人轮结束前不能移动。",
                          cooldown_turns=3, target_mode="unit")
 
-    def cannot_evade_for_payload(self, battle: Battle, actor: Unit,
-                                 payload: dict[str, Any]) -> bool:
-        return True
-
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
-        return {**super().queued_payload_metadata(battle, actor, payload), "cannot_evade": True}
+        return {**super().queued_payload_metadata(battle, actor, payload), "track_evasion_movement": True}
+
+    def redirect_queued_action(self, battle: Battle, queued: QueuedAction) -> None:
+        actor = self.owner
+        payload = queued.payload
+        if (actor is None or queued.actor_id != actor.unit_id or queued.action_type != "skill"
+                or payload.get("skill_code") != self.code or not payload.get("completed_evasion_unit_ids")):
+            return
+        target = battle.units.get(str(payload.get("target_unit_id") or ""))
+        if not _present(target) or battle.effect_recipient(target).unit_id not in payload["completed_evasion_unit_ids"]:
+            return
+        cell = battle.declared_cell_for_target(actor, target, {})
+        if cell is not None:
+            payload.update(declared_target_x=cell.x, declared_target_y=cell.y, x=cell.x, y=cell.y)
+            queued.target_cells = battle.unit_cells(target)
+            battle.log_public_event(f"{actor.name} 的绊马索追踪 {target.name} 的回避落点。", source=actor, target=target)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         try:
@@ -407,20 +559,31 @@ class OgreOnslaughtSkill(Skill):
         if actor.position is None:
             raise ActionError("猛攻施术者不在场上。")
         dx, dy = payload_direction(payload)
-        cell = Position(actor.position.x + dx, actor.position.y + dy)
-        if not battle.in_bounds(cell):
-            raise ActionError("猛攻方向超出棋盘。")
+        line = battle.line_positions(actor.position, (dx, dy), actor.targeting_range())
+        if "x" in payload or "y" in payload:
+            if payload.get("x") is None or payload.get("y") is None:
+                raise ActionError("请选择完整的猛攻坐标。")
+            cell = Position(int(payload["x"]), int(payload["y"]))
+        else:
+            cell = actor.position.offset(dx, dy)
+        if cell not in line:
+            raise ActionError("请选择当前范内且与方向一致的猛攻格。")
         return cell
 
+    def aims(self, battle: Battle, actor: Unit) -> list[tuple[Position, dict[str, int]]]:
+        if actor.position is None:
+            return []
+        reach = actor.targeting_range()
+        return [(cell, {"dx": dx, "dy": dy}) for dx, dy in ALL_DIRECTIONS
+                for cell in battle.line_positions(actor.position, (dx, dy), reach)]
+
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        cells = [Position(actor.position.x + dx, actor.position.y + dy)
-                 for dx, dy in ALL_DIRECTIONS if actor.position is not None
-                 and battle.in_bounds(Position(actor.position.x + dx, actor.position.y + dy))]
-        return {"cells": positions_to_dict(cells), "target_unit_ids": [],
+        aims = self.aims(battle, actor)
+        return {"cells": positions_to_dict([cell for cell, _ in aims]), "target_unit_ids": [],
                 "secondary_cells": [], "requires_target": True,
-                "selection": {"mode": "cell_direction", "directions": [
-                    {"dx": dx, "dy": dy, "label": f"{dx:+d},{dy:+d}"}
-                    for dx, dy in ALL_DIRECTIONS]}}
+                "selection": {"mode": "cell_direction", "directions_by_cell": {
+                    f"{cell.x},{cell.y}": [dict(direction, label=f'{direction["dx"]:+d},{direction["dy"]:+d}')]
+                    for cell, direction in aims}}}
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
@@ -436,7 +599,7 @@ class OgreOnslaughtSkill(Skill):
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if payload and payload.get("direction") is not None:
+        if payload and any(key in payload for key in ("direction", "dx", "dy", "x", "y")):
             try:
                 self.aim(battle, actor, payload)
             except (ActionError, ValueError, TypeError) as exc:
@@ -446,10 +609,8 @@ class OgreOnslaughtSkill(Skill):
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                 "x": cell.x, "y": cell.y, "direction": {"dx": dx, "dy": dy}}
-                for dx, dy in ALL_DIRECTIONS if actor.position is not None
-                for cell in [Position(actor.position.x + dx, actor.position.y + dy)]
-                if battle.in_bounds(cell)]
+                 "x": cell.x, "y": cell.y, "direction": direction}
+                for cell, direction in self.aims(battle, actor)]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
@@ -472,7 +633,10 @@ class OgreOnslaughtSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        cell = self.aim(battle, actor, payload)
+        if battle.is_declared_resolution(actor, payload, {"skill"}):
+            cell, = battle.resolving_action.target_cells
+        else:
+            cell = self.aim(battle, actor, payload)
         for index in range(1, 4):
             battle.queue_skill_effect_action(
                 actor=actor, display_name=f"猛攻第{index}击",

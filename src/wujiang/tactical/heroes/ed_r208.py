@@ -83,6 +83,7 @@ class EdAttachedStatus(StatusEffect):
     """Ed follows the host without occupying a cell, yet retains his own turn."""
 
     provided_flags = ("cannot_move", "cannot_attack", "cannot_be_targeted")
+    removes_board_presence = True
 
     def __init__(self, host_id: str) -> None:
         super().__init__("埃德附体", "作为道具附在目标身上；本人轮可解除附体。")
@@ -244,8 +245,24 @@ class EdPossessSkill(Skill):
         expected_hp_loss = host.current_hp * 0.5
         benefit = 42.0 + paid * 12.0 + (20.0 if host.player_id != actor.player_id else 0.0)
         if host.player_id == actor.player_id:
+            if self._exposes_ally_to_lethal_attack(battle, actor, host):
+                return -1000.0
             benefit -= expected_hp_loss * 60.0
         return benefit - (25.0 if actor.stat("attack") >= 3 else 0.0)
+
+    @staticmethod
+    def _exposes_ally_to_lethal_attack(battle: Battle, actor: Unit, host: Unit) -> bool:
+        if host.physical_immunity or host.total_shields() or host.direct_effects_blocked():
+            return False
+        defense = host.stat("defense")
+        for attacker in battle.enemy_units(actor.player_id):
+            if (not battle.unit_can_be_selected(attacker, actor=actor)[0]
+                    or not battle.attack_target_allowed(attacker, host)[0]):
+                continue
+            damage = battle.damage_rule.calculate_damage(attacker.stat("attack"), defense)
+            if host.current_hp / 2 <= damage < host.current_hp:
+                return True
+        return False
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -343,9 +360,23 @@ class EdDetachSkill(Skill):
         host = status.host(battle) if status else None
         if host is None:
             return -1000.0
-        nearby = sum(1 for enemy in battle.enemy_units(actor.player_id)
-                     if _present(enemy) and battle.unit_distance_to_cell(enemy, cell) <= actor.targeting_range())
-        return 18.0 + nearby * actor.stat("attack") * 7.0 - (30.0 if host.player_id == actor.player_id else 0.0)
+        score = 18.0 - (30.0 if host.player_id == actor.player_id else 0.0)
+        reach, attack = actor.targeting_range(), actor.stat("attack")
+        origins = battle.unit_cells_at(actor, cell)
+        best_hit = 0.0
+        for enemy in battle.enemy_units(actor.player_id):
+            if (enemy.physical_immunity or enemy.direct_effects_blocked() or enemy.total_shields()
+                    or not battle.unit_can_be_selected(enemy, actor=actor)[0]):
+                continue
+            if not any(origin.distance_to(target) <= reach and battle.cells_are_straight_aligned(origin, target)
+                       for origin in origins for target in battle.unit_cells(enemy)):
+                continue
+            damage = battle.damage_rule.calculate_damage(attack, enemy.stat("defense"))
+            value = min(damage, enemy.current_hp) * 30.0
+            if damage >= enemy.current_hp:
+                value += 80.0
+            best_hit = max(best_hit, value)
+        return score + best_hit
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)

@@ -8,7 +8,7 @@ from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, HealContext, Position, QueuedAction,
     Skill, StatusEffect, TargetContext, Trait, Unit,
 )
-from wujiang.tactical.heroes.common import positions_to_dict
+from wujiang.tactical.heroes.common import payload_target_unit, positions_to_dict
 from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
 
 
@@ -34,6 +34,8 @@ def selectable_units(battle: Battle, actor: Unit) -> list[Unit]:
 
 
 def payload_target(battle: Battle, actor: Unit, payload: dict[str, Any]) -> Unit:
+    if "resolved_target_unit_id" in payload:
+        return payload_target_unit(battle, payload)
     target = battle.units.get(str(payload.get("target_unit_id") or ""))
     if target not in selectable_units(battle, actor):
         raise ActionError("请选择当前范内直线可选中的单位。")
@@ -101,10 +103,13 @@ class GodDeclarationSkill(Skill):
                 return False, str(exc)
         return True, ""
 
+    def targets_for_race(self, battle: Battle, race: str) -> list[Unit]:
+        return battle.effect_units(unit for unit in battle.all_units()
+                                   if _present(unit) and unit.qualifies_as_race(race))
+
     def declared_targets(self, battle: Battle, payload: dict[str, Any]) -> list[Unit]:
         race, _, _ = self.choice(battle, payload)
-        return [unit for unit in battle.all_units()
-                if _present(unit) and unit.qualifies_as_race(race)]
+        return self.targets_for_race(battle, race)
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
@@ -117,7 +122,7 @@ class GodDeclarationSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         race, stat, delta = self.choice(battle, payload)
-        affected = self.declared_targets(battle, payload)
+        affected = self.targets_for_race(battle, race)
         landed = 0
         for unit in affected:
             checked = battle.validate_target(actor, unit, action_name=self.name, is_skill=True,
@@ -147,9 +152,7 @@ class GodDeclarationSkill(Skill):
             return -1000.0
         weight = {"attack": 23.0, "defense": 20.0, "speed": 16.0, "attack_range": 14.0}[stat]
         value = 0.0
-        for unit in battle.all_units():
-            if not _present(unit) or not unit.qualifies_as_race(race):
-                continue
+        for unit in self.targets_for_race(battle, race):
             if (unit.player_id != actor.player_id and
                     (unit.magic_immunity or unit.total_shields() > 0 or
                      unit.dodge_charges > 0 or unit.cannot_be_targeted)):
@@ -285,10 +288,11 @@ class ThornCurseSkill(Skill):
                          max_uses_per_turn=1, target_mode="self")
 
     def cells(self, battle: Battle, actor: Unit) -> list[Position]:
+        body = set(battle.unit_cells(actor))
         return sorted({origin.offset(dx, dy)
-                       for origin in battle.unit_cells(actor)
+                       for origin in body
                        for dx in (-1, 0, 1) for dy in (-1, 0, 1)
-                       if (dx or dy) and battle.in_bounds(origin.offset(dx, dy))},
+                       if (dx or dy) and battle.in_bounds(origin.offset(dx, dy))} - body,
                       key=lambda cell: (cell.y, cell.x))
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -436,9 +440,10 @@ class PenitentShackleSkill(Skill):
                      if unit is not target and _present(unit)]
         thorn_net = sum((1 if unit.player_id != target.player_id else -1.5) * 55
                         for unit in neighbors)
+        thorn_value = max(0.0, thorn_net)
         speed_cost = min(2.0, max(0.0, target.stat("speed") - 1)) * 16.0
-        return (thorn_net - speed_cost if target.player_id == actor.player_id
-                else speed_cost - thorn_net) - 8.0
+        return (thorn_value - speed_cost if target.player_id == actor.player_id
+                else speed_cost - thorn_value) - 8.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)

@@ -7,10 +7,15 @@ from typing import Any
 from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, Position, QueuedAction, Skill, StatusEffect, Trait, Unit,
 )
+from wujiang.tactical.engine.geometry import clipped_rectangle_coordinates
 from wujiang.tactical.heroes.ai_candidate_plan import SkillCandidatePlan
-from wujiang.tactical.heroes.common import payload_direction, payload_position, positions_to_dict
+from wujiang.tactical.heroes.common import (
+    match_payload_pattern, pattern_selection_preview, payload_cells, payload_direction, payload_position,
+    positions_to_dict,
+)
+from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS
-from wujiang.tactical.prediction import direct_scoring
+from wujiang.tactical.prediction import direct_scoring, reaction_probe_active
 
 
 def _present(unit: Unit | None) -> bool:
@@ -43,7 +48,7 @@ class MoonFlashStatus(StatusEffect):
                                        payload: dict[str, Any]) -> bool:
         if actor is not self.owner:
             return True
-        if direct_scoring() or getattr(battle, "_ai_probe_active", False):
+        if direct_scoring() or reaction_probe_active() or getattr(battle, "_ai_probe_active", False):
             return True
         succeeds = battle.roll_chance(0.5, action_name="闪光弹普攻有效判定",
                                       beneficiary_player_id=actor.player_id)
@@ -89,8 +94,7 @@ class MoonBeastTrait(Trait):
                 for y in range(min(cell.y for cell in own_cells) - 1,
                                max(cell.y for cell in own_cells) + 2)
                 if battle.in_bounds(Position(x, y)) and Position(x, y) not in own_cells]
-        targets = [unit for unit in battle.effect_units_at_cells(ring, ignore=owner)
-                   if unit.player_id != owner.player_id]
+        targets = battle.effect_units_at_cells(ring, ignore=owner)
         if not targets:
             return
         battle.queue_skill_effect_action(
@@ -103,9 +107,10 @@ class MoonBeastTrait(Trait):
 
     @staticmethod
     def resolve_last_stand(battle: Battle, owner: Unit, queued: QueuedAction) -> None:
+        occupants = {unit.unit_id: unit for unit in battle.effect_units_at_cells(queued.target_cells, ignore=owner)}
         for target_id in queued.target_unit_ids:
-            target = battle.units.get(target_id)
-            if _present(target) and target.player_id != owner.player_id:
+            target = occupants.get(target_id)
+            if _present(target):
                 battle.resolve_damage(DamageContext(
                     source=owner, target=target,
                     attack_power=float(queued.payload["attack_power"]),
@@ -201,8 +206,21 @@ class MoonPulseSkill(MoonAreaSkill):
         targets = self.get_target_units_for_payload(battle, actor, payload)
         reset = (actor.attacks_used * 18.0 +
                  (12.0 if actor.move_used or actor.normal_move_actions_used else 0.0))
-        return sum((55.0 if unit.player_id != actor.player_id else -80.0)
-                   for unit in targets) + reset - 8.0
+        score = reset - 8.0
+        power = actor.stat("attack")
+        for target in targets:
+            if target.magic_immunity:
+                continue
+            hostile = target.player_id != actor.player_id
+            if hostile and (target.total_shields() or target.dodge_charges):
+                score += 15.0
+                continue
+            damage = battle.damage_rule.calculate_damage(power, target.stat("defense"))
+            impact = min(target.current_hp, damage) * 100.0
+            if damage >= target.current_hp:
+                impact += 90.0
+            score += impact if hostile else -1.4 * impact
+        return score
 
     def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,
                                   payload: dict[str, Any], targets: list[Unit] | None = None,
@@ -229,31 +247,32 @@ class MoonFlashSkill(MoonAreaSkill):
                                           score_shortlist=True)
 
     def __init__(self) -> None:
-        super().__init__("moon_flash", "闪光弹", "一回合一次，选3×3区域使双方攻速各-1、普攻一半失效，持续三本人轮。",
+        super().__init__("moon_flash", "闪光弹", "一回合一次，远程逐格选3×3区域使双方攻速各-1、普攻一半失效，持续三本人轮。",
                          max_uses_per_turn=1, target_mode="cell")
 
-    def anchors(self, battle: Battle, actor: Unit) -> list[Position]:
-        if actor.position is None:
-            return []
-        origins = battle.unit_cells(actor)
-        return [Position(x, y) for x in range(battle.width - 2) for y in range(battle.height - 2)
-                if any(origin.distance_to(Position(x, y)) <= actor.targeting_range()
-                       for origin in origins)]
-
     def cells(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Position]:
-        anchor = payload_position(payload)
-        if anchor not in self.anchors(battle, actor):
-            raise ActionError("闪光弹需选择范内且完整位于场上的3×3左上角。")
-        return [anchor.offset(dx, dy) for dx in range(3) for dy in range(3)]
+        if "cells" not in payload:
+            # Keep the complete 3×3 anchor payload used by older actions.
+            anchor = payload_position(payload)
+            payload = {"cells": positions_to_dict([anchor.offset(dx, dy) for dx in range(3) for dy in range(3)])}
+        chosen = payload_cells(payload)
+        signature = tuple(sorted((cell.x, cell.y) for cell in chosen))
+        shape = clipped_rectangle_coordinates(battle.width, battle.height, 3, 3, selection=signature)
+        if shape is None:
+            return match_payload_pattern(payload, remote_rectangle_patterns(battle, actor, 3, 3))
+        reach = actor.targeting_range()
+        if not shape or not any(battle.unit_distance_to_cell(actor, cell) <= reach for cell in chosen):
+            raise ActionError("闪光弹需要完整的3×3区域或棋边截断区域，且至少一格在范内。")
+        return [Position(x, y) for x, y in signature]
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if not self.anchors(battle, actor):
-            return False, "没有完整的3×3区域。"
-        if payload is not None and "x" in payload:
+        if actor.position is None:
+            return False, "月面兽不在场上。"
+        if payload is not None and any(field in payload for field in ("cells", "x", "y")):
             try:
                 self.cells(battle, actor, payload)
             except (ActionError, TypeError, ValueError):
@@ -261,15 +280,16 @@ class MoonFlashSkill(MoonAreaSkill):
         return True, ""
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        anchors = self.anchors(battle, actor)
-        return {"cells": positions_to_dict(anchors), "target_unit_ids": [],
-                "secondary_cells": [], "requires_target": True,
-                "selection": {"mode": "cell", "prompt": "选择3×3区域的左上角。"}}
+        preview = pattern_selection_preview(remote_rectangle_patterns(battle, actor, 3, 3))
+        return preview | {"target_unit_ids": [], "secondary_cells": [], "requires_target": True}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                 "x": cell.x, "y": cell.y} for cell in self.anchors(battle, actor)]
+        patterns = action.get("preview", {}).get("selection", {}).get("patterns")
+        if patterns is None:
+            patterns = [positions_to_dict(pattern) for pattern in remote_rectangle_patterns(battle, actor, 3, 3)]
+        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code, "cells": cells}
+                for cells in patterns]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)

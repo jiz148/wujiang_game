@@ -139,11 +139,25 @@ class WallGhostMazeSkill(Skill):
 
     @staticmethod
     def _exits(battle: Battle, unit: Unit) -> list[Position]:
-        if unit.position is None or unit.cannot_move or unit.stat("speed") <= 0:
+        if unit.position is None or unit.cannot_move or unit.cannot_normal_move:
             return []
+        distance = unit.normal_move_distance()
+        if distance <= 0:
+            return []
+        components = tuple(unit.iter_components())
+        if any(not effect.can_use_normal_move(battle, unit)[0] for effect in (*components, *battle.field_effects)):
+            return []
+        # For units that can traverse the new walls, a valid endpoint can
+        # lie beyond a neighbor where the unit cannot stop.
+        if battle.unit_passes_through_units(unit) or any(
+                component.allows_normal_terrain_traversal(battle, unit) for component in components):
+            return [cell for cell in battle.reachable_positions(unit, max_distance=distance, use_movement_cost=True)
+                    if all(component.normal_move_destination_allowed(battle, unit, cell) for component in components)]
         return [cell for cell in battle.neighbors(unit.position)
                 if battle.terrain_step_allowed(unit, unit.position, cell)
-                and battle.can_place_unit(unit, cell, ignore=unit, mover=unit)]
+                and battle.normal_movement_step_cost(unit, unit.position, cell) <= distance
+                and battle.can_place_unit(unit, cell, ignore=unit, mover=unit)
+                and all(component.normal_move_destination_allowed(battle, unit, cell) for component in components)]
 
     def _exit_footprints(self, battle: Battle) -> list[list[set[Position]]]:
         result = []
