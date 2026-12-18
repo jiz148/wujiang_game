@@ -133,6 +133,7 @@ class AncientOrcBondAudit(MirrorCommonAudit):
         self.advance(board, enemy)
         enemy.current_mana = 1.5
         self.assertEqual(enemy.stat('attack'), 6)
+        orc.base_stats.defense = enemy.stat('attack') - 1
         incoming = self.skill(enemy, 'pierce', cells=[orc.position.to_dict(), dict(x=4, y=5)])
         self.save_board(board, enemy, '勇者一级为双方通用减伤。兽人返还普攻，土降低攻击且不叠加。',
                         sponsors=[unit.hero_code for unit in sponsors], mitigation_seeds=[0, 4])
@@ -155,8 +156,10 @@ class AncientOrcBondAudit(MirrorCommonAudit):
 
         no_proc = defend(self.restore(), 0, guard_succeeds=False)
         reduced = defend(board, 4, guard_succeeds=True)
-        self.assertGreater(no_proc, 0)
-        self.assertEqual(reduced, max(0, no_proc - 1))
+        power, defense = enemy.stat('attack'), orc.stat('defense')
+        self.assertEqual(no_proc, board.damage_rule.calculate_damage(power, defense))
+        self.assertEqual(reduced, board.damage_rule.calculate_damage(power - 1, defense))
+        self.assertLess(reduced, no_proc)
         self.advance(board, orc)
         self.assertEqual(enemy.stat('attack'), 7)
         atomic_json(Path('outcome.json'), dict(active=active, real_attacks=2, attack_debuff=1,

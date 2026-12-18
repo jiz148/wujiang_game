@@ -68,7 +68,7 @@ class R156Completion(unittest.TestCase):
 
         def capture(ctx):
             if ctx.action_name == "奈落陷阱":
-                seen.append((ctx.source.unit_id, ctx.ignore_shield, ctx.raw_damage))
+                seen.append((ctx.source.unit_id, ctx.ignore_shield, ctx.attack_power, ctx.raw_damage))
             return original(ctx)
 
         battle.resolve_damage = capture
@@ -76,7 +76,7 @@ class R156Completion(unittest.TestCase):
         battle.perform_action({"type": "end_turn"})
         self.settle(battle)
         self.assertTrue(seen)
-        self.assertEqual({(trap.trap_source.unit_id, True, actor.stat("attack"))}, set(seen))
+        self.assertEqual({(trap.trap_source.unit_id, True, actor.stat("attack"), None)}, set(seen))
         self.assertLess(enemy.current_hp, enemy.max_health)
         self.assertFalse(any(isinstance(effect, HisokaNarakaTrap) for effect in battle.field_effects))
 

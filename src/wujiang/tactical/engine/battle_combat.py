@@ -35,6 +35,55 @@ class BattleCombatMixin:
             return substitute
         return None
 
+    def prepare_lethal_loss(self, ctx: DamageContext, old_hp: float) -> tuple[float, list[BattleComponent]]:
+        """Check survival once for a lethal loss, including a newly lethal increase."""
+        from wujiang.tactical.engine.core import direct_scoring
+
+        retained = []
+        protectors = []
+        certain_survival = False
+        for component in self.components_for(ctx.target):
+            previous_probability = ctx.forecast_kill_probability
+            value = component.lethal_damage_remaining_hp(self, ctx)
+            if value is not None:
+                retained.append(value)
+                protectors.append(component)
+                certain_survival |= ctx.forecast_kill_probability == previous_probability
+        if certain_survival and direct_scoring():
+            ctx.forecast_kill_probability = 0.0
+        if retained:
+            remaining_hp = min(old_hp, max(0.0, max(retained)))
+            ctx.raw_damage = max(0.0, old_hp - remaining_hp)
+        if (not ctx.preview_lethal and ctx.raw_damage >= old_hp
+                and self.lethal_damage_substitute(ctx) is not None):
+            old_hp = ctx.target.current_hp
+            if ctx.target.is_clone:
+                ctx.raw_damage = max(ctx.raw_damage, float(old_hp))
+                ctx.destroyed_as_clone = True
+                ctx.modifier_receipts.add("substituted_clone_destruction")
+        return old_hp, protectors
+
+    def apply_resolved_hp_loss(self, ctx: DamageContext, old_hp: float) -> float:
+        """Apply a resolved amount to the original health pool without a new hit."""
+        if ctx.original_hp is None:
+            ctx.original_hp = old_hp
+        applied = next((value for component in self.components_for(ctx.target)
+                        if (value := component.apply_context_damage(self, ctx)) is not None), None)
+        if applied is None:
+            ctx.target.take_damage_fraction(ctx.raw_damage)
+            applied = old_hp - ctx.target.current_hp
+        ctx.actual_damage = round(max(0.0, applied), 4)
+        return ctx.actual_damage
+
+    def notify_confirmed_destruction(self, ctx: DamageContext) -> None:
+        if ctx.target.alive or ctx.source is None:
+            return
+        ctx.target._destroying_source_unit_id = ctx.source.unit_id
+        for component in self.components_for(ctx.source):
+            hook = getattr(component, "on_confirmed_damage_destruction", None)
+            if callable(hook):
+                hook(self, ctx)
+
     def resolve_damage(self, ctx: DamageContext) -> DamageContext:
         from wujiang.tactical.engine.core import (
             direct_scoring,
@@ -49,7 +98,13 @@ class BattleCombatMixin:
                 ctx.declared_source_attack = queued.payload.get("declared_source_attack")
             ctx.source = self.selected_skill_effect_source(ctx.source)
         guard_damage(self, ctx)
-        if direct_scoring() and not hasattr(ctx, "forecast_hit_probability"):
+        # Saved contexts may predate the original-hit health and preview fields.
+        ctx.original_hp = None
+        ctx.field_hp_loss_multiplier = 1.0
+        ctx.hit_power_resolver = None
+        if not hasattr(ctx, "preview_lethal"):
+            ctx.preview_lethal = False
+        if not hasattr(ctx, "forecast_hit_probability"):
             # Saved reaction checkpoints may predate these scoring-only slots.
             ctx.forecast_hit_probability = 1.0
             ctx.forecast_attack_changes = ctx.forecast_damage_rows = None
@@ -89,6 +144,7 @@ class BattleCombatMixin:
             resolve_hit_defenses = not getattr(ctx, "hit_defenses_resolved", False)
 
             def notify_cancelled() -> None:
+                ctx.hit_power_resolver = None
                 for effect in list(self.field_effects):
                     effect.on_damage_cancelled(self, ctx)
                 if ctx.source is not None:
@@ -96,15 +152,6 @@ class BattleCombatMixin:
                         component.on_damage_cancelled(self, ctx)
                 for component in self.components_for(ctx.target):
                     component.on_damage_cancelled(self, ctx)
-
-            def notify_confirmed_destruction() -> None:
-                if ctx.target.alive or ctx.source is None:
-                    return
-                ctx.target._destroying_source_unit_id = ctx.source.unit_id
-                for component in self.components_for(ctx.source):
-                    hook = getattr(component, "on_confirmed_damage_destruction", None)
-                    if callable(hook):
-                        hook(self, ctx)
 
             for effect in list(self.field_effects):
                 effect.on_before_damage(self, ctx)
@@ -190,7 +237,7 @@ class BattleCombatMixin:
                     ctx.protection_broken = protection_before > 0 and ctx.target.protection_shields == 0
                     self.record_shield_break_summary(ctx.source, ctx.target, ctx.action_name)
                     if ctx.raw_damage is None:
-                        ctx.attack_power = max(0.0, ctx.attack_power - 1)
+                        ctx.adjust_damage_power(-1)
                     self.emit_defense_visual_event(
                         source=ctx.source,
                         target=ctx.target,
@@ -234,6 +281,11 @@ class BattleCombatMixin:
                 self.log_public_event(ctx.reason, source=ctx.source, target=ctx.target)
                 notify_cancelled()
                 return ctx
+            # Only a connected hit gets a roll. Resolve its base before any
+            # final modifiers with a power floor are applied.
+            if ctx.hit_power_resolver is not None:
+                resolver, ctx.hit_power_resolver = ctx.hit_power_resolver, None
+                resolver(self, ctx)
             for component in self.components_for(ctx.target):
                 component.on_final_damage(self, ctx)
             if ctx.source is not None and ctx.source is not ctx.target:
@@ -273,12 +325,13 @@ class BattleCombatMixin:
                         hook(self, ctx)
                 for component in self.components_for(ctx.target):
                     component.on_after_damage(self, ctx)
-                notify_confirmed_destruction()
+                self.notify_confirmed_destruction(ctx)
                 self.cleanup_dead_units()
                 return ctx
             defense = ctx.defense_override if ctx.defense_override is not None else ctx.target.stat("defense")
+            ctx.resolved_defense = defense
             ctx.raw_damage_was_explicit = ctx.raw_damage is not None
-            if direct_scoring():
+            if direct_scoring() or (ctx.forecast_attack_changes and getattr(self, "_ai_probe_active", False)):
                 from wujiang.tactical.direct_expectation import damage_amount as expected_damage_amount
                 damage_amount = expected_damage_amount(self, ctx, defense)
             else:
@@ -323,30 +376,7 @@ class BattleCombatMixin:
             old_hp = next((value for component in self.components_for(ctx.target)
                            if (value := component.context_health(ctx)) is not None), ctx.target.current_hp)
             if ctx.raw_damage >= old_hp and old_hp > 0:
-                if direct_scoring():
-                    retained = []
-                    certain_survival = False
-                    for component in self.components_for(ctx.target):
-                        previous_probability = ctx.forecast_kill_probability
-                        value = component.lethal_damage_remaining_hp(self, ctx)
-                        if value is not None:
-                            retained.append(value)
-                            certain_survival |= ctx.forecast_kill_probability == previous_probability
-                    if certain_survival:
-                        ctx.forecast_kill_probability = 0.0
-                else:
-                    retained = [value for component in self.components_for(ctx.target)
-                                if (value := component.lethal_damage_remaining_hp(self, ctx)) is not None]
-                if retained:
-                    remaining_hp = min(old_hp, max(0.0, max(retained)))
-                    ctx.raw_damage = max(0.0, old_hp - remaining_hp)
-            if ctx.raw_damage >= old_hp and old_hp > 0 and "lethal_recipient_replaced" not in ctx.modifier_receipts:
-                if self.lethal_damage_substitute(ctx) is not None:
-                    old_hp = ctx.target.current_hp
-                    if ctx.target.is_clone:
-                        ctx.raw_damage = max(ctx.raw_damage, float(old_hp))
-                        ctx.destroyed_as_clone = True
-                        ctx.modifier_receipts.add("substituted_clone_destruction")
+                old_hp, _ = self.prepare_lethal_loss(ctx, old_hp)
             if ctx.raw_damage > 0:
                 for effect in list(self.field_effects):
                     effect.on_final_hp_loss(self, ctx)
@@ -356,14 +386,7 @@ class BattleCombatMixin:
                 if ctx.raw_damage > 0:
                     for component in self.components_for(ctx.target):
                         component.on_final_hp_loss(self, ctx)
-            applied = next((value for component in self.components_for(ctx.target)
-                            if (value := component.apply_context_damage(self, ctx)) is not None), None)
-            if applied is None:
-                ctx.target.take_damage_fraction(ctx.raw_damage)
-                actual_damage = round(max(0.0, old_hp - ctx.target.current_hp), 4)
-            else:
-                actual_damage = round(max(0.0, applied), 4)
-            ctx.actual_damage = actual_damage
+            actual_damage = self.apply_resolved_hp_loss(ctx, old_hp)
             if actual_damage > 0 and getattr(self, "_damage_probe_target_unit_id", None) == ctx.target.unit_id:
                 self._damage_probe_hit = True
             if direct_scoring():
@@ -398,7 +421,7 @@ class BattleCombatMixin:
             if not ctx.target.alive:
                 ctx.target._hell_death_from_damage = bool(ctx.is_skill and not ctx.from_field_effect)
                 self.record_defeat_summary(ctx.source, ctx.target, ctx.action_name)
-            notify_confirmed_destruction()
+            self.notify_confirmed_destruction(ctx)
             self.cleanup_dead_units()
             if direct_scoring():
                 from wujiang.tactical.direct_expectation import finish_damage_expectation

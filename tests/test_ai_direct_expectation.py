@@ -93,6 +93,87 @@ class DirectExpectationBehaviorTests(unittest.TestCase):
         with ai.ai_enemy_view(battle, 1), ai.ai_probe_rollback(battle):
             self.assertAlmostEqual(self.hit(battle, actor, target, power=3).actual_damage, expected)
 
+    def test_role_synergies_adjust_power_before_defense_and_leave_hp_fractions_alone(self):
+        for role, tier, skill, change in (("勇者", 1, True, -1), ("狂战", 1, False, -1),
+                                          ("骑士", 1, False, -1), ("贤者", 1, True, -1),
+                                          ("弓箭", 2, False, 1), ("法师", 1, True, 1)):
+            with self.subTest(role=role):
+                battle, actor, target = self.fixture()
+                actor.base_stats.attack_range = 3
+                target.position = Position(5, 2)
+                target.base_stats.defense = 3
+                target.max_health, target.current_hp = 5, 4
+                owner = actor if change > 0 else target
+                owner.add_status(SynergyStatus("role", role, tier))
+                with mock.patch.object(battle, "roll_chance", return_value=True) as roll:
+                    hit = self.hit(battle, actor, target, power=3, skill=skill)
+                    self.assertEqual(hit.attack_power, 3 + change)
+                    self.assertEqual(hit.actual_damage, battle.damage_rule.calculate_damage(3 + change, 3))
+                    fraction = self.hit(battle, actor, target, power=3, raw=.25, skill=skill)
+                    self.assertEqual(fraction.actual_damage, .25)
+                    self.assertEqual(roll.call_count, 0 if role == "贤者" else 1)
+
+    def test_sage_reduces_wounded_heroes_only_and_never_raises_power_to_one(self):
+        battle, actor, target = self.fixture()
+        target.max_health = target.current_hp = 4
+        target.base_stats.defense = 4
+        target.add_status(SynergyStatus("role", "贤者", 1))
+        self.assertEqual(self.hit(battle, actor, target, power=2).attack_power, 2)
+        for power in (0, .5, 1, 1.5, 2):
+            self.assertEqual(self.hit(battle, actor, target, power=power).attack_power, min(power, 1))
+
+    def test_synergy_probes_average_combined_damage_outcomes_without_rolling(self):
+        for direct in (False, True):
+            with self.subTest(direct=direct), ExitStack() as stack:
+                battle, actor, target = self.fixture()
+                target.base_stats.defense = 3
+                target.max_health = target.current_hp = 4
+                actor.add_status(SynergyStatus("role", "法师", 1))
+                target.add_status(SynergyStatus("role", "勇者", 1))
+                if direct:
+                    stack.enter_context(ai.ai_enemy_view(battle, 1))
+                stack.enter_context(ai.ai_probe_rollback(battle))
+                stack.enter_context(mock.patch.object(battle, "roll_chance", side_effect=AssertionError("live coin")))
+                hit = self.hit(battle, actor, target, power=3, skill=True)
+                expected = sum(battle.damage_rule.calculate_damage(p, 3) for p in (2, 3, 3, 4)) / 4
+                self.assertAlmostEqual(hit.actual_damage, expected)
+                # Half of power-one hits are reduced to zero and never trigger the bonus.
+                weak = self.hit(battle, actor, target, power=1, skill=True)
+                expected = sum(battle.damage_rule.calculate_damage(p, 3) for p in (0, 0, 1, 2)) / 4
+                self.assertAlmostEqual(weak.actual_damage, round(expected, 4))
+
+    def test_dart_probes_convert_each_die_face_to_hp_loss_without_live_rolls(self):
+        from wujiang.tactical.heroes.dart_thrower import DartRandomDamageTrait
+
+        battle, actor, target = self.fixture()
+        actor.traits.append(DartRandomDamageTrait().bind(actor))
+        target.base_stats.defense = 4
+        target.max_health = target.current_hp = 4
+        with ai.ai_enemy_view(battle, 1), ai.ai_probe_rollback(battle), \
+                mock.patch.object(battle, "roll_die", side_effect=AssertionError("live die")):
+            result = self.hit(battle, actor, target, power=actor.stat("attack"))
+            expected = sum(battle.damage_rule.calculate_damage(face, 4) for face in range(1, 7)) / 6
+            self.assertAlmostEqual(result.actual_damage, round(expected, 4))
+
+    def test_dart_roll_precedes_the_sage_power_floor(self):
+        from wujiang.tactical.heroes.dart_thrower import DartRandomDamageTrait
+
+        battle, actor, target = self.fixture()
+        actor.base_stats.attack = 1
+        actor.traits.append(DartRandomDamageTrait().bind(actor))
+        target.add_status(SynergyStatus("role", "贤者", 1))
+        target.base_stats.defense = 4
+        target.max_health, target.current_hp = 5, 4
+        with mock.patch.object(battle, "roll_die", return_value=5) as roll:
+            hit = self.hit(battle, actor, target, power=1)
+            roll.assert_called_once()
+        self.assertEqual((hit.attack_power, hit.actual_damage), (4, .5))
+        with ai.ai_enemy_view(battle, 1), ai.ai_probe_rollback(battle):
+            hit = self.hit(battle, actor, target, power=1)
+            expected = sum(battle.damage_rule.calculate_damage(max(1, face - 1), 4)
+                           for face in range(1, 7)) / 6
+            self.assertAlmostEqual(hit.actual_damage, round(expected, 4))
+
     def test_local_lethal_bonus_uses_probability_instead_of_treating_mean_damage_as_a_kill(self):
         battle, actor, target = self.fixture()
         target.current_hp = .4
@@ -202,6 +283,37 @@ class DirectExpectationBehaviorTests(unittest.TestCase):
             skill.execute(battle, actor, {})
             self.assertEqual(actor.get_status("叹号计数点").points, 3.5)
 
+    def test_corn_bomb_reaction_probe_uses_mean_duration_without_rolling(self):
+        battle = Battle(width=12, height=10)
+        actor = create_hero("excel_r189", 1)
+        target, second = create_hero("excel_r276", 2), create_hero("bard", 2)
+        for unit, x in ((actor, 2), (target, 4), (second, 5)):
+            battle.add_unit(unit, Position(x, 2))
+        battle.configure_turn_order([actor.unit_id, target.unit_id, second.unit_id])
+        battle.start_current_turn()
+        second.shields = 1
+        skill = actor.get_skill("corn_bomb")
+        cells = next(area for area in skill.patterns(battle, actor)
+                     if target.position in area and second.position in area)
+        queued = battle.build_queued_action({"type": "skill", "unit_id": actor.unit_id,
+            "skill_code": skill.code, "cells": [cell.to_dict() for cell in cells]})
+        before = pickle.dumps(battle), random.getstate()
+        observations = []
+        with prediction.prediction_observer(observations.append), ai.ai_enemy_view(battle, 2):
+            with mock.patch.object(Battle, "roll_die", side_effect=AssertionError("rolled during AI scoring")):
+                ai.r21_queued_loss(battle, target, queued)
+                dismiss = target.get_skill("goblin_dismiss")
+                self.assertEqual(dismiss.ai_lightweight_reaction_score(battle, target, queued, {}), 35.0)
+                with ai.ai_probe_rollback(battle):
+                    battle.resolve_queued_action(queued)
+                    self.assertEqual(second.shields, 0)
+                    for recipient in (target, second):
+                        self.assertEqual(recipient.get_status("玉米炸弹禁移").duration, 7)
+                    self.assertFalse(any("玉米炸弹】公开掷得" in line for line in battle.logs))
+        self.assertEqual((pickle.dumps(battle), random.getstate()), before)
+        self.assertEqual(observations[0]["statistics"].get("unhandled_direct_random_calls", 0), 0)
+        self.assertEqual(observations[0]["statistics"].get("probability_forks", 0), 0)
+
     def test_unhandled_random_draw_is_visible_and_never_selects_a_fixed_outcome(self):
         battle, _, _ = self.fixture()
         observations = []
@@ -210,6 +322,44 @@ class DirectExpectationBehaviorTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "explicit expected contribution"):
                     prediction.random.random()
         self.assertEqual(observations[0]["statistics"]["unhandled_direct_random_calls"], 1)
+
+    def test_ancient_magnitude_reaction_probe_averages_damage_per_face_after_shield(self):
+        battle = Battle(width=12, height=10)
+        actor = create_hero("excel_r236", 1)
+        target = create_hero("excel_r276", 2)
+        battle.add_unit(actor, Position(3, 3))
+        battle.add_unit(target, Position(2, 3))
+        battle.configure_turn_order([actor.unit_id, target.unit_id])
+        battle.start_current_turn()
+        target.shields = 1
+        target.max_health = target.current_hp = 4
+        queued = battle.build_queued_action({"type": "skill", "unit_id": actor.unit_id,
+                                             "skill_code": "ancient_magnitude"})
+        self.assertIn(target.unit_id, queued.target_unit_ids)
+        before = pickle.dumps(battle), random.getstate()
+        expected = sum(battle.damage_rule.calculate_damage(face - 1, target.stat("defense"))
+                       for face in range(1, 7)) / 6
+        with ai.ai_enemy_view(battle, 2):
+            ai.r21_queued_loss(battle, target, queued)
+            with ai.ai_probe_rollback(battle):
+                battle.resolve_queued_action(queued)
+                self.assertEqual(target.current_hp, 4)
+                followup = battle.pending_followup_actions.popleft()
+                battle.resolve_queued_action(followup)
+                self.assertAlmostEqual(4 - target.current_hp, expected, places=4)
+                self.assertEqual(target.shields, 0)
+        self.assertEqual((pickle.dumps(battle), random.getstate()), before)
+
+        # A reaction to a publicly rolled follow-up must use the known face.
+        with mock.patch.object(Battle, "roll_die", return_value=1) as die:
+            battle.resolve_queued_action(queued)
+            die.assert_called_once()
+        known = battle.pending_followup_actions.popleft()
+        self.assertEqual(known.payload["r236_magnitude_die"], 1)
+        with ai.ai_enemy_view(battle, 2), ai.ai_probe_rollback(battle):
+            battle.resolve_queued_action(known)
+            self.assertEqual((target.current_hp, target.shields), (4, 0))
+        self.assertEqual((target.current_hp, target.shields), (4, 1))
 
     def test_dice_multihit_uses_six_numeric_terms_without_replaying_the_battle(self):
         from wujiang.tactical.heroes.fisher_garden_demon import BlackNightShadowSkill

@@ -115,7 +115,7 @@ class AbyssTrojanSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("abyss_trojan", "特洛伊",
-                         "清空当前新能源点数，按点数对紧邻一周的双方单位分别造成固定技能伤。",
+                         "清空当前新能源点数，以点数为攻，对紧邻一周的双方单位分别造成技能伤害。",
                          target_mode="self")
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
@@ -151,8 +151,8 @@ class AbyssTrojanSkill(Skill):
         for target in self.targets(battle, actor):
             if target.magic_immunity:
                 continue
-            harm = (18.0 if target.total_shields() else
-                    min(target.current_hp, points) * 100.0)
+            damage = battle.damage_rule.calculate_damage(points, target.stat("defense"))
+            harm = 18.0 if target.total_shields() else min(target.current_hp, damage) * 100.0
             value += harm if target.player_id != actor.player_id else -harm * 1.6
         return value
 
@@ -178,7 +178,7 @@ class AbyssTrojanSkill(Skill):
         for target in self.targets(battle, actor):
             battle.queue_skill_effect_action(
                 actor=actor, display_name=self.name, effect_code=self.code,
-                payload={"target_unit_id": target.unit_id, "damage": points},
+                payload={"target_unit_id": target.unit_id, "attack_power": points},
                 target_units=[target], target_cells=battle.unit_cells(target),
                 include_cell_units=False, hostile=target.player_id != actor.player_id,
                 effect_resolver=self._resolve_hit)
@@ -189,9 +189,10 @@ class AbyssTrojanSkill(Skill):
         target = battle.units.get(str(queued.payload.get("target_unit_id") or ""))
         if not _present(target):
             return
+        power = queued.payload.get("attack_power", queued.payload.get("damage"))
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, raw_damage=float(queued.payload["damage"]),
-            attack_power=0, is_skill=True, action_name="特洛伊", tags={"skill", "abyss_trojan"}))
+            source=actor, target=target, attack_power=float(power),
+            is_skill=True, action_name="特洛伊", tags={"skill", "abyss_trojan"}))
 
 
 class AbyssPursuitSlow(StatusEffect):

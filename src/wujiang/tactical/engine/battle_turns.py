@@ -31,8 +31,13 @@ class BattleTurnMixin:
         self.initial_hero_count = command_count
         configured_limit = int(getattr(self, "turn_timeout_limit", 0) or 0)
         self.turn_timeout_limit = configured_limit if configured_limit > 0 else DEFAULT_HERO_TURN_LIMIT
-        if int(getattr(self, "turn_timeout_winner", 0) or 0) not in {1, 2}:
-            self.turn_timeout_winner = 2
+        teams = tuple(sorted({unit.player_id for unit in self.all_units()}))
+        if len(teams) >= 2 and teams != self.team_ids:
+            self.team_ids = teams
+        if len(self.team_ids) > 2:
+            self.turn_timeout_winner = 0
+        elif int(getattr(self, "turn_timeout_winner", 0) or 0) not in self.team_ids:
+            self.turn_timeout_winner = self.team_ids[-1]
         self.completed_turns = 0
         self.ensure_turn_order()
         if any(getattr(component, "requires_initial_turn_choice", False)
@@ -146,7 +151,7 @@ class BattleTurnMixin:
             present_army_kinds,
         )
 
-        team_id = 1 if int(player_id) != 2 else 2
+        team_id = int(player_id)
         target_kind = None if kind in {None, ""} else normalize_army_kind(kind)
         previous = command_for_kind(self.army_orders, team_id, target_kind or "infantry")
         allowed_ammo = None
@@ -184,9 +189,7 @@ class BattleTurnMixin:
                 self.turn_slot_index = 0
             self.active_turn_unit_id = self.current_turn_slot_unit_id()
             return
-        hero_ids = [unit.unit_id for unit in command_hero_units(self, 1)] + [
-            unit.unit_id for unit in command_hero_units(self, 2)
-        ]
+        hero_ids = [unit.unit_id for unit in command_hero_units(self)]
         if not hero_ids and not any(is_army_soldier(unit) for unit in self.all_units()):
             self.active_turn_unit_id = None
             return
@@ -274,6 +277,22 @@ class BattleTurnMixin:
             return None
         return self.units.get(unit_id)
 
+
+    def owner_seat_for(self, unit: Unit | None) -> Optional[int]:
+        if unit is None:
+            return None
+        owner = getattr(unit, "owner_seat_id", None)
+        if owner is None:
+            hero_id = self.controlling_hero_id(unit)
+            hero = self.choice_prompt_unit(hero_id) if hero_id else None
+            owner = getattr(hero, "owner_seat_id", None)
+        return int(owner) if owner is not None else None
+
+    def is_other_players_turn(self, actor: Unit) -> bool:
+        if actor.player_id != self.active_player:
+            return True
+        current = self.owner_seat_for(self.current_turn_unit())
+        return current is not None and self.owner_seat_for(actor) not in (None, current)
 
     def controlling_hero_id(self, unit: Unit | None) -> Optional[str]:
         if unit is None:
@@ -679,9 +698,10 @@ class BattleTurnMixin:
         self.completed_turns += 1
         self._emit_replay_checkpoint("turn_end")
         if self.turn_timeout_limit > 0 and self.completed_turns >= self.turn_timeout_limit:
-            winner = int(getattr(self, "turn_timeout_winner", 2) or 2)
-            if winner not in {1, 2}:
-                winner = 2
+            winner = self.turn_timeout_winner
+            if len(self.team_ids) > 2:
+                from wujiang.tactical.engine.core import random
+                winner = random.choice(self.living_teams())
             self.winner = winner
             self.win_reason_code = "turn_limit"
             self.win_reason_text = f"达到 {self.turn_timeout_limit} 个武将回合上限后判定玩家 {self.winner} 获胜。"
@@ -691,7 +711,7 @@ class BattleTurnMixin:
                 actor_name="系统",
                 actor_player_id=self.winner,
                 target_name="",
-                action_name="回合上限判定",
+                action_name="回合上限随机判定" if len(self.team_ids) > 2 else "回合上限判定",
                 amount=0,
             )
             self.log(

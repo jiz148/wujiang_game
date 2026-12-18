@@ -14,8 +14,8 @@ class FiregateDetonationEnd(FiregateDetonationAudit):
             ('excel_r182', 1), ('bard', 2), ('bard', 1)))
         board = self.board([(actor, 1, 1), (enemy, 5, 2), (ally, 5, 4)],
                            (actor, enemy, ally), width=8, height=7)
-        self.health(enemy, 2)
-        self.health(ally, 2)
+        self.health(enemy, 0.5)
+        self.health(ally, 0.5)
         self.stage(board, actor, (5, 2), (5, 4))
         self.assertIs(board.current_turn_unit(), actor)
         self.assertEqual(([unit.unit_id for unit in board.hero_units(2)], board.winner), ([enemy.unit_id], None))

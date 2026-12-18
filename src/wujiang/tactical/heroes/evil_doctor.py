@@ -143,15 +143,15 @@ def _torture_hit(battle: Battle, actor: Unit, queued: Any) -> None:
         return
     original = battle.units.get(str(queued.payload.get("doctor_source_id") or ""))
     battle.resolve_damage(DamageContext(
-        source=original or actor, target=target, attack_power=0,
-        raw_damage=3, is_skill=True, action_name="拷问轮位移伤害",
+        source=original or actor, target=target, attack_power=3,
+        is_skill=True, action_name="拷问轮位移伤害",
         tags={"skill", "torture_wheel", "movement_followup"},
     ))
 
 
 class TortureWheelStatus(StatusEffect):
     def __init__(self, source_id: str) -> None:
-        super().__init__("拷问轮", "速+3；每次实际位移后受3伤。")
+        super().__init__("拷问轮", "速+3；每次实际位移后受到按攻3结算的伤害。")
         self.source_id = source_id
 
     def modify_stat(self, stat_name: str, value: float) -> float:
@@ -167,7 +167,7 @@ class TortureWheelStatus(StatusEffect):
             actor=actor, display_name="拷问轮位移伤害", effect_code="torture_wheel_hit",
             target_units=[owner], include_cell_units=False,
             payload={"target_unit_id": owner.unit_id,
-                     "doctor_source_id": self.source_id},
+                     "doctor_source_id": self.source_id, "attack_power": 3},
             hostile=source is not None and source.player_id != owner.player_id,
             effect_resolver=_torture_hit,
         )
@@ -176,7 +176,7 @@ class TortureWheelStatus(StatusEffect):
 class TortureWheelSkill(DoctorTargetSkill):
     def __init__(self) -> None:
         super().__init__("torture_wheel", "拷问轮",
-                         "每本人轮一次；命中者速+3，每次实际位移后受3伤。",
+                         "每本人轮一次；命中者速+3，每次实际位移后受到按攻3结算的伤害。",
                          max_uses_per_turn=1, target_mode="unit")
 
     def ai_payload_value(self, battle: Battle, actor: Unit,
@@ -189,14 +189,16 @@ class TortureWheelSkill(DoctorTargetSkill):
         if target.player_id == actor.player_id:
             protected = target.get_status("病医仪式") is not None
             return 35.0 if protected and target.stat("speed") <= 3 else -1000.0
-        return (48.0 if target.current_hp <= 3 else 20.0) - target.stat("speed") * 2.0
+        amount = battle.damage_rule.calculate_damage(3, target.stat("defense"))
+        damage = target.damage_fraction_after_limits(amount) if not target.total_shields() else 0.0
+        return (48.0 if damage >= target.current_hp else 20.0 * damage) - target.stat("speed") * 2.0
 
     def apply(self, battle: Battle, actor: Unit, target: Unit) -> None:
         old = target.get_status("拷问轮")
         if old is not None:
             target.remove_status(old, battle)
         target.add_status(TortureWheelStatus(actor.unit_id), source=actor)
-        battle.log_public_event(f"{target.name} 被装上拷问轮，速+3，位移后受3伤。",
+        battle.log_public_event(f"{target.name} 被装上拷问轮，速+3，位移后受到按攻3结算的伤害。",
                                 source=actor, target=target)
 
 

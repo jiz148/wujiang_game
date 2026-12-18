@@ -213,10 +213,7 @@ class BarbarianWildmanTrait(Trait):
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if self.owner is ctx.target and ctx.source is not None and ctx.source.name == "野人":
-            if ctx.raw_damage is None:
-                ctx.attack_power = max(0.0, ctx.attack_power - 2)
-            else:
-                ctx.raw_damage = max(0.0, ctx.raw_damage - 2)
+            ctx.adjust_damage_power(-2)
             ctx.modifier_receipts.add("barbarian_wildman_reduction")
 
     def blocks_target_reaction(self, battle: Battle, reactor: Unit,

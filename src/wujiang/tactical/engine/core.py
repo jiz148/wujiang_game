@@ -786,7 +786,7 @@ class BattleComponent(ABC):
         return None
 
     def lethal_damage_remaining_hp(self, battle: "Battle", ctx: "DamageContext") -> Optional[float]:
-        """Offer retained HP only after all defenses and loss limits pass."""
+        """Use ctx.health_at_hit for thresholds. A preview must not spend charges, log or roll."""
         return None
 
     def runtime_children(self) -> Iterable["BattleComponent"]:
@@ -1045,7 +1045,7 @@ class StatusEffect(BattleComponent):
         if self.negative_effect is not None:
             return self.negative_effect
         source_player_id = getattr(self, "source_player_id", None)
-        if source_player_id in {1, 2} and source_player_id != unit.player_id:
+        if source_player_id in battle.team_ids and source_player_id != unit.player_id:
             return True
         bases = unit.base_stats
         for stat, value in (("attack", bases.attack), ("defense", bases.defense),
@@ -1536,7 +1536,7 @@ class Skill(BattleComponent, ABC):
         self.sync_turn_scope(battle)
         if self.timing in {"passive", "reaction"}:
             return False, "该技能需要在连锁时使用。"
-        can_use_as_instant = self.timing == "instant" and actor.player_id != battle.active_player
+        can_use_as_instant = self.timing == "instant" and battle.is_other_players_turn(actor)
         if not can_use_as_instant and not actor.can_take_turn_actions(battle):
             return False, "这个单位当前不能行动。"
         if (not can_use_as_instant and actor.player_id != battle.active_player
@@ -2065,6 +2065,34 @@ class DamageContext:
     forecast_kill_probability: float = 0.0
     forecast_shield_pierce_probability: float = 0.0
     hit_defenses_resolved: bool = False
+    resolved_defense: Optional[float] = None
+    original_hp: Optional[float] = None
+    preview_lethal: bool = False
+    field_hp_loss_multiplier: float = 1.0
+    hit_power_resolver: Optional[Callable[["Battle", "DamageContext"], None]] = None
+
+    def adjust_damage_power(self, change: float, *, minimum: float = 0.0) -> None:
+        """Apply a numeric modifier before defense, never to an HP amount."""
+        if self.raw_damage is not None:
+            return
+        # A pending base-power roll must retain the full modifier even when
+        # the temporary attack stat is smaller than the reduction.
+        if self.hit_power_resolver is not None:
+            self.attack_power += change
+            return
+        floor = min(self.attack_power, minimum)
+        self.attack_power = max(floor, self.attack_power + change)
+
+    def multiply_field_hp_loss(self, factor: float) -> None:
+        """Keep the field multiplier with this hit for later power adjustments."""
+        if self.raw_damage is not None and self.raw_damage > 0:
+            self.raw_damage *= factor
+            self.field_hp_loss_multiplier *= factor
+
+    @property
+    def health_at_hit(self) -> float:
+        """Keep a hit's original health threshold when its damage increases later."""
+        return self.target.current_hp if self.original_hp is None else self.original_hp
 
     @property
     def damage(self) -> float:
@@ -3093,6 +3121,7 @@ class Unit(ABC):
         return {
             "id": self.unit_id,
             "player_id": self.player_id,
+            "owner_seat_id": battle.owner_seat_for(self),
             "name": self.name,
             "title": self.title,
             "role": self.role,

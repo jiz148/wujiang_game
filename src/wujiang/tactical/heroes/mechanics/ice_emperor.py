@@ -164,7 +164,7 @@ class FloatingCraneCityField(SimpleGlobalWeatherEffect):
         if skill.timing != "active":
             return
         failed = battle.roll_chance(0.5, action_name="浮鹤城主动技能判定",
-                                    beneficiary_player_id=3 - actor.player_id)
+                                    beneficiary_player_id=actor.player_id, good_when_true=False)
         payload["floating_crane_checked"] = True
         payload["action_failed_by_floating_crane"] = failed
         battle.log_public_event(f"{actor.name} 的【{skill.name}】受浮鹤城影响，判定{'失败' if failed else '成功'}。", source=actor)
@@ -203,9 +203,6 @@ class IceEmperorPierceGuardTrait(Trait):
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if self.owner is ctx.target and (ctx.ignore_shield or ctx.half_ignore_shield):
-            if ctx.raw_damage is None:
-                ctx.attack_power = max(1.0, ctx.attack_power - 3.0)
-            else:
-                ctx.raw_damage = max(1.0, ctx.raw_damage - 3.0)
+            ctx.adjust_damage_power(-3, minimum=1)
 
 

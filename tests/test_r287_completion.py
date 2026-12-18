@@ -54,8 +54,9 @@ class R287CompletionTests(unittest.TestCase):
         self.assertEqual(fist.position, Position(7, 3))
         self.assertEqual((fist.stat("attack"), fist.stat("defense"),
                           fist.stat("speed"), fist.stat("attack_range")), (3, 999, 0, 1))
-        self.assertLess(ally.current_hp, 20)
-        self.assertLess(enemy.current_hp, 20)
+        power = actor.position.distance_to(fist.position)
+        for unit in (ally, enemy):
+            self.assertEqual(unit.current_hp, 20 - battle.damage_rule.calculate_damage(power, unit.stat("defense")))
         first_hp = enemy.current_hp
         ally.position = Position(9, 9)
         preview = skill.preview(battle, actor)
@@ -70,7 +71,7 @@ class R287CompletionTests(unittest.TestCase):
                                "skill_code": skill.code, "x": 7, "y": 3})
         self.settle(battle)
         self.assertIsNone(_owned_fist(battle, actor))
-        self.assertLess(enemy.current_hp, first_hp)
+        self.assertEqual(enemy.current_hp, first_hp - battle.damage_rule.calculate_damage(power, enemy.stat("defense")))
 
     def test_fire_flyover_hits_path_once_and_resets_ultimate(self):
         battle, actor, ally, enemy = self.board()

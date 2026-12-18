@@ -170,7 +170,7 @@ class WindGateAssistedTrait(Trait):
 
 class WindGateGuardField(BattleFieldEffect):
     def __init__(self, source_unit_id: str) -> None:
-        super().__init__("虫之解放。守", "三本人轮内，本人身体周围一格其他单位每段实际伤害−2，到0。")
+        super().__init__("虫之解放。守", "三本人轮内，本人身体周围一格其他单位每段伤害值−2，最低为0。")
         self.source_unit_id = source_unit_id
         self.owner_turns_left = 3
 
@@ -185,13 +185,13 @@ class WindGateGuardField(BattleFieldEffect):
         body = set(battle.unit_cells(owner))
         return [cell for cell in square_around_cells(battle, body, 1) if cell not in body]
 
-    def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
+    def on_after_damage_modifiers(self, battle: Battle, ctx: DamageContext) -> None:
         owner = self.source(battle)
-        if (owner is None or ctx.target is owner or ctx.raw_damage is None
-                or not any(cell in self.affected_cells(battle)
-                           for cell in battle.unit_cells(ctx.target))):
+        if owner is None or ctx.target is owner:
             return
-        ctx.raw_damage = max(0.0, ctx.raw_damage - 2.0)
+        if not set(self.affected_cells(battle)).intersection(battle.unit_cells(ctx.target)):
+            return
+        ctx.adjust_damage_power(-2)
         ctx.modifier_receipts.add("insect_liberation_guard")
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
@@ -215,7 +215,7 @@ class InsectLiberationGuardSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("insect_liberation_guard", "虫之解放。守",
-                         "本场一次，三本人轮内周围其他单位每段实际伤害−2，到0。",
+                         "本场一次，三本人轮内周围其他单位每段伤害值−2，最低为0。",
                          max_uses_per_battle=1, target_mode="self")
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,

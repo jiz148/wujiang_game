@@ -341,10 +341,11 @@ class DragonPlushSkill(Skill):
             if not cells:
                 break
             options = [f"{cell.x},{cell.y}" for cell in cells]
+            placed = positions_to_dict(placements)
             choice = battle.optional_position_choice(
                 actor, options, action_name="DRPLUSH选择绒偶落格", kind="required_placement",
                 choice_context={"source_unit_id": actor.unit_id,
-                                "earlier_plush_cells": positions_to_dict(placements),
+                                "earlier_plush_cells": placed, "selected_cells": placed,
                                 "option_labels": {key: f"在 {key} 召唤DRPLUSH" for key in options}},
             )
             if choice not in options:

@@ -125,7 +125,7 @@ def _resolve_gust_hit(battle: Battle, actor: Unit, queued: QueuedAction) -> None
             or battle.distance_between_units(actor, target) > 1):
         return
     battle.resolve_damage(DamageContext(
-        source=actor, target=target, attack_power=0, raw_damage=3,
+        source=actor, target=target, attack_power=3,
         is_skill=True, ignore_shield=True, action_name="巨蝎的突风",
         tags={"skill", "sand_king_gust", "pierce"},
     ))
@@ -133,7 +133,7 @@ def _resolve_gust_hit(battle: Battle, actor: Unit, queued: QueuedAction) -> None
 
 class SandKingGustStatus(StatusEffect):
     def __init__(self) -> None:
-        super().__init__("巨蝎的突风", "3本人进攻轮末，周围其他单位受到3点破魔技能伤；本体及周围天气为沙尘。",
+        super().__init__("巨蝎的突风", "3本人进攻轮末，周围其他单位受到按攻3结算的破魔技能伤害；本体及周围天气为沙尘。",
                          duration=3, tick_scope="owner_turn_end")
 
     def on_owner_turn_end(self, battle: Battle) -> None:
@@ -167,7 +167,7 @@ class SandKingGustSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("sand_king_gust", "巨蝎的突风",
-                         "费0.5魔，3本人轮内本体周围为沙尘，每本人轮末对周围其他单位造成3点破魔伤。",
+                         "费0.5魔，3本人轮内本体周围为沙尘，每本人轮末对周围其他单位按攻3造成破魔伤害。",
                          mana_cost=0.5, target_mode="self")
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:

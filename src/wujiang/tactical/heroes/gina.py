@@ -5,6 +5,7 @@ from __future__ import annotations
 from itertools import combinations
 from typing import Any
 
+from wujiang.tactical.engine.army import is_army_soldier
 from wujiang.tactical.engine.core import (
     ActionError, Battle, BattleFieldEffect, DamageContext, Position, Skill, StatusEffect, Trait, Unit,
 )
@@ -16,9 +17,14 @@ _STATS = ("attack", "defense", "speed", "attack_range", "mana")
 _LABELS = {"attack": "攻", "defense": "守", "speed": "速", "attack_range": "范", "mana": "魔"}
 
 
-def _low_hero(unit: Unit | None) -> bool:
-    return bool(unit is not None and unit.alive and not unit.banished and unit.position is not None
-                and not unit.is_summon and not unit.is_clone and unit.level <= 2)
+def _low_ally(owner: Unit, unit: Unit) -> bool:
+    return (unit.player_id == owner.player_id and unit.alive and not unit.banished
+            and unit.position is not None and not unit.is_summon and not unit.is_clone
+            and unit.level <= 2)
+
+
+def _low_allied_hero(owner: Unit, unit: Unit) -> bool:
+    return _low_ally(owner, unit) and not is_army_soldier(unit)
 
 
 class GinaGiftStatus(StatusEffect):
@@ -53,7 +59,7 @@ class GinaMortalGiftSkill(Skill):
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.player_units(actor.player_id)
-                if unit is not actor and _low_hero(unit)
+                if unit is not actor and _low_ally(actor, unit)
                 and battle.distance_between_units(actor, unit) <= actor.targeting_range()
                 and battle.unit_can_be_selected(unit, actor=actor)[0]]
 
@@ -169,59 +175,35 @@ class GinaMortalGiftSkill(Skill):
 
 
 class GinaMassesSkill(AshigaruGatherSkill):
+    recipient_description = "己方1或2级武将"
+
     def __init__(self) -> None:
         super().__init__()
         self.code = "gina_masses"
         self.name = "人海战术"
-        self.description = "花1魔、每本人轮一次；逐名将场上任意等级1或2的武将瞬移到本人周围。"
+        self.description = "消耗1魔，每回合最多一次。将场上任意数量的己方1或2级武将瞬移到自己周围。"
         self.mana_cost = 1.0
+        self.cooldown_turns = 0
         self.max_uses_per_turn = 1
 
-    def candidates(self, battle: Battle, actor: Unit) -> list[tuple[Unit, list[Position]]]:
-        if not actor.alive or actor.position is None:
-            return []
-        surrounding = {cell for body in battle.unit_cells(actor) for cell in battle.neighbors(body)}
-        result = []
-        for unit in battle.all_units():
-            if unit is actor or not _low_hero(unit):
-                continue
-            cells = sorted((cell for cell in surrounding
-                            if cell != unit.position and battle.can_place_unit(unit, cell, mover=unit)),
-                           key=lambda cell: (cell.y, cell.x))
-            if cells:
-                result.append((unit, cells))
-        return result
+    def accepts_recipient(self, actor: Unit, unit: Unit, *, resolving: bool = False) -> bool:
+        return unit is not actor and _low_allied_hero(actor, unit)
 
     def _value(self, battle: Battle, actor: Unit, unit: Unit, cell: Position) -> float:
-        if unit.player_id != actor.player_id:
-            return -100.0
         before = battle.distance_between_units(actor, unit)
         return 20.0 + max(0, before - 1) * 8.0 + (8.0 if before > 4 else 0.0)
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        beneficial = super().ai_payload_candidates(battle, actor, action)
-        if beneficial:
-            return beneficial
-        # The skill remains legal when only enemy low-level heroes can be moved.
-        # Keep one candidate so the shared AI can score and reject it normally.
-        for unit, cells in self.candidates(battle, actor):
-            if cells:
-                return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                         "placements": [{"id": unit.unit_id, "x": cells[0].x, "y": cells[0].y}]}]
-        return []
 
 
 class GinaRescueField(BattleFieldEffect):
     def __init__(self, owner_id: str) -> None:
-        super().__init__("吉娜救援", "场上等级1或2的武将将被破坏时移至吉娜周围并恢复满血魔。")
+        super().__init__("吉娜救援", "场上己方1或2级武将受到致命伤时，移至吉娜周围并恢复满血魔。")
         self.owner_id = owner_id
 
     def on_final_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
         owner = battle.units.get(self.owner_id)
         target = ctx.target
         if (owner is None or not owner.alive or owner.banished or owner.position is None
-                or owner.innate_traits_suppressed() or not _low_hero(target)
+                or owner.innate_traits_suppressed() or not _low_allied_hero(owner, target)
                 or ctx.raw_damage < target.current_hp):
             return
         candidates = {cell for body in battle.unit_cells(owner) for cell in battle.neighbors(body)}
@@ -246,7 +228,7 @@ class GinaRescueField(BattleFieldEffect):
 
 class GinaRescueTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("败者救援", "场上等级1或2的武将受到致命伤时，拉到本人身旁并恢复满状态。")
+        super().__init__("败者救援", "场上己方1或2级武将受到致命伤时，拉到本人身旁并恢复满状态。")
         self.field: GinaRescueField | None = None
 
     def on_enter_battle(self, battle: Battle) -> None:
@@ -266,7 +248,7 @@ class GinaRescueTrait(Trait):
 
 class GinaDefenseTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("低阶守护", "周围9×9内每名等级1或2武将令本人守+1。")
+        super().__init__("低阶守护", "周围9×9内每名己方1或2级武将令本人守+1。")
 
     def modify_stat(self, stat_name: str, value: float) -> float:
         owner = self.owner
@@ -277,5 +259,5 @@ class GinaDefenseTrait(Trait):
         if battle is None:
             return value
         return value + sum(1 for unit in battle.all_units()
-                           if unit is not owner and _low_hero(unit)
+                           if unit is not owner and _low_allied_hero(owner, unit)
                            and battle.distance_between_units(owner, unit) <= 4)

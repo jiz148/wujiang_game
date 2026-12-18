@@ -6,11 +6,13 @@ from copy import copy
 from typing import Any
 
 from wujiang.tactical.engine.core import Battle, Position, Stats, Trait, Unit
+from wujiang.tactical.heroes.mechanics.stat_allocation import StatAllocation
 
 
-STATS = ("attack", "defense", "speed", "attack_range", "mana")
-LABELS = ("攻", "守", "速", "范", "魔")
 TOTAL = 12
+_ALLOCATION = StatAllocation.all_stats(TOTAL)
+STATS = _ALLOCATION.order
+LABELS = ("攻", "守", "速", "范", "魔")
 ADJACENT = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
@@ -157,6 +159,7 @@ class OriginalCyberDragonRebalance(Trait):
                 kind="required_option_selection",
                 choice_context={"original_cyber_rebalance": owner.unit_id,
                                 "stage": "stat", "selected": list(selected),
+                                "allocation": _ALLOCATION.from_base(owner.base_stats, selected),
                                 "option_labels": {option: f"{label} {option}；余{remaining-int(option)}点"
                                                   for option in options}},
             )
@@ -191,7 +194,8 @@ class OriginalCyberDragonRebalance(Trait):
                 owner, options, action_name="原始电子龙：逐格扩展身体或完成",
                 kind="required_option_selection",
                 choice_context={"original_cyber_rebalance": owner.unit_id,
-                                "stage": "shape", "selected_cells": [cell.to_dict() for cell in selected],
+                                "stage": "shape", "board_cells": True,
+                                "selected_cells": [cell.to_dict() for cell in selected],
                                 "preview_cells_by_option": {
                                     "finish": [cell.to_dict() for cell in selected],
                                     **{f"{cell.x},{cell.y}": [part.to_dict() for part in [*selected, cell]]

@@ -95,7 +95,7 @@ def _resolve_helmsman_crossing(battle: Battle, actor: Unit, action: QueuedAction
 
 class ShipHelmsmanTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("舵手船体机动", "舵手乘骑时船速+2，穿人后逐次造成固定4伤。")
+        super().__init__("舵手船体机动", "舵手乘骑时船速+2，穿人后逐次按攻4造成伤害。")
 
     def modify_stat(self, stat_name: str, value: float) -> float:
         ship = self.owner
@@ -275,7 +275,7 @@ class FlyingDragonShip(AbstractHero):
         return data
 
 
-_SHIP_PLACEMENT_PROBES = {player_id: FlyingDragonShip(player_id) for player_id in (1, 2)}
+_SHIP_PLACEMENT_PROBES = {player_id: FlyingDragonShip(player_id) for player_id in (1, 2, 3, 4)}
 
 
 class ShipBorrowedSkill(Skill):

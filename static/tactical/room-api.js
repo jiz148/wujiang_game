@@ -1,10 +1,12 @@
 ﻿// Room lifecycle calls: create, join, seats, ready and actions.
-import { confirmDialog } from '../core/dialog.js';
+import { confirmDialog, openAppOverlay } from '../core/dialog.js';
+import { battleTeamLabel, roomTeamFormat, roomTeamIds } from './teams.js';
+import { showConnectionNotice } from '../core/connection.js';
 import { $ } from '../core/dom.js';
 import { fallbackRoomModes } from '../core/events.js';
 import { canInteract, fetchJson, hasBattle, hasRoom, isAiTakeover, isChainMode, isGameOver, isReplayMode, recordProductEvent, replayMeta, roomQueryId, syncLocation, unitsAtCell, viewerPlayerId, viewerTeamId } from '../core/net.js';
 import { refreshState, render } from '../core/render.js';
-import { LAST_COMPLETED_MATCH_KEY, LAST_TUTORIAL_ROOM_KEY, RECORDED_MATCH_ENDS_KEY, state } from '../core/state.js';
+import { LAST_COMPLETED_MATCH_KEY, LAST_TUTORIAL_ROOM_KEY, RECORDED_MATCH_ENDS_KEY, state, ui } from '../core/state.js';
 import { setScreen, syncScreen } from '../core/ui.js';
 import { effectiveProfileName, openProfileModal, renderProfilePanel, requireAuthForRoomEntry } from '../platform/auth.js';
 import { clearResumableTutorial, refreshRecentMatches } from '../platform/home.js';
@@ -12,6 +14,7 @@ import { roomStateLabel, syncAiPreview } from '../tactical/battle-ui.js';
 import { clearActionSelection, clearStoredIdentity, loadStoredIdentity, resetRoomSession, saveStoredIdentity, syncSelectedUnitAfterStateChange } from '../tactical/session.js';
 import { actionNeedsTarget, controllerTypeLabel, currentPreview, currentRoomSeat, randomRoomRosterSize, roomSummaries, unitIsSelectableTarget } from '../tactical/targeting.js';
 import { maxVisualEventId, positionKey, selectedAction, syncBattleVfxState, tutorialState, visualEvents, wrapCopiedActionPayload } from '../tactical/vfx.js';
+import { describeCombatAction } from './combat-cues.js';
 import { adoptBattleLaunchFromRoom, currentBattleLaunch, exitBattle, rememberBattleLaunch } from '../bridge/battle-launch.js';
 import { loadRecordedMatchEnds, syncStrategyCampaignFromRoomPayload } from '../bridge/campaign-battle.js';
 
@@ -98,6 +101,8 @@ export function applyRoomPayload(payload, { preserveScreen = false } = {}) {
   const previousMatchId = String(state.room?.match_id || "");
   const previousChessPhase = state.room?.autochess?.phase || "";
   const previousBattle = state.liveBattle;
+  const previousViewer = state.room?.viewer_player_id;
+  const wasReplay = state.replayMode;
   // 对局进行中，轮询带来的新棋盘会盖掉本地棋盘。
   // 一旦服务端把这场战斗拿掉，或本地已经钉住终局，就不再跟着切画面。
   const sameRoom = Boolean(previousRoomId && String(payload?.room?.room_id || "") === String(previousRoomId));
@@ -125,10 +130,6 @@ export function applyRoomPayload(payload, { preserveScreen = false } = {}) {
   if (finishedMatchId && finishedMatchId !== state.lastHistorySyncMatchId) {
     state.lastHistorySyncMatchId = finishedMatchId;
     refreshRecentMatches({renderAfter: false}).then(() => render());
-  }
-  if (state.connectionLostAt) {
-    state.reconnectedAt = Date.now();
-    state.connectionLostAt = 0;
   }
   state.lastTurnTimeoutAt = Math.max(
     state.lastTurnTimeoutAt,
@@ -245,13 +246,16 @@ export function applyRoomPayload(payload, { preserveScreen = false } = {}) {
     setScreen("autochess", { renderAfter: false });
   }
   syncSelectedUnitAfterStateChange();
-  syncBattleVfxState({ hadBattle, boardChanged: Boolean(state.liveBattle) && nextBoardKey !== previousBoardKey });
+  const sameBattle = sameRoom && previousMatchId === nextMatchId && previousViewer === state.room?.viewer_player_id
+    && nextBoardKey === previousBoardKey && !wasReplay;
+  if (!state.replayMode) syncBattleVfxState({ hadBattle, boardChanged: !sameBattle, previousBattle });
   const previousVisualEventId = maxVisualEventId(previousBattle?.visual_events || []);
-  const feedbackEvents = previousBattle && previousRoomId === state.room?.room_id
+  const feedbackEvents = previousBattle && sameBattle
     ? visualEvents().filter((event) => Number(event?.id || 0) > previousVisualEventId)
+      .map(event => ({...event, caption:describeCombatAction(event, state.liveBattle, viewerTeamId()).text}))
     : [];
   globalThis.WujiangBattleFeedback?.consume({
-    previousBattle: previousRoomId === state.room?.room_id ? previousBattle : null,
+    previousBattle: sameBattle ? previousBattle : null,
     battle: state.liveBattle,
     events: feedbackEvents,
     viewerTeamId: viewerTeamId(),
@@ -271,19 +275,23 @@ export function isRandomRoomMode() {
 }
 
 export function openModePicker() {
-  if (state.roomCreateBusy) return;
+  if (state.roomCreateBusy || state.roomJoinBusy) return;
+  state.roomError = "";
   state.modePickerOpen = true;
   render();
+  $("mode-classic")?.focus?.({ preventScroll: true });
 }
 
 export function closeModePicker() {
   if (state.roomCreateBusy) return;
+  state.roomError = "";
   state.modePickerOpen = false;
   render();
+  $("create-room")?.focus?.({ preventScroll: true });
 }
 
 export async function createRoom(mode = "classic") {
-  if (state.roomCreateBusy) return;
+  if (state.roomCreateBusy || state.roomJoinBusy) return;
   if (!requireAuthForRoomEntry()) return;
   if (!state.profileReady) {
     openProfileModal();
@@ -294,7 +302,9 @@ export async function createRoom(mode = "classic") {
   state.roomForm.createName = playerName;
   state.suppressRoomId = "";
   state.roomCreateBusy = true;
-  state.modePickerOpen = false;
+  state.roomError = "";
+  const selected = $(`mode-${mode}`);
+  selected?.setAttribute("aria-busy", "true");
   render();
   try {
     const payload = await fetchJson("/api/rooms/create", {
@@ -303,20 +313,21 @@ export async function createRoom(mode = "classic") {
     });
     state.playerToken = payload.player_token;
     saveStoredIdentity(payload.room.room_id, payload.player_token, payload.room.viewer_name || playerName);
+    state.modePickerOpen = false;
     syncLocation("draft", payload.room.room_id);
     applyRoomPayload(payload);
   } catch (error) {
-    const message = error.error || "创建房间失败。";
-    state.homeLoadError = message;
-    const caption = $("lobby-caption");
-    if (caption) caption.textContent = message;
+    state.roomError = error.error || "创建房间失败，请重试。";
   } finally {
     state.roomCreateBusy = false;
+    selected?.removeAttribute?.("aria-busy");
     render();
+    if (state.modePickerOpen) selected?.focus?.({ preventScroll: true });
   }
 }
 
-export async function joinRoom(roomIdOverride = "") {
+export async function joinRoom(roomIdOverride = null) {
+  if (state.roomJoinBusy || state.roomCreateBusy) return;
   state.suppressRoomId = "";
   if (!requireAuthForRoomEntry()) return;
   if (!state.profileReady) {
@@ -327,26 +338,33 @@ export async function joinRoom(roomIdOverride = "") {
   const roomIdSource =
     typeof roomIdOverride === "string" ? roomIdOverride : $("join-room-code").value;
   const roomId = String(roomIdSource || "").trim().toUpperCase();
+  if (!roomId) return;
   const playerName = effectiveProfileName();
   state.playerToken = "";
   state.roomForm.joinRoomCode = roomId;
   state.roomForm.joinName = playerName;
+  ui.roomRequestEpoch += 1;
+  state.roomJoinBusy = true;
+  state.roomError = "";
+  render();
   try {
     const payload = await fetchJson("/api/rooms/join", {
       method: "POST",
+      timeoutMs: 12000,
       body: JSON.stringify({ room_id: roomId, player_name: playerName }),
     });
     state.playerToken = payload.player_token;
     saveStoredIdentity(payload.room.room_id, payload.player_token, payload.room.viewer_name || playerName);
     syncLocation("draft", payload.room.room_id);
     applyRoomPayload(payload);
-    render();
   } catch (error) {
     if (error.state) {
       applyRoomPayload(error.state, { preserveScreen: false });
-      render();
     }
-    $("lobby-caption").textContent = error.error || "加入房间失败。";
+    state.roomError = error.error || "加入房间失败，请检查房间码后重试。";
+  } finally {
+    state.roomJoinBusy = false;
+    render();
   }
 }
 
@@ -438,7 +456,7 @@ export async function deleteRoom() {
   if (!hasRoom() || !state.playerToken || !state.room?.viewer_is_host) return;
   const confirmed = await confirmDialog({
     title: "删除房间",
-    body: `房间 ${state.room.room_id} 将被关闭，双方都需要重新建房。`,
+    body: `房间 ${state.room.room_id} 将被关闭，所有玩家都会离开房间。`,
     confirmLabel: "删除房间",
     tone: "danger",
   });
@@ -460,15 +478,22 @@ export async function deleteRoom() {
   }
 }
 
+function surrenderConsequences() {
+  const team = battleTeamLabel(viewerTeamId());
+  const continues = (state.battle.living_teams || roomTeamIds(state.room)).length > 2;
+  return `${team}全队将立即出局，${continues ? "其余队伍继续战斗" : "本局结束"}。此操作不可撤销。`;
+}
+
 export async function leaveRoom() {
   if (!hasRoom()) return;
   const leftRoomId = state.room.room_id;
-  const inBattle = Boolean(hasBattle() && !isGameOver() && state.room.viewer_player_id);
+  const inBattle = Boolean(hasBattle() && !isGameOver() && state.room.viewer_player_id && state.room.can_surrender !== false);
   const confirmed = await confirmDialog({
     title: "离开房间",
     body: inBattle
-      ? "对局进行中离开将判负，并返回房间列表。"
-      : "将退出当前房间并返回房间列表。房间仍然保留，可以再回来。",
+      ? `离开视为投降。${surrenderConsequences()}`
+      : state.room.status === "bp" ? "离开会取消本次禁选，所有玩家回到房间大厅。"
+      : "将退出当前房间并返回房间列表。",
     confirmLabel: "离开房间",
     tone: inBattle ? "danger" : "default",
   });
@@ -563,10 +588,10 @@ export async function toggleAiTakeover() {
 }
 
 export async function surrenderBattle() {
-  if (!hasRoom() || !hasBattle() || !state.playerToken || isGameOver()) return;
+  if (!hasRoom() || !hasBattle() || !state.playerToken || isGameOver() || state.room.can_surrender === false) return;
   const confirmed = await confirmDialog({
     title: "投降",
-    body: "这局对战会立刻结束，判你落败。此操作不可撤销。",
+    body: surrenderConsequences(),
     confirmLabel: "投降",
     tone: "danger",
   });
@@ -586,6 +611,7 @@ export async function surrenderBattle() {
       applyRoomPayload(error.state, { preserveScreen: true });
       render();
     }
+    reportRoomError(error.error || "投降失败，请确认当前战况。");
   }
 }
 
@@ -624,17 +650,18 @@ async function postBpAction(action, fields) {
     render();
   } catch (error) {
     if (error.state) applyRoomPayload(error.state, { preserveScreen: true });
-    reportRoomError(error.error || "BP操作失败。");
+    if (error.transport) render();
+    else reportRoomError(error.error || "BP操作失败。");
   }
 }
 
 export const setBpTeamSize = (teamSize) => postBpAction("team-size", {team_size: teamSize});
-export const setBpSettings = ({teamSize, levelCap, showWinCount, format, allowSameHero, tierPool, tierRounds, ruleMode, fixedRule, rulePool}) => postBpAction("settings", {
+export const setBpSettings = ({teamSize, levelCap, showWinCount, format, tierPool, tierRounds, ruleMode, fixedRule, rulePool}) => postBpAction("settings", {
   team_size: teamSize,
   level_cap: levelCap,
   show_win_count: showWinCount,
   bp_format: format,
-  allow_same_hero: allowSameHero,
+  allow_same_hero: false,
   tier_pool: tierPool,
   tier_rounds: tierRounds,
   rule_mode: ruleMode,
@@ -674,7 +701,7 @@ export async function setRandomRosterSize(rosterSize) {
 
 export async function setRoomSeatCount(seatCount) {
   if (!hasRoom() || !state.playerToken || !state.room?.viewer_is_host) return;
-  const normalized = Math.max(Number(state.room?.seat_count_min || 2), Math.min(Number(state.room?.seat_count_max || 6), Number.parseInt(seatCount, 10) || 2));
+  const normalized = Math.max(Number(state.room?.seat_count_min || 2), Math.min(Number(state.room?.seat_count_max || 4), Number.parseInt(seatCount, 10) || 2));
   if (normalized === Number(state.room?.seat_count || 2)) return;
   try {
     const payload = await fetchJson("/api/rooms/set-seat-count", {
@@ -936,11 +963,8 @@ export async function setRoomSeatTeam(seatId, teamId) {
 }
 
 export async function fillEmptySeatsWithAi() {
-  if (!hasRoom() || !state.playerToken || !state.room?.viewer_is_host) return;
-  const seats = (state.room.seats || []).filter((seat) => !seat.occupied && !seat.is_human && !seat.is_ai);
-  for (const seat of seats) {
-    await setRoomSeatController(seat.player_id, "ai");
-  }
+  if (!state.playerToken || !state.room?.viewer_is_host || state.room.mode !== "autochess") return;
+  await submitLobbyAction("set-seat-controller", {fill_open_seats: true, controller_type: "ai"});
 }
 
 export async function setRoomSeatController(seatId, controllerType) {
@@ -1107,13 +1131,15 @@ export function renderRoomListActive() {
     const hostSeat = (room.seats || []).find((seat) => seat.is_host);
     const meta = document.createElement("div");
     meta.className = "room-list-meta";
-    meta.textContent = `房主 ${hostSeat?.name || "—"} · ${room.occupied_seat_count}/${room.seat_count} 席位`;
+    const format = roomTeamFormat(room);
+    meta.textContent = `房主 ${hostSeat?.name || "—"} · ${room.occupied_seat_count}/${room.seat_count} 席位${format ? " · " + format : ""}`;
     main.append(head, meta);
 
     const actions = document.createElement("div");
     actions.className = "room-list-actions";
 
     const primary = document.createElement("button");
+    primary.disabled = Boolean(state.roomJoinBusy || state.roomCreateBusy);
     primary.className = room.can_join ? "primary" : "ghost";
     primary.textContent = room.can_join ? "\u52a0\u5165\u623f\u95f4" : "\u67e5\u770b\u623f\u95f4";
     primary.addEventListener("click", () => {
@@ -1127,6 +1153,7 @@ export function renderRoomListActive() {
 
     if (remembered.token) {
       const resumeBtn = document.createElement("button");
+      resumeBtn.disabled = Boolean(state.roomJoinBusy || state.roomCreateBusy);
       resumeBtn.className = "ghost";
       resumeBtn.textContent = "\u7ee7\u7eed\u539f\u8eab\u4efd";
       resumeBtn.addEventListener("click", () => resumeStoredSeat(room.room_id));
@@ -1371,38 +1398,69 @@ export async function startRoomBattle() {
     await restartRoomDraft();
     return;
   }
+  await submitLobbyAction("start");
+}
+
+async function submitLobbyAction(action, fields = {}) {
+  if (state.lobbySubmitting || state.connectionLostAt) return;
+  const roomId = state.room.room_id;
+  const token = state.playerToken;
+  const stillHere = () => state.room?.room_id === roomId && state.playerToken === token;
+  state.lobbySubmitting = true;
+  ui.roomRequestEpoch += 1;
   try {
-    const payload = await fetchJson("/api/rooms/start", {
+    render();
+    const payload = await fetchJson(`/api/rooms/${action}`, {
       method: "POST",
-      body: JSON.stringify({
-        room_id: state.room.room_id,
-        player_token: state.playerToken,
-      }),
+      body: JSON.stringify({room_id: roomId, player_token: token, ...fields}),
     });
-    applyRoomPayload(payload);
+    if (!stillHere()) return;
+    applyRoomPayload(payload, {preserveScreen: action !== "start"});
+    if (action !== "start") return;
     if (state.room?.status === "bp") {
       setScreen("draft", { renderAfter: false });
     } else {
       setScreen(state.room?.mode === "autochess" ? "autochess" : "battle", { renderAfter: false });
     }
-    render();
   } catch (error) {
-    const payload = error.state || null;
-    if (payload) {
-      applyRoomPayload(payload, { preserveScreen: true });
+    if (error instanceof Error) throw error;
+    if (!stillHere() || error.transport) return;
+    if (error.state) applyRoomPayload(error.state, {preserveScreen: true});
+    state.roomError = error.error || "房间操作失败，请重新确认。";
+  } finally {
+    if (stillHere()) {
+      state.lobbySubmitting = false;
       render();
     }
-    reportRoomError(error.error || "开始对局失败。");
   }
 }
 
 export async function copyInviteLink() {
-  if (!state.room?.invite_url) return;
+  const invite = state.room?.invite_url || state.room?.invite_path;
+  if (!invite) return;
+  const url = new URL(invite, window.location.href).href;
   try {
-    await navigator.clipboard.writeText(state.room.invite_url);
-    $("lobby-caption").textContent = "邀请链接已复制,发给另一位玩家就能加入同一房间。";
+    await navigator.clipboard.writeText(url);
+    if (!state.connectionLostAt) showConnectionNotice("邀请链接已复制", "ok", 2200);
   } catch {
-    $("lobby-caption").textContent = `请手动复制这个链接:${state.room.invite_url}`;
+    // 大厅轮询会重画标题，手动复制的内容留在独立弹层里。
+    if (invite !== (state.room?.invite_url || state.room?.invite_path)) return;
+    const link = document.createElement("textarea");
+    link.readOnly = true;
+    link.rows = 3;
+    link.value = url;
+    link.setAttribute("aria-label", "房间邀请链接");
+    link.addEventListener("click", () => link.select());
+    if (openAppOverlay({
+      title: "请手动复制邀请链接",
+      body: link,
+      className: "invite-copy",
+      dismissible: true,
+      actions: [{label: "关闭"}],
+    })) {
+      link.focus();
+      link.select();
+    }
   }
 }
 
@@ -1410,6 +1468,7 @@ export function leaveReplayMode({ renderAfter = true } = {}) {
   state.replayMode = false;
   state.replayStepIndex = replayMeta().last_step_index || 0;
   state.battle = state.liveBattle;
+  syncBattleVfxState();
   syncSelectedUnitAfterStateChange();
   if (renderAfter) render();
 }
@@ -1424,6 +1483,10 @@ export async function loadReplayStep(stepIndex, { omniscient = state.replayOmnis
   try {
     const endpoint = state.historicalMatchId ? "/api/matches/replay" : "/api/rooms/replay";
     const payload = await fetchJson(`${endpoint}?${query.toString()}`);
+    const previousBattle = state.battle;
+    if (!state.replayMode) globalThis.WujiangBattleFeedback?.clear?.();
+    const adjacent = state.replayMode && Number(payload.replay?.step_index) === state.replayStepIndex + 1
+      && Boolean(payload.replay?.omniscient) === Boolean(state.replayOmniscient);
     state.replayMode = true;
     state.replayStepIndex = Number(payload.replay?.step_index || 0);
     state.replayOmniscient = Boolean(payload.replay?.omniscient);
@@ -1438,6 +1501,7 @@ export async function loadReplayStep(stepIndex, { omniscient = state.replayOmnis
       incoming.units = state.battle.units;
     }
     state.battle = incoming;
+    syncBattleVfxState({hadBattle:adjacent, previousBattle});
     syncSelectedUnitAfterStateChange();
     render();
   } catch {
@@ -1470,6 +1534,7 @@ export async function controlSimulation(action, speed = null) {
 }
 
 export async function performAction(payload) {
+  if (!canInteract()) return;
   if (state.effectSourceChoiceId
       && ((payload.type === "skill" && payload.skill_code === state.selectedActionCode)
         || (payload.type === "chain_react" && payload.action_code === state.selectedActionCode))) {
@@ -1477,7 +1542,16 @@ export async function performAction(payload) {
   }
   payload = wrapCopiedActionPayload(payload, selectedAction());
   const previousTutorial = tutorialState();
+  const roomId = state.room.room_id;
+  const token = state.playerToken;
+  const stillHere = () => state.room?.room_id === roomId && state.playerToken === token;
+  state.battleSubmitting = true;
+  ui.roomRequestEpoch += 1;
+  const pending = setTimeout(() => {
+    if (stillHere() && !state.connectionLostAt) showConnectionNotice("正在提交操作…");
+  }, 250);
   try {
+    render();
     const response = await fetchJson("/api/rooms/action", {
       method: "POST",
       body: JSON.stringify({
@@ -1486,6 +1560,8 @@ export async function performAction(payload) {
         action: payload,
       }),
     });
+    if (!stillHere()) return;
+    if (!state.connectionLostAt) showConnectionNotice();
     applyRoomPayload(response);
     recordProductEvent("action_succeeded", {
       match_id: state.room?.room_id || "",
@@ -1505,42 +1581,32 @@ export async function performAction(payload) {
       }
     }
     clearActionSelection();
-    render();
   } catch (error) {
+    if (error instanceof Error) throw error;
+    if (!stillHere() || error.transport) return;
     if (error.state) {
       applyRoomPayload(error.state, { preserveScreen: true });
-      render();
     }
+    showConnectionNotice(error.error || "操作未生效，请确认当前回合后重试。", "error", 4800);
     recordProductEvent("invalid_action", {
       match_id: state.room?.room_id || "",
       mode: tutorialState() ? "tutorial" : state.room?.mode || "room",
       action_type: payload.type || "unknown",
       reason: error.error || "rejected",
     });
+  } finally {
+    clearTimeout(pending);
+    if (stillHere()) {
+      state.battleSubmitting = false;
+      render();
+    }
   }
 }
 
 export async function toggleRoomReady() {
   const seat = currentRoomSeat();
   if (!hasRoom() || !state.playerToken || !seat?.is_human || state.room.status !== "lobby") return;
-  try {
-    const payload = await fetchJson("/api/rooms/set-ready", {
-      method: "POST",
-      body: JSON.stringify({
-        room_id: state.room.room_id,
-        player_token: state.playerToken,
-        ready: !seat.ready,
-      }),
-    });
-    applyRoomPayload(payload, { preserveScreen: true });
-    render();
-  } catch (error) {
-    if (error.state) {
-      applyRoomPayload(error.state, { preserveScreen: true });
-      render();
-    }
-    reportRoomError(error.error || "准备状态更新失败。");
-  }
+  await submitLobbyAction("set-ready", {ready: !seat.ready});
 }
 
 const TUTORIAL_STEP_LABELS = {

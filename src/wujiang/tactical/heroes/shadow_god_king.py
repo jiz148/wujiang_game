@@ -22,16 +22,16 @@ def _present(unit: Unit | None) -> bool:
 
 class ShadowGuardReduction(StatusEffect):
     def __init__(self, declaration_id: str | None) -> None:
-        super().__init__("影的加护减伤", "此声明的下一次实际伤害-1。", duration=None)
+        super().__init__("影的加护减伤", "此声明的下一次伤害值-1。", duration=None)
         self.declaration_id = declaration_id
 
     def _matches(self, battle: Battle) -> bool:
         action = battle.resolving_action
         return action is not None and action.payload.get("declaration_id") == self.declaration_id
 
-    def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
+    def on_final_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if ctx.target is self.owner and self._matches(battle):
-            ctx.raw_damage = max(0.0, ctx.raw_damage - 1.0)
+            ctx.adjust_damage_power(-1)
             self.owner.remove_status(self, battle)
 
     def on_damage_cancelled(self, battle: Battle, ctx: DamageContext) -> None:
@@ -44,6 +44,9 @@ class ShadowGuardReduction(StatusEffect):
 
 
 class ShadowGuardSkill(Skill):
+    ai_reaction_score_phase = "after_hidden_source"
+    ai_local_position_scoring = True
+
     def __init__(self) -> None:
         super().__init__("shadow_guard", "影的加护", "受伤时随时连锁，本实际回合首用免费，当前伤害-1。",
                          mana_cost=1, timing="instant", target_mode="self")
@@ -65,14 +68,14 @@ class ShadowGuardSkill(Skill):
                 or (actor.unit_id not in queued_action.reaction_target_unit_ids
                     and actor not in battle.effect_units_at_cells(queued_action.reaction_target_cells))):
             return False, "仅能在本人将受该动作伤害时使用。"
-        if not battle.attack_would_deal_damage(queued_action):
+        if not battle.queued_action_would_damage_unit(queued_action, actor):
             return False, "当前动作不会造成实际伤害。"
         return True, ""
 
     def react(self, battle: Battle, actor: Unit, payload: dict[str, Any],
               queued_action: QueuedAction) -> None:
         actor.add_status(ShadowGuardReduction(queued_action.payload.get("declaration_id")), source=actor)
-        battle.log_public_event(f"{actor.name} 用影的加护抵消本次1点伤害。", source=actor, target=actor)
+        battle.log_public_event(f"{actor.name} 用影的加护使本次伤害值-1。", source=actor, target=actor)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         raise ActionError("影的加护只能连锁使用。")
@@ -83,7 +86,8 @@ class ShadowGuardSkill(Skill):
                 "target_unit_ids": [actor.unit_id], "secondary_cells": [], "requires_target": False}
 
     def ai_reaction_score(self, context: Any) -> float:
-        return min(100.0, context.threat(context.actor) + 20.0)
+        cost = self.mana_cost_for_payload(context.battle, context.actor, context.payload)
+        return context.simulated_reaction(self, 18.0 * cost)
 
 
 class ShadowFriendlyLossField(BattleFieldEffect):
@@ -152,7 +156,7 @@ class ShadowFullHealthSurvivalTrait(Trait):
     def lethal_damage_remaining_hp(self, battle: Battle, ctx: DamageContext) -> float | None:
         owner = self.owner
         if (owner is not None and ctx.target is owner
-                and owner.current_hp >= owner.max_health - 1e-9):
+                and ctx.health_at_hit >= owner.max_health - 1e-9):
             return owner.max_health / 4
         return None
 

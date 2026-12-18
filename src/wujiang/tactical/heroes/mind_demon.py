@@ -234,7 +234,7 @@ class MentalBurstSkill(Skill):
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__("mental_burst", "精神爆裂", "每2轮一次；全场正被压制的单位各受固定4伤。",
+        super().__init__("mental_burst", "精神爆裂", "每2轮一次；全场正被压制的单位各受到按攻4结算的伤害。",
                          cooldown_turns=2, target_mode="self")
 
     def targets(self, battle: Battle) -> list[Unit]:
@@ -261,9 +261,20 @@ class MentalBurstSkill(Skill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
-        return sum((90.0 if target.player_id != actor.player_id else -135.0)
-                   * min(1.0, target.current_hp / 0.5)
-                   for target in self.targets(battle))
+        value = 0.0
+        for target in self.targets(battle):
+            if target.magic_immunity or target.total_shields() > 0:
+                continue
+            amount = battle.damage_rule.calculate_damage(4, target.stat("defense"))
+            damage = min(target.current_hp, target.damage_fraction_after_limits(amount))
+            value += damage * (90.0 if target.player_id != actor.player_id else -135.0)
+        return value
+
+    def directly_damages_on_use(self) -> bool:
+        return True
+
+    def ai_attack_power(self, battle, actor, payload, target, cells) -> float:
+        return 4.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -274,7 +285,7 @@ class MentalBurstSkill(Skill):
             actor=actor, display_name=self.name, effect_code="mental_burst_effect",
             target_units=targets,
             target_cells=[cell for target in targets for cell in battle.unit_cells(target)],
-            include_cell_units=False, payload={}, effect_resolver=self._resolve)
+            include_cell_units=False, payload={"attack_power": 4}, effect_resolver=self._resolve)
 
     def _resolve(self, battle: Battle, actor: Unit, queued: QueuedAction) -> None:
         for unit_id in queued.target_unit_ids:
@@ -282,7 +293,7 @@ class MentalBurstSkill(Skill):
             if target is None or not _present(target) or not target.has_status("精神压制"):
                 continue
             battle.resolve_damage(DamageContext(
-                source=actor, target=target, attack_power=0, raw_damage=4,
+                source=actor, target=target, attack_power=4,
                 is_skill=True, action_name=self.name, tags={"skill", self.code}))
 
 

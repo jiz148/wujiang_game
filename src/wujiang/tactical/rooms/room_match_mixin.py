@@ -31,7 +31,7 @@ class RoomMatchMixin:
     def _configuration_blocker(self) -> Optional[str]:
         from wujiang.tactical.rooms.multiplayer import (
             BP_FORMAT_TIER,
-            TEAM_IDS,
+            max_random_roster_size,
             team_name,
         )
         if self.mode == "autochess":
@@ -46,52 +46,51 @@ class RoomMatchMixin:
             return "仍有开放席位未被真人或 AI 占用。"
         if self.human_seat_count() <= 0:
             return "当前至少需要一个真人席位才能开始。"
+        teams = self._team_ids()
+        if len(teams) < 2:
+            return "请将席位分到至少两支队伍。"
         if self.mode == "bp":
             self._sync_default_captains()
-            for team_id in TEAM_IDS:
-                captain = self.seats.get(self.bp_captains.get(team_id, -1))
-                if captain is None or not captain.occupied or captain.team_id != team_id:
-                    return f"请先为{team_name(team_id)}指定真人队长。"
+            if not self._bp_individual():
+                for team_id in teams:
+                    captain = self.seats.get(self.bp_captains.get(team_id, -1))
+                    if captain is None or not captain.occupied or captain.team_id != team_id:
+                        return f"请先为{team_name(team_id)}指定真人队长。"
             if self.bp_format == BP_FORMAT_TIER:
                 if not self._tier_pool_can_start():
-                    return "勾选的等级里没有足够的武将，双方无法各选到一名。"
+                    return "勾选的等级里没有足够的武将，无法让每位玩家各选到一名。"
                 return None
             if not self._bp_draft_feasible([]):
-                return f"当前公开武将无法在每队总等级{self._bp_level_cap()}的上限内完成双方禁选。"
+                return f"当前公开武将无法在总等级{self._bp_level_cap()}的上限内完成禁选。"
             return None
         if self.mode == "random":
-            for team_id in TEAM_IDS:
+            maximum = max_random_roster_size(len(teams))
+            if self.random_roster_size > maximum:
+                return f"当前武将池无法为 {len(teams)} 队分配不重复的武将，请把 n 调至 {maximum} 或以下。"
+            for team_id in teams:
                 if self._team_quota_sum(team_id) != self.random_roster_size:
                     return f"{team_name(team_id)}的随机武将配额之和必须等于 n = {self.random_roster_size}。"
             return None
-        for team_id in TEAM_IDS:
+        for team_id in teams:
             if sum(seat.hero_total_count for seat in self._team_seats(team_id)) <= 0:
                 return f"{team_name(team_id)}还没有配置任何武将。"
         return None
 
 
     def _legacy_start_blocker(self) -> Optional[str]:
-        from wujiang.tactical.rooms.multiplayer import (
-            TEAM_IDS,
-            team_name,
-        )
-        if self.battle is not None:
-            return "å½“å‰æˆ¿é—´å·²ç»åœ¨å¯¹å±€ä¸­ã€‚"
-        if not self.seats:
-            return "æˆ¿é—´é‡Œè¿˜æ²¡æœ‰å¸­ä½ã€‚"
-        if any(not seat.occupied for seat in self.seats.values()):
-            return "ä»æœ‰å¼€æ”¾å¸­ä½æœªè¢«çœŸäººæˆ– AI å ç”¨ã€‚"
-        if self.human_seat_count() <= 0:
-            return "å½“å‰è‡³å°‘éœ€è¦ä¸€ä¸ªçœŸäººå¸­ä½æ‰èƒ½å¼€å§‹ã€‚"
-        if self.mode == "random":
-            for team_id in TEAM_IDS:
-                if self._team_quota_sum(team_id) != self.random_roster_size:
-                    return f"{team_name(team_id)} çš„éšæœºæ­¦å°†é…é¢ä¹‹å’Œå¿…é¡»ç­‰äºŽ n = {self.random_roster_size}ã€‚"
+        return self._configuration_blocker()
+
+
+    def _effective_turn_limit_winner(self) -> Optional[int]:
+        from wujiang.tactical.rooms.multiplayer import TEAM_IDS
+
+        teams = self._team_ids()
+        if len(teams) != 2:
             return None
-        for team_id in TEAM_IDS:
-            if sum(seat.hero_total_count for seat in self._team_seats(team_id)) <= 0:
-                return f"{team_name(team_id)} è¿˜æ²¡æœ‰é…ç½®ä»»ä½•æ­¦å°†ã€‚"
-        return None
+        # Two nonstandard colors use the second side, as in Battle.start_battle.
+        if teams != TEAM_IDS:
+            return teams[-1]
+        return int(getattr(self, "turn_limit_winner", 2) or 2)
 
 
     def start_battle(self, token: str, *, require_confirmation: bool = False) -> None:
@@ -104,7 +103,6 @@ class RoomMatchMixin:
             RoomError,
             SKIRMISH_HERO_TURN_LIMIT,
             create_room_battle,
-            default_army_orders,
             time,
         )
         with self._lock:
@@ -137,35 +135,36 @@ class RoomMatchMixin:
             else:
                 self.require_seat(token)
             if self.status != ("bp" if self.mode == "bp" else "lobby"):
-                raise RoomError("å½“å‰æˆ¿é—´å·²ç»åœ¨å¯¹å±€ä¸­ã€‚")
+                raise RoomError("当前房间已经在对局中。")
             blocker = self._start_blocker() if require_confirmation else self._configuration_blocker()
             if blocker is not None:
                 raise RoomError(blocker)
+            for seat in self.seats.values():
+                seat.ai_takeover = False
             if self.mode == "bp":
                 self._materialize_bp_assignments()
             if self.mode == "random":
                 assignments = self._team_random_rosters()
                 for seat in self.seats.values():
                     seat.replace_roster(assignments[seat.team_id].get(seat.player_id, []))
-            player1_entries = self._battle_entries_for_team(1)
-            player2_entries = self._battle_entries_for_team(2)
+            entries = {team: self._battle_entries_for_team(team) for team in self._team_ids()}
             self.match_number += 1
             self.current_match_id = f"{self.room_id}-{self.match_number}"
             try:
                 self.battle = create_room_battle(
-                    player1_entries,
-                    player2_entries,
+                    entries_by_team=entries,
                     mode=self.mode,
                     board_width=int(getattr(self, "board_width", DEFAULT_BOARD_WIDTH) or DEFAULT_BOARD_WIDTH),
                     board_height=int(getattr(self, "board_height", DEFAULT_BOARD_HEIGHT) or DEFAULT_BOARD_HEIGHT),
                     turn_timeout_limit=int(getattr(self, "hero_turn_limit", 0) or SKIRMISH_HERO_TURN_LIMIT),
-                    turn_timeout_winner=int(getattr(self, "turn_limit_winner", 2) or 2),
+                    turn_timeout_winner=self._effective_turn_limit_winner(),
                     special_mode_codes=self.bp_special_modes if self.mode == "bp" else (),
                 )
             except (ActionError, ValueError) as exc:
                 raise RoomError("当前战场放不下这些武将，请把战场调大后再开局。") from exc
-            self.battle.army_orders = default_army_orders()
-            for team_id, commands in self.army_orders_by_team.items():
+            self.battle.army_orders = {team_id: {} for team_id in entries}
+            for team_id in entries:
+                commands = self.army_orders_by_team.get(team_id)
                 if not isinstance(commands, dict):
                     continue
                 if commands.get("order"):
@@ -199,8 +198,6 @@ class RoomMatchMixin:
             self.turn_deadline_at = None
             self.last_turn_timeout = None
             self.status = "battle"
-            for seat in self.seats.values():
-                seat.ai_takeover = False
             self._bind_replay_checkpoint()
             self._record_replay_step("battle_start")
             self._sync_army_ai_players()
@@ -242,6 +239,7 @@ class RoomMatchMixin:
             self.bp_hero_pool = ()
             self.bp_special_modes = ()
             self.bp_actions = []
+            self.bp_skipped_bans.clear()
             self.bp_assignments = {}
             for seat in self.seats.values():
                 if self.mode != "bp":
@@ -268,11 +266,15 @@ class RoomMatchMixin:
             if bool(getattr(seat, "ai_takeover", False)):
                 raise RoomError("当前已交给 AI 接管，请先停止接管再操作。")
             if self.battle is None:
-                raise RoomError("å½“å‰æˆ¿é—´è¿˜æ²¡æœ‰å¼€å§‹å¯¹å±€ã€‚")
+                raise RoomError("当前房间还没有开始对局。")
             current_player = self.current_input_player_id()
             instant_override = self.allows_instant_action_override(seat, payload)
             if current_player != seat.team_id and not instant_override:
-                raise RoomError("çŽ°åœ¨è¿˜æ²¡è½®åˆ°ä½ è¿™è¾¹æ“ä½œã€‚")
+                raise RoomError("现在还没轮到你方操作。")
+            if not instant_override:
+                responsible_seat = self._current_prompt_seat()
+                if responsible_seat is not None and responsible_seat.player_id != seat.player_id:
+                    raise RoomError("现在还没轮到你控制的单位。")
             actor_unit_id = payload.get("unit_id")
             if actor_unit_id:
                 actor = (self.battle.choice_prompt_unit(str(actor_unit_id))
@@ -280,16 +282,12 @@ class RoomMatchMixin:
                 if actor is None:
                     raise RoomError("当前选择的单位已经不存在。")
                 if actor.player_id != seat.team_id:
-                    raise RoomError("ä¸èƒ½æ“ä½œå¯¹æ–¹å•ä½ã€‚")
+                    raise RoomError("不能操作敌方单位。")
                 prompt_owner = (self.battle.pending_damage_choice.get("owner_seat_id")
                                 if payload.get("type") == "damage_choice"
                                 and self.battle.pending_damage_choice is not None else None)
                 if (prompt_owner or self._unit_owner_seat_id(actor)) != seat.player_id:
-                    raise RoomError("ä¸èƒ½æ“ä½œåŒé˜Ÿå…¶ä»–å¸­ä½æ‹¥æœ‰çš„å•ä½ã€‚")
-            elif not instant_override:
-                responsible_seat = self._current_prompt_seat()
-                if responsible_seat is not None and responsible_seat.player_id != seat.player_id:
-                    raise RoomError("çŽ°åœ¨è¿˜æ²¡è½®åˆ°ä½ æŽ§åˆ¶çš„å•ä½ã€‚")
+                    raise RoomError("不能操作队友的单位。")
             tutorial_response_recovery = (
                 copy.deepcopy(self.battle)
                 if self.tutorial_state is not None and self.tutorial_state["step_id"] == "chain_response"
@@ -360,8 +358,15 @@ class RoomMatchMixin:
             self.touch()
 
 
+    def _can_surrender(self, seat: PlayerSeat | None) -> bool:
+        if seat is None or self.status != "battle" or self.battle is None or self.battle.winner is not None:
+            return False
+        return len(self._team_ids()) == 2 or seat.team_id in self.battle.living_teams()
+
+
     def surrender(self, token: str) -> None:
         from wujiang.tactical.rooms.multiplayer import (
+            ActionError,
             RoomError,
             team_name,
         )
@@ -369,7 +374,24 @@ class RoomMatchMixin:
             seat = self.require_seat(token)
             if self.battle is None or self.status != "battle":
                 raise RoomError("\u5f53\u524d\u623f\u95f4\u4e0d\u5728\u5bf9\u5c40\u4e2d\uff0c\u4e0d\u80fd\u6295\u964d\u3002")
-            winner = 2 if seat.team_id == 1 else 1
+            teams = self._team_ids()
+            if len(teams) > 2:
+                try:
+                    self.battle.surrender_team(seat.team_id, seat.name or f"席位 {seat.player_id}")
+                except ActionError as exc:
+                    raise RoomError(str(exc)) from exc
+                # Previously planned AI actions may now have an invalid actor or target.
+                self.pending_simulation_action = None
+                self.status = "finished" if self.battle.winner is not None else "battle"
+                self._record_replay_step("surrender")
+                if self.status == "finished":
+                    self._finish_replay()
+                else:
+                    self._advance_simulation_due(force_steps=1)
+                self._sync_turn_timer()
+                self.touch()
+                return
+            winner = next(team for team in teams if team != seat.team_id)
             self.battle.pending_chain = None
             self.battle.pending_respawn_unit_ids = []
             self.battle.winner = winner
@@ -389,6 +411,8 @@ class RoomMatchMixin:
                 f"\u6295\u964d\u3002{team_name(winner)}\u83b7\u80dc\u3002"
             )
             self.status = "finished"
+            self.pending_simulation_action = None
+            self._sync_turn_timer()
             self._record_replay_step("surrender")
             self._finish_replay()
             self.touch()

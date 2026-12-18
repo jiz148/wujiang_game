@@ -1,7 +1,8 @@
 // Application entry point: wires the modules together and boots the UI.
 import { bindEvents, ensureDynamicUiScaffolding } from './core/events.js';
 import { recordProductEvent, roomQueryId } from './core/net.js';
-import { refreshState } from './core/render.js';
+import { refreshState, render } from './core/render.js';
+import { markConnectionLost, showConnectionNotice } from './core/connection.js';
 import { state, ui } from './core/state.js';
 import { initializeProfileState } from './platform/auth.js';
 import { initializeAuthState, refreshAuthSession, refreshRecentMatches } from './platform/home.js';
@@ -19,6 +20,7 @@ function reportFailure(error) {
   failureReported = true;
   // 启动阶段出错时外壳还是隐藏的，不揭开就只剩一片空白。
   document.body.classList.remove("is-booting");
+  showConnectionNotice();
   const detail = error?.stack || error?.message || String(error);
   const host = document.getElementById("main-content") || document.body;
   const banner = document.createElement("div");
@@ -40,21 +42,52 @@ function reportFailure(error) {
 window.addEventListener("error", (event) => reportFailure(event.error || event.message));
 window.addEventListener("unhandledrejection", (event) => reportFailure(event.reason));
 
-window.addEventListener("DOMContentLoaded", async () => {
+let checkingSession = false;
+let sessionReady = false;
+
+async function connectSession() {
+  if (checkingSession) return;
+  checkingSession = true;
+  try {
+    await refreshAuthSession();
+    sessionReady = true;
+    recordProductEvent("home_view", {
+      entry_state: state.authUser ? "logged_in" : "anonymous",
+    });
+    if (!state.authUser) {
+      state.connectionLostAt = ui.pollBackoffMs = 0;
+      showConnectionNotice();
+      render();
+      return;
+    }
+    syncIdentityFromUrl();
+    void refreshRecentMatches();
+    await refreshState({ preserveScreen: false });
+  } catch (error) {
+    if (error instanceof Error || sessionReady) throw error;
+    markConnectionLost();
+  } finally {
+    checkingSession = false;
+  }
+}
+
+function reconnect() {
+  if (document.hidden || checkingSession || ui.refreshInFlight) return;
+  ui.nextHomePollAt = ui.nextRoomPollAt = Date.now() + 4000;
+  if (!sessionReady) void connectSession().catch(reportFailure);
+  else if (state.authUser) void refreshState();
+}
+
+window.addEventListener("DOMContentLoaded", () => {
   try {
     hydrateStaticLabels();
     initializeAuthState();
     initializeProfileState();
-    await refreshAuthSession();
-    recordProductEvent("home_view", {
-      entry_state: state.authUser ? "logged_in" : "anonymous",
-    });
-    syncIdentityFromUrl();
     ensureDynamicUiScaffolding();
     globalThis.WujiangBattleFeedback?.initialize();
     bindEvents();
-    await refreshRecentMatches({renderAfter: false});
-    await refreshState({ preserveScreen: false });
+    document.getElementById("connection-retry").addEventListener("click", reconnect);
+    void connectSession().catch(reportFailure);
   } catch (error) {
     reportFailure(error);
     return;
@@ -64,8 +97,13 @@ window.addEventListener("DOMContentLoaded", async () => {
   // 自走棋观战读已提交帧，高倍速时最多每秒取五帧；普通对局保持原周期。
   // 上一次还没回来就不发下一次，断线会逐步退避，避免把页面堵死。
   ui.pollHandle = window.setInterval(() => {
-    if (ui.refreshInFlight) return;
+    if (checkingSession || ui.refreshInFlight) return;
     const now = Date.now();
+    if (!sessionReady) {
+      if (now >= ui.nextHomePollAt && !document.hidden) void connectSession().catch(reportFailure);
+      return;
+    }
+    if (!state.authUser) return;
     if (!roomQueryId()) {
       if (now < ui.nextHomePollAt) return;
       ui.nextHomePollAt = now + 4000;
@@ -80,5 +118,13 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   document.addEventListener("visibilitychange", () => {
     ui.nextRoomPollAt = document.hidden ? Date.now() + 5000 : 0;
+    if (!document.hidden && state.connectionLostAt) reconnect();
+  });
+  window.addEventListener("online", reconnect);
+  window.addEventListener("offline", () => {
+    if (!sessionReady || (state.authUser && !state.historicalMatchId)) {
+      markConnectionLost();
+      if (state.room) render();
+    }
   });
 });

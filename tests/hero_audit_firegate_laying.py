@@ -1,4 +1,4 @@
-"""R182 laying skills with fixed damage, visible point cells, and signed AI decisions."""
+"""R182 laying skills with attack power 4, visible point cells, and signed AI decisions."""
 
 from collections import Counter
 from pathlib import Path
@@ -48,7 +48,7 @@ class FiregateLayingAudit(IroEyeChoices):
         friend.current_hp = friend.max_health = 12
         for enemy in enemies:
             enemy.current_hp = enemy.max_health = 12
-            enemy.base_stats.defense = 9
+            enemy.base_stats.defense = 4
         affected = {enemy.unit_id for enemy in enemies}
         size = len(hand_cells)
         self.assertEqual(actor.targeting_range(), 1)
@@ -62,7 +62,7 @@ class FiregateLayingAudit(IroEyeChoices):
         with self.assertRaises(core.ActionError):
             board.perform_action(wrong_shape)
         self.assertEqual((actor.current_mana, shape.uses_this_battle, len(blast_points(board))), (mana, 0, 0))
-        self.save_board(board, actor, '同棋盘比较完整标准AI的自由选择。目标全为高守，所选铺点技能能同时覆盖全部且不伤友军。')
+        self.save_board(board, actor, '同棋盘比较完整标准AI的自由选择。目标全为守4，所选铺点技能能同时覆盖全部且不伤友军。')
         records = {}
         for mode in ('manual', 'standard'):
             trial = board if mode == 'manual' else self.restore()
@@ -83,7 +83,7 @@ class FiregateLayingAudit(IroEyeChoices):
             self.settle(trial)
             expected_mana = mana - (1.5 if code == self.heavy else 0)
             self.assertEqual(([unit.current_hp for unit in victims], safe.current_hp, owner.current_mana),
-                             ([8] * len(victims), 12, expected_mana))
+                             ([11.5] * len(victims), 12, expected_mana))
             self.points(trial, owner, cells)
             self.assertEqual(owner.get_skill(code).uses_this_turn, 1)
             records[mode].update(hp=[unit.current_hp for unit in victims], points=[cell.to_dict() for cell in cells])
@@ -119,15 +119,15 @@ class FiregateLayingAudit(IroEyeChoices):
             board.perform_action(distant)
         self.play(board, heavy)
         self.assertEqual((actor.current_mana, enemy.current_hp, enemy.total_shields(), friend.current_hp),
-                         (0, 20, 0, 16))
+                         (0, 20, 0, 19.5))
         self.points(board, actor, heavy_cells)
         divine_cells = self.rectangle(0, 0, 1, 6)
         self.play(board, self.area(actor, self.divine, divine_cells))
-        self.assertEqual((enemy.current_hp, friend.current_hp, immune.current_hp, outside.current_hp), (16, 12, 20, 20))
+        self.assertEqual((enemy.current_hp, friend.current_hp, immune.current_hp, outside.current_hp), (19.5, 19, 20, 20))
         self.points(board, actor, heavy_cells + divine_cells)
         whip_cells = [core.Position(0, 0)]
         self.play(board, self.area(actor, self.whip, whip_cells))
-        self.assertEqual((enemy.current_hp, friend.current_hp, immune.current_hp, outside.current_hp), (12, 12, 20, 20))
+        self.assertEqual((enemy.current_hp, friend.current_hp, immune.current_hp, outside.current_hp), (19, 19, 20, 20))
         all_cells = heavy_cells + divine_cells + whip_cells
         self.points(board, actor, all_cells)
         atomic_json(Path('outcome.json'), dict(cells=[cell.to_dict() for cell in all_cells],

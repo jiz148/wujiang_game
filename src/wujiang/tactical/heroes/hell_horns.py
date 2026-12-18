@@ -124,7 +124,7 @@ class HellSilverRockSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("hell_silver_rock", "Hell's Rock",
-                         "仅复活后可用且每次复活重置；自身9×9敌方单位受到固定4点半破魔伤害，实伤者下一本人进攻回合不能行动。",
+                         "仅复活后可用且每次复活重置；自身9×9敌方单位受到按攻4结算的半破魔伤害，实伤者下一本人进攻回合不能行动。",
                          max_uses_per_battle=1, target_mode="none")
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -149,7 +149,7 @@ class HellSilverRockSkill(Skill):
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
                                 payload: dict[str, Any]) -> dict[str, Any]:
         cells = _square(battle, actor, 4)
-        return {"declared_area_cells": positions_to_dict(cells),
+        return {"attack_power": 4, "declared_area_cells": positions_to_dict(cells),
                 "declared_silver_rock_ids": [unit.unit_id for unit in self.targets(battle, actor, cells)]}
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
@@ -176,10 +176,27 @@ class HellSilverRockSkill(Skill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
-        return -1000.0 if not self.targets(battle, actor) else sum(
-            55.0 + 100.0 * min(4.0, unit.current_hp)
-            for unit in self.targets(battle, actor) if not unit.magic_immunity
-        ) - 65.0
+        targets = self.targets(battle, actor)
+        if not targets:
+            return -1000.0
+        value = -65.0
+        for unit in targets:
+            if unit.magic_immunity:
+                continue
+            power = 3 if unit.total_shields() > 0 else 4
+            amount = battle.damage_rule.calculate_damage(power, unit.stat("defense"))
+            damage = min(unit.current_hp, unit.damage_fraction_after_limits(amount))
+            if damage > 0:
+                value += 100.0 * damage
+                if damage < unit.current_hp and not unit.skill_non_damage_effects_blocked():
+                    value += 55.0
+        return value
+
+    def directly_damages_on_use(self) -> bool:
+        return True
+
+    def ai_attack_power(self, battle, actor, payload, target, cells) -> float:
+        return 4.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -187,7 +204,7 @@ class HellSilverRockSkill(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         for target in self.get_target_units_for_payload(battle, actor, payload):
             ctx = battle.resolve_damage(DamageContext(
-                source=actor, target=target, attack_power=4, raw_damage=4,
+                source=actor, target=target, attack_power=4,
                 is_skill=True, action_name=self.name, half_ignore_shield=True,
                 tags={"skill", self.code},
             ))
@@ -205,14 +222,14 @@ def _resolve_gold_aura(battle: Battle, actor: Unit, queued_action: Any) -> None:
         if (target is not None and target.alive and target is not actor
                 and any(cell in declared_cells for cell in battle.unit_cells(target))):
             battle.resolve_damage(DamageContext(
-                source=actor, target=target, attack_power=3, raw_damage=3,
+                source=actor, target=target, attack_power=3,
                 is_skill=True, action_name="金角炽热", tags={"skill", "hell_gold_aura"},
             ))
 
 
 class HellGoldAuraTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("金角炽热", "每个金角自己的回合开始时，对本人周围的所有单位造成3点伤害，包括友军。")
+        super().__init__("金角炽热", "每个金角自己的回合开始时，按攻3对本人周围的所有单位造成伤害，包括友军。")
 
     def on_any_turn_start(self, battle: Battle, active_unit: Unit) -> None:
         owner = self.owner
@@ -226,7 +243,7 @@ class HellGoldAuraTrait(Trait):
         for target in targets:
             battle.queue_skill_effect_action(
                 actor=owner, display_name="金角炽热", effect_code="hell_gold_aura",
-                effect_resolver=_resolve_gold_aura, payload={"cells": positions_to_dict(cells)},
+                effect_resolver=_resolve_gold_aura, payload={"attack_power": 3, "cells": positions_to_dict(cells)},
                 target_units=[target], target_cells=cells, include_cell_units=False,
                 hostile=target.player_id != owner.player_id,
             )

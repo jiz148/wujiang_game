@@ -59,10 +59,7 @@ class ElectronicLaserDamageBonusTrait(Trait):
             return
         if not (ctx.is_skill or "attack" in ctx.tags) or owner.stat("attack") <= ctx.target.stat("attack"):
             return
-        if ctx.raw_damage is None:
-            ctx.attack_power += 1
-        else:
-            ctx.raw_damage += 1
+        ctx.adjust_damage_power(1)
 
 
 @independent_area_component
@@ -88,10 +85,7 @@ class ElectronicBarrierPersonalGuardTrait(Trait):
         if receipt in ctx.modifier_receipts:
             return
         ctx.modifier_receipts.add(receipt)
-        if ctx.raw_damage is None:
-            ctx.attack_power = max(0.0, ctx.attack_power - 1)
-        else:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - 1)
+        ctx.adjust_damage_power(-1)
 
 
 class ElectronicBarrierAuraField(BattleFieldEffect):
@@ -123,10 +117,7 @@ class ElectronicBarrierAuraField(BattleFieldEffect):
         is_barrier_owner = any(isinstance(effect, ElectronicBarrierAuraField) and effect.source(battle) is ctx.target
                                for effect in battle.field_effects)
         reduction = 1.0 if is_barrier_owner else 2.0 if ctx.target.race == "机甲" else 1.0
-        if ctx.raw_damage is None:
-            ctx.attack_power = max(0.0, ctx.attack_power - reduction)
-        else:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - reduction)
+        ctx.adjust_damage_power(-reduction)
         ctx.modifier_receipts.add("electronic_barrier_aura")
 
     def affected_cells(self, battle: Battle) -> list[Position]:

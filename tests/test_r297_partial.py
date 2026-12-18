@@ -161,8 +161,8 @@ class R297ConfirmedRules(unittest.TestCase):
         self.assertTrue(battle.unit_in_weather("沙尘", enemy))
         battle.perform_action({"type": "end_turn"})
         self.settle(battle)
-        self.assertEqual(enemy.current_hp, 17)
-        self.assertEqual(ally.current_hp, 17)
+        for unit in (ally, enemy):
+            self.assertEqual(unit.current_hp, 20 - battle.damage_rule.calculate_damage(3, unit.stat("defense")))
         self.assertTrue(any("等待玩家 2 的连锁响应" in line for line in battle.logs))
         king.position = Position(8, 8)
         self.assertFalse(battle.unit_in_weather("沙尘", enemy))

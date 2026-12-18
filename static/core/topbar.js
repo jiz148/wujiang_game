@@ -20,7 +20,7 @@ import { leaveRoom } from '../tactical/room-api.js';
 let accountMenu = null;
 let primaryButton = null;
 
-async function confirmLogout() {
+export async function confirmLogout() {
   const ok = await confirmDialog({
     title: "退出登录",
     body: "退出后会先离开当前房间，并需要重新登录才能继续。房间还在，其他人可以继续使用。",
@@ -68,11 +68,15 @@ function build(host) {
   host.append(primaryButton, accountMenu);
 }
 
-/**
- * 右上角不再放房间/战场跳转。进战场在房间页，回大厅在战场「更多」里。
- * 这里留下钩子，以免以后要再挂一个全站级动作时又去改结构。
- */
 function primaryAction() {
+  if (state.screen === "draft" && !hasRoom() && !state.historicalMatchId &&
+      ["skirmish", "settings", "library"].includes(state.homeFlow)) {
+    return { label: "返回主菜单", variant: "subtle", go: () => {
+      if (state.roomCreateBusy || state.roomJoinBusy) return;
+      state.modePickerOpen = false;
+      setScreen("menu");
+    } };
+  }
   return null;
 }
 
@@ -84,6 +88,7 @@ export function renderTopbar() {
   const action = primaryAction();
   primaryButton.classList.toggle("hidden", !action);
   if (action) {
+    primaryButton.disabled = Boolean(state.roomCreateBusy || state.roomJoinBusy);
     primaryButton.textContent = action.label;
     primaryButton.classList.toggle("btn--primary", action.variant === "primary");
     primaryButton.classList.toggle("btn--subtle", action.variant !== "primary");
@@ -95,6 +100,6 @@ export function renderTopbar() {
   const menuItem = accountMenu.itemEls.get("menu");
   if (menuItem) {
     menuItem.textContent = inRoom ? "退出房间" : "返回主菜单";
-    menuItem.classList.toggle("hidden", !inRoom && state.screen === "menu");
+    menuItem.classList.toggle("hidden", !inRoom && (state.screen === "menu" || Boolean(action)));
   }
 }

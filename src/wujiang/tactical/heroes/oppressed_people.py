@@ -155,7 +155,7 @@ class CellularPeopleTrait(Trait):
                 chosen = battle.optional_position_choice(
                     caster, codes, action_name=f"治疗{owner.name}的身体格",
                     kind="required_option_selection",
-                    choice_context={"oppressed_heal_target": owner.unit_id,
+                    choice_context={"oppressed_heal_target": owner.unit_id, "board_cells": True,
                                     "source_unit_id": owner.unit_id,
                                     "option_labels": labels})
                 if chosen in labels:

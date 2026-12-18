@@ -141,167 +141,6 @@ body.chrome-hidden .topbar {
   color: var(--accent-hi);
 }
 
-/* ---- 登录门 ---- */
-
-.gate-screen {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.gate-card {
-  width: min(360px, 100%);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-6);
-  padding: var(--s-7) var(--s-6);
-  border: 1px solid var(--line);
-  border-radius: var(--r-3);
-  background: var(--surface-1);
-  box-shadow: var(--shadow-3);
-}
-
-.gate-brand {
-  text-align: center;
-}
-
-.gate-title {
-  font-family: var(--font-display);
-  font-size: 34px;
-  font-weight: 700;
-  letter-spacing: 0.24em;
-  text-indent: 0.24em;
-  color: var(--accent);
-  line-height: 1.1;
-}
-
-.gate-tagline {
-  margin-top: var(--s-2);
-  color: var(--text-3);
-  font-size: var(--fs-sm);
-}
-
-.gate-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-4);
-}
-
-.gate-actions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-  margin-top: var(--s-1);
-}
-
-.gate-message {
-  min-height: 18px;
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-  text-align: center;
-}
-
-.gate-message.is-error {
-  color: var(--warn);
-}
-
-/* ---- 主菜单 ---- */
-
-.menu-screen {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.menu-layout {
-  width: min(420px, 100%);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-5);
-}
-
-.menu-head {
-  text-align: center;
-}
-
-.menu-title {
-  font-family: var(--font-display);
-  font-size: 30px;
-  font-weight: 700;
-  letter-spacing: 0.24em;
-  text-indent: 0.24em;
-  color: var(--accent);
-}
-
-.menu-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-}
-
-.menu-entry {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  height: auto;
-  padding: var(--s-3) var(--s-4);
-  border: 1px solid var(--line);
-  border-radius: var(--r-2);
-  background: var(--surface-1);
-  text-align: left;
-  white-space: normal;
-}
-
-.menu-entry:hover:not(:disabled) {
-  background: var(--surface-2);
-  border-color: var(--line-strong);
-}
-
-.menu-entry--primary {
-  border-color: var(--accent-lo);
-  background: var(--accent-soft);
-}
-
-.menu-entry--primary:hover:not(:disabled) {
-  background: rgba(212, 163, 64, 0.2);
-  border-color: var(--accent);
-}
-
-.menu-entry__title {
-  font-size: var(--fs-md);
-  font-weight: 700;
-  color: var(--text-1);
-}
-
-.menu-entry--primary .menu-entry__title {
-  color: var(--accent-hi);
-}
-
-.menu-entry__desc,
-.menu-entry__meta {
-  font-size: var(--fs-sm);
-  font-weight: 400;
-  color: var(--text-3);
-}
-
-.menu-entry__meta {
-  color: var(--text-2);
-}
-
-.menu-account {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-3);
-  padding-top: var(--s-3);
-  border-top: 1px solid var(--line);
-}
-
-.menu-account__name {
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-}
 
 /* 双栏网格只对房间大厅有意义。其他流程的右栏内容整块隐藏，若仍按网格排布，
    就会空出半个屏幕——正是「布局产生大量空闲空间」的来源。 */
@@ -4772,18 +4611,32 @@ button.strategy-map-tool svg {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--s-3);
-  flex-wrap: nowrap;
+  gap: var(--s-2);
+  flex-wrap: wrap;
 }
 
 .seat-head .seat-name {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .seat-head .seat-controls {
   margin-left: auto;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   justify-content: flex-end;
+}
+
+#room-team-format {
+  font: 600 16px var(--font-sans, sans-serif);
+  letter-spacing: .05em;
+  color: #dceef5;
+}
+
+#room-team-hint {
+  margin: 0 0 var(--s-3);
+  color: #adc4cf;
+  font-size: var(--fs-sm);
+  line-height: 1.65;
 }
 
 .seat-name {
@@ -4807,15 +4660,16 @@ button.strategy-map-tool svg {
   white-space: nowrap;
 }
 
-/* 同一种标签永远同一种颜色，只比底色稍亮一点，用来扫一眼分清身份。 */
-.seat-badge--red {
-  background: rgba(201, 122, 74, 0.2);
-  color: #d4a07c;
-}
+.team-1 { --team-ink: #ffb4a3; --team-bg: #792e2b; }
+.team-2 { --team-ink: #a3d8ff; --team-bg: #225684; }
+.team-3 { --team-ink: #95ebba; --team-bg: #136143; }
+.team-4 { --team-ink: #ddbcff; --team-bg: #613b89; }
 
-.seat-badge--blue {
-  background: rgba(74, 144, 168, 0.2);
-  color: #7eb4c6;
+.seat-badge.seat-team {
+  color: var(--team-ink);
+  background: color-mix(in srgb, var(--team-bg) 55%, #0b1924);
+  border: 1px solid color-mix(in srgb, var(--team-ink) 42%, transparent);
+  font-size: 13px;
 }
 
 .seat-badge--human {
@@ -5773,14 +5627,7 @@ body.battle-mode .battle-screen {
   color: #fff8ef;
   font-size: 12px;
   font-weight: 700;
-}
-
-.battle-turn-banner__player.is-player-1 {
-  background: var(--player1);
-}
-
-.battle-turn-banner__player.is-player-2 {
-  background: var(--player2);
+  background: var(--team-bg);
 }
 
 .battle-turn-banner__subject {
@@ -6269,6 +6116,12 @@ body.battle-mode .effect-pill {
   grid-area: 1 / 1;
 }
 
+/* 底板独自决定镜头尺寸。坐骑标签和骑手的最小宽高不能撑大棋子层的网格。 */
+#board-world > #board-pieces {
+  position: absolute;
+  inset: 0;
+}
+
 .board-pieces {
   position: relative;
   display: grid;
@@ -6383,6 +6236,39 @@ body.battle-mode .cell {
   outline-offset: -7px;
 }
 
+.cell.is-placement-option {
+  cursor: pointer;
+  border-color: #81d7ff;
+}
+
+.cell.is-placement-option::before {
+  content: "";
+  position: absolute;
+  width: 18%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #b1edff;
+  box-shadow: 0 0 0 3px #1772a8, 0 0 12px #62c6ff;
+  pointer-events: none;
+}
+
+.cell[data-route-step]::after {
+  content: attr(data-route-step);
+  position: absolute;
+  left: 6%;
+  top: 6%;
+  display: grid;
+  place-items: center;
+  width: clamp(14px, 32%, 22px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #ffda8b;
+  color: #32220a;
+  font-size: 12px;
+  font-weight: 800;
+  pointer-events: none;
+}
+
 .cell.is-footprint-destination {
   box-shadow:
     inset 0 0 0 4px rgba(35, 155, 105, 0.78),
@@ -6471,6 +6357,7 @@ body.battle-mode .cell {
 }
 
 .board-piece.is-terrain-occupant {
+  position: relative;
   pointer-events: auto;
   cursor: pointer;
 }
@@ -6588,6 +6475,31 @@ body.battle-mode .piece {
   --piece-fill-1: #5a1d1d;
   --piece-fill-2: #8d2f2f;
   --piece-mark: #f0a3a3;
+}
+
+/* 棋子底色表示阵营，外圈仍用己方 / 敌方的生命条颜色。 */
+.board-piece.piece:is(.team-1, .team-2, .team-3, .team-4) {
+  --piece-fill-1: var(--team-bg);
+  --piece-fill-2: color-mix(in srgb, var(--team-bg) 65%, var(--team-ink));
+  --piece-mark: var(--team-ink);
+}
+
+.board-piece.is-neutral { --hp-color: var(--team-ink); }
+
+.board-piece[data-team-mark].is-hero:not(.is-mounted-rider)::after {
+  content: attr(data-team-mark);
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  z-index: 2;
+  background: var(--team-bg);
+  color: white;
+  border: 1px solid var(--team-ink);
+  border-radius: 3px;
+  padding: 1px;
+  font-size: 10px;
+  line-height: 1;
+  pointer-events: none;
 }
 
 .piece-ring {
@@ -6793,6 +6705,14 @@ body.battle-mode .piece-name {
   white-space: nowrap;
   pointer-events: none;
   box-shadow: 0 2px 6px rgba(0, 0, 0, .4);
+}
+
+#board-pieces .mount-health-badge {
+  align-self: end;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 1px 4px;
+  font-size: 8px;
 }
 
 .mount-health-badge::after {
@@ -7074,80 +6994,6 @@ body.battle-mode .ghost-piece {
 
 .battle-vfx.is-empty {
   visibility: hidden;
-}
-
-.battle-action-cue {
-  position: absolute;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  max-width: min(260px, 60vw);
-  padding: 5px 10px 6px 7px;
-  border: 1px solid rgba(255, 227, 177, 0.72);
-  border-radius: 9px;
-  background: linear-gradient(135deg, rgba(26, 34, 43, 0.97), rgba(51, 59, 68, 0.94));
-  box-shadow: 0 4px 18px rgba(9, 17, 25, 0.45), inset 0 1px rgba(255, 255, 255, 0.12);
-  color: #fffaf0;
-  font-size: 12px;
-  font-weight: 800;
-  line-height: 1.2;
-  white-space: nowrap;
-  transform: translate(-50%, calc(-100% - 12px));
-  animation: battle-action-cue-rise var(--cue-duration, 680ms) ease-out both;
-}
-
-.battle-action-cue::after {
-  content: '';
-  position: absolute;
-  left: calc(50% + var(--cue-anchor-offset, 0px));
-  bottom: -5px;
-  width: 8px;
-  height: 8px;
-  background: #303942;
-  border-right: 1px solid rgba(255, 227, 177, 0.72);
-  border-bottom: 1px solid rgba(255, 227, 177, 0.72);
-  transform: translateX(-50%) rotate(45deg);
-}
-
-.battle-action-cue.is-below {
-  transform: translate(-50%, 16px);
-}
-
-.battle-action-cue.is-below::after {
-  top: -5px;
-  bottom: auto;
-  border: 0;
-  border-top: 1px solid rgba(255, 227, 177, 0.72);
-  border-left: 1px solid rgba(255, 227, 177, 0.72);
-}
-
-.battle-action-cue.is-move { border-color: rgba(142, 220, 204, 0.85); }
-.battle-action-cue.is-attack { border-color: rgba(255, 177, 96, 0.9); }
-.battle-action-cue.is-defense { border-color: rgba(139, 186, 255, 0.85); }
-
-.battle-action-cue__type {
-  flex: 0 0 auto;
-  padding: 3px 5px;
-  border-radius: 5px;
-  background: rgba(255, 209, 139, 0.18);
-  color: #ffd697;
-  font-size: 10px;
-  letter-spacing: 0.08em;
-}
-
-.battle-action-cue.is-move .battle-action-cue__type { background: rgba(124, 213, 190, 0.2); color: #a8efdd; }
-.battle-action-cue.is-defense .battle-action-cue__type { background: rgba(125, 172, 247, 0.2); color: #b9d4ff; }
-.battle-action-cue__name { overflow: hidden; text-overflow: ellipsis; }
-
-@keyframes battle-action-cue-rise {
-  0% { opacity: 0; translate: 0 7px; scale: 0.94; }
-  18%, 78% { opacity: 1; translate: 0 0; scale: 1; }
-  100% { opacity: 0; translate: 0 -4px; scale: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .battle-action-cue { animation: none; opacity: 1; }
 }
 
 .battle-vfx-projectile,
@@ -7747,6 +7593,29 @@ body.battle-mode .hover-card {
   color: #7a2f18;
 }
 
+.board-alert.board-placement {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: rgba(11, 28, 42, 0.9);
+  border: 1px solid rgba(136, 214, 255, 0.45);
+  color: #ffda8b;
+}
+
+.board-placement .board-alert-choice {
+  pointer-events: auto;
+  min-height: 32px;
+  border-color: #6296b3;
+  background: #143d58;
+}
+
+body.battle-mode .board-alert.board-placement.is-bottom {
+  top: auto;
+  bottom: 12px;
+}
+
 .board-alert.is-chain,
 .board-alert.is-step {
   background: transparent;
@@ -8150,12 +8019,14 @@ body.battle-mode .board-footer {
   margin-right: 6px;
 }
 
-.dot.player1 {
-  background: var(--player1);
+#battle-team-legend {
+  display: grid;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
 }
 
-.dot.player2 {
-  background: var(--player2);
+#battle-team-legend .dot {
+  background: var(--team-ink);
 }
 
 .sidebar-panel,
@@ -10956,46 +10827,6 @@ body.screen-autochess .chess-shell {
   width: 8rem;
 }
 
-.room-create {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--s-4);
-  min-height: 52vh;
-}
-
-.mode-picker {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: var(--s-3);
-  width: min(100%, 520px);
-}
-
-.mode-card {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-3);
-  width: 100%;
-  min-height: 72px;
-  padding: var(--s-4);
-  border: 1px solid var(--line);
-  border-radius: var(--r-2);
-  background: var(--surface-2);
-  color: var(--text-1);
-  text-align: left;
-  cursor: pointer;
-}
-
-.mode-card:hover:not(:disabled) {
-  border-color: var(--accent);
-}
-
-.mode-card span {
-  color: var(--text-3);
-  font-size: var(--fs-sm);
-}
 
 .room-tags {
   display: flex;
@@ -11220,16 +11051,6 @@ body.screen-autochess .chess-shell {
   border-left: 3px solid transparent;
   background: var(--surface-2);
   overflow: auto;
-}
-
-.bp-layout > .bp-side.is-team-1 {
-  grid-area: red;
-  border-left-color: #8d4540;
-}
-
-.bp-layout > .bp-side.is-team-2 {
-  grid-area: blue;
-  border-left-color: #3d5f8a;
 }
 
 .bp-side__team {

@@ -101,6 +101,7 @@ class EvilDoctorTurns(EvilDoctorAudit):
     def torture_motion(self):
         battle, doctor, enemy, ally, _, _ = self.doctor_board(units=5)
         enemy.max_health = enemy.current_hp = 10
+        enemy.base_stats.defense = 3
         initial_speed = enemy.stat('speed')
         self.cast(battle, doctor, 'torture_wheel', enemy)
         self.assertEqual((enemy.current_hp, enemy.stat('speed')), (10, initial_speed + 3))
@@ -114,10 +115,10 @@ class EvilDoctorTurns(EvilDoctorAudit):
         self.assertEqual((enemy.position, enemy.current_hp), (core.Position(4, 6), 10))
         battle.perform_action(dict(type='move', unit_id=enemy.unit_id, x=5, y=6))
         self.settle(battle)
-        self.assertEqual((enemy.position, enemy.current_hp), (core.Position(5, 6), 7))
+        self.assertEqual((enemy.position, enemy.current_hp), (core.Position(5, 6), 9.5))
         battle.move_unit(enemy, core.Position(6, 6), via_skill=True, forced=True, triggered_by_reaction=True)
         self.settle(battle)
-        self.assertEqual((enemy.position, enemy.current_hp), (core.Position(6, 6), 4))
+        self.assertEqual((enemy.position, enemy.current_hp), (core.Position(6, 6), 9))
         self.assertEqual(enemy.stat('speed'), initial_speed + 3)
 
     def stimulant_lifecycle(self):

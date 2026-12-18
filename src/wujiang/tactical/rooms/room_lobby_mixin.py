@@ -33,6 +33,26 @@ class RoomLobbyMixin:
                 return seat
         return None
 
+    def seat_for_account(self, account_user_id: Optional[int]) -> Optional[PlayerSeat]:
+        """Only account-bound multiplayer seats can be resumed across browsers."""
+        if self.mode not in {"bp", "autochess"} or account_user_id is None:
+            return None
+        with self._lock:
+            return next((seat for seat in self.seats.values()
+                         if seat.is_human and seat.token and seat.account_user_id == account_user_id), None)
+
+    def resume_player_token(self, account_user_id: int, browser_token: Optional[str]) -> Optional[str]:
+        """Resolve an invite after login without marking another account's stale seat online."""
+        with self._lock:
+            existing = self.seat_for_account(account_user_id)
+            if existing is not None:
+                return existing.token
+            # Older saves may have human seats with only a browser token.
+            if browser_token and any(seat.is_human and seat.account_user_id is None and seat.token == browser_token
+                                     for seat in self.seats.values()):
+                return browser_token
+            return None
+
 
     def require_seat(self, token: Optional[str]) -> PlayerSeat:
         from wujiang.tactical.rooms.multiplayer import (
@@ -90,6 +110,11 @@ class RoomLobbyMixin:
         return seat
 
 
+    def _team_ids(self) -> tuple[int, ...]:
+        """Seat numbers own turns, team numbers identify the actual competing sides."""
+        return tuple(sorted({seat.team_id for seat in self.seats.values()}))
+
+
     def _team_seats(self, team_id: int) -> list[PlayerSeat]:
         from wujiang.tactical.rooms.multiplayer import (
             normalize_team_id,
@@ -102,16 +127,22 @@ class RoomLobbyMixin:
         return sum(seat.random_quota for seat in self._team_seats(team_id))
 
 
-    def _reset_random_quotas_to_defaults(self) -> None:
-        from wujiang.tactical.rooms.multiplayer import (
-            TEAM_IDS,
-        )
-        for seat in self.seats.values():
-            seat.random_quota = 0
-        for team_id in TEAM_IDS:
-            team_seats = self._team_seats(team_id)
-            if team_seats:
-                team_seats[0].random_quota = self.random_roster_size
+    def _reset_random_quotas_to_defaults(self, team_ids: tuple[int, ...] | None = None) -> None:
+        for team_id in self._team_ids() if team_ids is None else team_ids:
+            for index, seat in enumerate(self._team_seats(team_id)):
+                seat.random_quota = self.random_roster_size if index == 0 else 0
+
+
+    def _sync_lobby_teams(self) -> None:
+        if self.mode == "bp":
+            self._bp_legal_cache = None
+            for team in self._team_ids():
+                self.bp_wins.setdefault(team, 0)
+            self.bp_team_ai = self._bp_default_control()
+            self.bp_captains = {}
+            self._sync_default_captains()
+        elif self.mode == "random":
+            self._reset_random_quotas_to_defaults()
 
 
     def _seat_has_owned_hero_presence(self, seat: PlayerSeat) -> bool:
@@ -164,12 +195,10 @@ class RoomLobbyMixin:
             RoomError,
         )
         with self._lock:
-            if self.mode == "autochess" and account_user_id is not None:
-                existing_account = next((seat for seat in self.seats.values()
-                                         if seat.is_human and seat.account_user_id == account_user_id), None)
-                if existing_account is not None and existing_account.token:
-                    existing_account.mark_seen()
-                    return existing_account.player_id, existing_account.token
+            existing_account = self.seat_for_account(account_user_id)
+            if existing_account is not None:
+                existing_account.mark_seen()
+                return existing_account.player_id, existing_account.token
             if self.status != "lobby":
                 existing = self.seat_for_name(player_name)
                 if existing is not None:
@@ -202,13 +231,9 @@ class RoomLobbyMixin:
             self.require_host(token)
             if self.status != "lobby":
                 raise RoomError("只有在大厅中才能调整席位数。")
-            next_count = normalize_room_seat_count(seat_count)
-            if self.mode == "bp" and next_count != 2:
-                raise RoomError("BP 模式固定两个席位。")
             if self.mode == "autochess":
                 raise RoomError("自走棋固定 8 个席位。")
-            if self.mode != "autochess" and next_count > 6:
-                raise RoomError("该模式最多 6 个席位。")
+            next_count = normalize_room_seat_count(seat_count)
             current_count = len(self.seats)
             if next_count == current_count:
                 return
@@ -224,11 +249,7 @@ class RoomLobbyMixin:
                         player_id=player_id,
                         team_id=default_team_for_seat(player_id),
                     )
-            if self.mode == "random":
-                self._reset_random_quotas_to_defaults()
-            if self.mode == "autochess":
-                from wujiang.tactical.rooms.autochess import AutoChessState
-                self.autochess = AutoChessState(next_count, learning_enabled=True)
+            self._sync_lobby_teams()
             self.invalidate_readiness()
             self.touch()
 
@@ -260,8 +281,7 @@ class RoomLobbyMixin:
             self.seats = rebuilt
             if host_seat is not None:
                 self.host_player_id = host_seat.player_id
-            if self.mode == "random":
-                self._reset_random_quotas_to_defaults()
+            self._sync_lobby_teams()
             self.invalidate_readiness()
             self.touch()
 
@@ -283,7 +303,6 @@ class RoomLobbyMixin:
             account = actor.account_user_id
             heroes = dict(actor.hero_counts)
             army = dict(getattr(actor, "army_counts", {}) or {})
-            quota = getattr(actor, "random_quota", 0)
             was_host = actor.player_id == self.host_player_id
             kept_token = actor.token
             # AI 席位的 can_join 是假的。先改成空位再坐进去；失败时不能先把自己的席位清掉，
@@ -295,7 +314,6 @@ class RoomLobbyMixin:
             target.hero_counts.clear()
             target.hero_counts.update(heroes)
             target.army_counts = army
-            target.random_quota = quota
             actor.release()
             if was_host:
                 self.host_player_id = target.player_id
@@ -312,15 +330,37 @@ class RoomLobbyMixin:
             self.require_host(token)
             if self.status != "lobby":
                 raise RoomError("只有在大厅中才能调整席位队伍。")
+            if self.mode == "autochess":
+                raise RoomError("自走棋无需设置队伍。")
             seat = self._seat(seat_id)
             next_team = normalize_team_id(team_id)
             if next_team == seat.team_id:
                 return
+            previous_team = seat.team_id
             seat.team_id = next_team
-            self.bp_captains = {team: captain for team, captain in self.bp_captains.items() if captain != seat.player_id}
+            if self.mode == "random":
+                self._reset_random_quotas_to_defaults((previous_team, next_team))
+            else:
+                self._sync_lobby_teams()
             self.invalidate_readiness()
             self.touch()
 
+
+    def fill_open_chess_seats(self, token: str) -> None:
+        """Apply one lobby edit so a friend's later ready click cannot be undone by a partial fill."""
+        from wujiang.tactical.rooms.multiplayer import RoomError
+
+        with self._lock:
+            self.require_host(token)
+            if self.mode != "autochess" or self.status != "lobby":
+                raise RoomError("只能在自走棋大厅中将空位设为 AI。")
+            vacant = [seat for seat in self.seats.values() if seat.can_join]
+            if not vacant:
+                return
+            for seat in vacant:
+                seat.set_ai()
+            self.invalidate_readiness()
+            self.touch()
 
     def set_seat_controller(self, token: str, seat_id: Any, controller_type: str) -> None:
         from wujiang.tactical.rooms.multiplayer import (
@@ -399,6 +439,7 @@ class RoomLobbyMixin:
             BP_DEFAULT_BOARD_WIDTH,
             DEFAULT_BOARD_HEIGHT,
             DEFAULT_BOARD_WIDTH,
+            MAX_ROOM_SEAT_COUNT,
             PlayerSeat,
             ROOMS,
             RoomError,
@@ -412,10 +453,12 @@ class RoomLobbyMixin:
             next_mode = normalize_room_mode(mode)
             if next_mode == self.mode:
                 return
-            if next_mode == "bp":
-                extras = [seat for seat in self.seats.values() if seat.player_id > 2 and seat.occupied]
-                if extras:
-                    raise RoomError("BP 模式固定两个席位。请先请出多出的玩家。")
+            if next_mode != "autochess":
+                extras = [seat for seat in self.seats.values() if seat.player_id > MAX_ROOM_SEAT_COUNT]
+                if any(seat.occupied for seat in extras):
+                    raise RoomError(f"该模式最多 {MAX_ROOM_SEAT_COUNT} 个席位，请先清空多出的席位。")
+                for seat in extras:
+                    del self.seats[seat.player_id]
             previous_mode = self.mode
             self.mode = next_mode
             previous_default = ((BP_DEFAULT_BOARD_WIDTH, BP_DEFAULT_BOARD_HEIGHT)
@@ -429,12 +472,12 @@ class RoomLobbyMixin:
                 for player_id in range(len(self.seats) + 1, AUTOCHESS_SEAT_COUNT + 1):
                     self.seats[player_id] = PlayerSeat(player_id=player_id, team_id=default_team_for_seat(player_id))
                 from wujiang.tactical.rooms.autochess import AutoChessState
-                self.autochess = AutoChessState(len(self.seats), learning_enabled=True)
+                self.autochess = AutoChessState(len(self.seats), learning_enabled=True, room_settings=self.room_settings)
             else:
                 self.autochess = None
                 if previous_mode == "autochess":
                     ROOMS._chess_path(self.room_id).unlink(missing_ok=True)
-            self.bp_wins = {1: 0, 2: 0}
+            self.bp_wins = dict.fromkeys(self._team_ids(), 0)
             self.bp_counted_match_ids = set()
             self.bp_captains = {}
             self.bp_first_pick_team = None
@@ -442,14 +485,11 @@ class RoomLobbyMixin:
             self.bp_hero_pool = ()
             self.bp_special_modes = ()
             self.bp_actions = []
+            self.bp_skipped_bans.clear()
             self.bp_assignments = {}
-            if self.mode == "bp":
-                for player_id in [seat_id for seat_id in list(self.seats) if seat_id > 2]:
-                    self.seats.pop(player_id, None)
             for seat in self.seats.values():
                 seat.clear_roster()
-            if self.mode == "random":
-                self._reset_random_quotas_to_defaults()
+            self._sync_lobby_teams()
             self.invalidate_readiness()
             self.touch()
 
@@ -465,7 +505,7 @@ class RoomLobbyMixin:
                 raise RoomError("只有在大厅中才能设置随机模式的人数 n。")
             if self.mode != "random":
                 raise RoomError("只有随机模式才能设置人数 n。")
-            next_size = validate_random_roster_size_for_catalog(roster_size)
+            next_size = validate_random_roster_size_for_catalog(roster_size, len(self._team_ids()))
             if next_size == self.random_roster_size:
                 return
             self.random_roster_size = next_size
@@ -582,7 +622,7 @@ class RoomLobbyMixin:
             if self.status != "lobby":
                 raise RoomError("只有在大厅中才能自动配置。")
             if self.mode == "bp":
-                raise RoomError("BP模式由队长禁选武将，不能自动配置阵容。")
+                raise RoomError("BP 模式需要完成禁选，不能自动配置阵容。")
             for seat in self.seats.values():
                 if not seat.is_human and seat.controller_type != "ai":
                     seat.set_ai()
@@ -750,21 +790,20 @@ class RoomLobbyMixin:
     def _team_random_rosters(self) -> dict[int, dict[int, list[str]]]:
         from wujiang.tactical.rooms.multiplayer import (
             RoomError,
-            TEAM_IDS,
             random_room_hero_codes,
             team_name,
         )
-        team1_roster, team2_roster = random_room_hero_codes(self.random_roster_size)
-        rosters_by_team = {1: team1_roster, 2: team2_roster}
-        assignments: dict[int, dict[int, list[str]]] = {1: {}, 2: {}}
-        for team_id in TEAM_IDS:
+        team_ids = self._team_ids()
+        rosters = random_room_hero_codes(self.random_roster_size, len(team_ids))
+        assignments: dict[int, dict[int, list[str]]] = {team_id: {} for team_id in team_ids}
+        for team_id, roster in zip(team_ids, rosters, strict=True):
             offset = 0
             seats = self._team_seats(team_id)
             for seat in seats:
                 quota = seat.random_quota
-                assignments[team_id][seat.player_id] = list(rosters_by_team[team_id][offset : offset + quota])
+                assignments[team_id][seat.player_id] = roster[offset:offset + quota]
                 offset += quota
-            if offset != len(rosters_by_team[team_id]):
+            if offset != len(roster):
                 raise RoomError(f"{team_name(team_id)} 的随机配额总数与 n 不一致。")
         return assignments
 
@@ -829,6 +868,7 @@ class RoomLobbyMixin:
             RoomError,
             living_army_units,
             normalize_army_command,
+            normalize_team_id,
         )
         with self._lock:
             from wujiang.tactical.engine.army import (
@@ -839,10 +879,7 @@ class RoomLobbyMixin:
             )
 
             seat = self.require_seat(token)
-            try:
-                next_team = 1 if int(team_id or seat.team_id) != 2 else 2
-            except (TypeError, ValueError) as exc:
-                raise RoomError("队伍编号无效。") from exc
+            next_team = normalize_team_id(seat.team_id if team_id is None else team_id)
             if next_team != seat.team_id and seat.player_id != self.host_player_id:
                 raise RoomError("只能设置己方军队指令。")
             if self.status == "lobby":
@@ -902,7 +939,7 @@ class RoomLobbyMixin:
     def leave(self, token: str) -> int:
         with self._lock:
             seat = self.require_seat(token)
-            if self.status == "battle":
+            if self._can_surrender(seat):
                 self.surrender(token)
             if self.status == "bp":
                 self.status = "lobby"
@@ -911,6 +948,7 @@ class RoomLobbyMixin:
                 self.bp_hero_pool = ()
                 self.bp_special_modes = ()
                 self.bp_actions = []
+                self.bp_skipped_bans.clear()
                 self.bp_assignments = {}
             leaving_player_id = seat.player_id
             seat.release()

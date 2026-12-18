@@ -1,0 +1,255 @@
+/* 文字层不跟着棋盘缩放，保留手势和点格。 */
+.combat-readouts {
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  z-index:19;
+  overflow:hidden;
+  user-select:none;
+}
+#chess-readouts { z-index:13; }
+.combat-readouts > * {
+  position:absolute;
+  box-sizing:border-box;
+  animation:combat-read var(--cue-duration,1.8s) ease-out both;
+}
+.combat-readouts > .combat-focus {
+  color:#ffda89;
+  border:2px solid currentColor;
+  border-radius:9px;
+  box-shadow:0 0 9px currentColor,inset 0 0 0 1px #071823;
+  scale:1.07;
+  animation:combat-outline 1.25s ease-out both;
+}
+.combat-focus.is-hit { color:#ff796b; }
+.combat-focus.is-mana { color:#67caff; scale:1.01; }
+
+/* One scale for the live edge, delayed damage and empty part of the ring. */
+.board-piece[data-unit-id] .piece-ring::before {
+  --life:var(--hp-color, #e04545);
+  --echo:var(--hp-echo-angle, var(--hp-angle));
+  background:
+    repeating-conic-gradient(#030e178c 0deg 2.2deg, transparent 2.2deg 90deg),
+    conic-gradient(
+      var(--life) 0deg var(--hp-angle),
+      #fff1bd var(--hp-angle) var(--echo),
+      #0b151ee0 var(--echo) 360deg);
+}
+.selected-card__meter:not(.is-mana) .selected-card__bar {
+  background:linear-gradient(to right,#ffe7a3 var(--hp-echo,0%),#fff8ef19 0);
+}
+.mount-health-badge::after {
+  width:100%;
+  background:linear-gradient(to right,#65d991 var(--hp-live,var(--mount-health-ratio)),#ffe7a3 0 var(--hp-echo,0%),transparent 0);
+}
+
+/* Travel and contact share the same clock as the ring and the loss readout. */
+.battle-vfx .battle-vfx-projectile,
+#chess-battle-vfx .chess-vfx-trail.is-attack {
+  height:4px;
+  background:linear-gradient(90deg,transparent 0%,#ffab51 57%,#fff6ce 93%,#fff);
+  box-shadow:0 0 7px #ffad5277;
+  animation:strike-travel var(--flight) cubic-bezier(.55,0,.85,.55) both,
+    strike-dissolve 155ms ease-out var(--flight) forwards;
+}
+@keyframes strike-travel {
+  from { scale:.02 1; opacity:0; }
+  35% { opacity:1; }
+  to { scale:1 1; opacity:1; }
+}
+@keyframes strike-dissolve {
+  from { opacity:1; }
+  to { opacity:0; clip-path:inset(0 0 0 96%); }
+}
+.battle-vfx .battle-vfx-impact {
+  animation-delay:var(--flight,0ms);
+  animation-fill-mode:both;
+}
+.combat-readouts .combat-focus.has-impact {
+  animation-name:hit-outline;
+}
+@keyframes hit-outline {
+  from { opacity:0; border-color:#fff6dd; }
+  1.5% { opacity:1; border-color:#fff6dd; }
+  17%,55% { opacity:1; border-color:currentColor; }
+  to { opacity:0; }
+}
+.impact-sparks {
+  position:absolute;
+  inset:0;
+  filter:drop-shadow(0 0 3px #ff9b36bd);
+}
+.impact-sparks::before, .impact-sparks::after, .impact-sparks i {
+  position:absolute;
+  top:50%;
+  left:50%;
+  content:"";
+  background:linear-gradient(90deg,#ffae49,#fffde6 64%);
+  clip-path:polygon(0 50%,62% 0,100% 50%,62% 100%);
+}
+.impact-sparks::before, .impact-sparks::after {
+  width:95%;
+  height:5px;
+  translate:-50% -50%;
+  rotate:-34deg;
+  animation:impact-cut 175ms ease-out both;
+}
+.impact-sparks::after { width:62%; height:3px; rotate:65deg; }
+.impact-sparks i {
+  width:15px;
+  height:3px;
+  transform-origin:0 50%;
+  animation:impact-fleck 295ms cubic-bezier(.1,.65,.4,1) both;
+}
+.impact-sparks i:nth-child(even) { width:10px; height:2px; animation-duration:235ms; }
+@keyframes impact-cut {
+  from { scale:.24 .7; }
+  30% { scale:1 1.3; opacity:1; }
+  to { scale:1.35 .1; opacity:0; }
+}
+@keyframes impact-fleck {
+  from { transform:translateX(4px) scaleX(.15); }
+  34% { transform:translateX(21px) scaleX(1); opacity:1; }
+  to { transform:translateX(44px) scaleX(.16); opacity:0; }
+}
+.battle-action-cue,.battle-loss {
+  --edge:#e8bd76;
+  --ink:#ffdfa0;
+  --surface:#10202efc;
+  display:flex;
+  width:max-content;
+  align-items:center;
+  gap:5px;
+  padding:6px 9px;
+  border:1px solid var(--edge);
+  border-radius:5px;
+  background:linear-gradient(115deg,#22384b,var(--surface) 70%);
+  box-shadow:0 4px 12px #020a12a6,inset 0 1px #ffffff19;
+  font:700 15px/1.3 "Microsoft YaHei",sans-serif;
+  color:#fffaee;
+  white-space:nowrap;
+  z-index:2;
+}
+.battle-action-cue {
+  max-width:min(238px,58vw);
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  gap:3px 6px;
+}
+.battle-action-cue.is-defense { --ink:#a3d8ff; --edge:#77b6ee; }
+.battle-action-cue.is-move { --ink:#8fefd1; --edge:#56b99e; }
+.battle-action-cue.is-attack { --ink:#ffb68b; --edge:#ef9961; }
+.battle-action-cue__actor {
+  grid-column:1/-1;
+  color:var(--ink);
+  font-size:13px;
+  font-weight:600;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.battle-action-cue__type {
+  font-size:11px;
+  color:var(--ink);
+  padding:1px 4px;
+  border-radius:2px;
+  background:#ffffff14;
+}
+.battle-action-cue__name { white-space:normal; overflow-wrap:anywhere; }
+.battle-action-cue__actor + .battle-action-cue__name { grid-column:1/-1; }
+.battle-loss {
+  --surface:#101a27;
+  --edge:#659aca;
+  background:var(--surface);
+  padding:4px 7px;
+  gap:4px;
+  flex-direction:column;
+  align-items:flex-start;
+  font-variant-numeric:tabular-nums;
+  font-size:16px;
+  text-shadow:0 1px 2px #020611;
+}
+.battle-loss:has(.battle-loss__hp) { --edge:#e17e75; }
+.battle-loss__hp { color:#ff9385; }
+.battle-loss__mana { color:#72caff; }
+.battle-loss__hp + .battle-loss__mana { border-top:1px solid #ffffff28; padding-top:2px; }
+.colorblind-mode .battle-loss__hp { color:#ffc775; }
+.colorblind-mode .battle-loss__mana { color:#84e8ff; }
+.combat-readouts [data-edge]:where(:not([data-edge="stacked"]))::after {
+  content:"";
+  position:absolute;
+  bottom:-5px;
+  left:var(--cue-anchor,50%);
+  width:7px;
+  height:7px;
+  background:var(--surface);
+  border-right:1px solid var(--edge);
+  border-bottom:1px solid var(--edge);
+  transform:translateX(-50%) rotate(45deg);
+}
+.combat-readouts [data-edge="below"]::after {
+  top:-5px;
+  bottom:auto;
+  transform:translateX(-50%) rotate(225deg);
+}
+.combat-readouts [data-edge="left"]::after {
+  inset:var(--cue-anchor) -5px auto auto;
+  transform:translateY(-50%) rotate(-45deg);
+}
+.combat-readouts [data-edge="right"]::after {
+  inset:var(--cue-anchor) auto auto -5px;
+  transform:translateY(-50%) rotate(135deg);
+}
+@keyframes combat-read {
+  from { opacity:0; translate:0 5px; }
+  7%,83% { opacity:1; translate:none; }
+  to { opacity:0; translate:0 -6px; }
+}
+@keyframes combat-outline {
+  from { opacity:0; }
+  10%,54% { opacity:1; }
+  to { opacity:0; }
+}
+body.reduce-motion .combat-readouts > * { animation:none; }
+@media (prefers-reduced-motion:reduce) {
+  .combat-readouts > *, .combat-readouts > .combat-focus { animation:none; }
+}
+.battle-canvas .combat-feedback-feed {
+  display:grid;
+  left:calc(50% - 29px);
+  width:max-content;
+  max-width:min(620px,100% - 280px);
+  gap:4px;
+  justify-items:center;
+}
+body.hide-combat-feedback .battle-canvas .combat-feedback-feed { display:none; }
+.battle-canvas .combat-feedback-item {
+  color:#ffedc7;
+  background:#0a1928f2;
+  border-radius:4px;
+  border:1px solid #bb996399;
+  font-size:14px;
+  line-height:1.4;
+  padding:5px 12px;
+  overflow-wrap:anywhere;
+}
+.battle-canvas .combat-feedback-item:not(:first-child) { display:none; }
+.is-move .combat-feedback-icon::before { content:"➜"; }
+.chess-shell .chess-live-action { width:max-content; max-width:95%; font-size:14px; border-radius:4px; }
+.chess-shell:has(.chess-live-action) .chess-toast { bottom:114px; }
+#chess-battle-vfx .chess-vfx-trail { height:4px; box-shadow:0 0 8px var(--vfx-glow); }
+.chess-shell .autochess-board-piece.has-battle-resources .piece-ring { overflow:visible; }
+.chess-shell .autochess-piece-health { right:0; bottom:-2px; border-radius:3px; }
+@media (max-width:760px) {
+  .battle-canvas .combat-feedback-feed { bottom:106px; left:50%; max-width:95%; }
+  .battle-canvas .combat-feedback-item,.chess-shell .chess-live-action { font-size:13px; padding:5px 9px; }
+  .battle-action-cue { padding:5px 7px; max-width:50vw; font-size:14px; }
+  .battle-action-cue__actor { font-size:12px; }
+  .battle-loss { font-size:14px; }
+}
+@media (max-width:980px) {
+  .chess-shell:has(.chess-live-action) .chess-toast { bottom:calc(var(--tabs) + 122px); }
+  #autochess-screen:has(.chess-dock:not(.is-collapsed)) :is(#chess-readouts,#chess-battle-vfx) { display:none; }
+}
+@media (max-height:520px) {
+  .battle-canvas .combat-feedback-feed { left:50%; bottom:58px; max-width:calc(100% - 210px); }
+}

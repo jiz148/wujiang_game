@@ -132,7 +132,8 @@ class GoldHornAudit(GreatGodAudit):
         self.settle(battle)
         sample = [(time.perf_counter() - wall_start) * 1000, (time.process_time() - cpu_start) * 1000]
         self.assertIs(battle.current_turn_unit(), gold)
-        self.assertEqual([a.current_hp for a in (hisoka, leaving, entering, unaffected)], [9, 12, 12, 9])
+        hit_hp = [12 - battle.damage_rule.calculate_damage(3, unit.stat('defense')) for unit in (hisoka, unaffected)]
+        self.assertEqual([a.current_hp for a in (hisoka, leaving, entering, unaffected)], [hit_hp[0], 12, 12, hit_hp[1]])
         atomic_json(Path('trigger.json'), dict(requested_units=30, actual_units=len(battle.all_units()),
             selection='敌方交班到金角本人，炽热对敌我双方结算', samples_wall_cpu_ms=[sample],
-            verified_components=['HellGoldAuraTrait'], action={'type': 'end_turn'}, before=12, after=9))
+            verified_components=['HellGoldAuraTrait'], action={'type': 'end_turn'}, before=12, after=hit_hp))

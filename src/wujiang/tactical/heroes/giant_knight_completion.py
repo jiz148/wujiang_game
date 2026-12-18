@@ -89,11 +89,12 @@ def _damage_score(battle: Battle, actor: Unit, cells: list[Position],
             enemy_impact += impact
             score += impact
     if terrain:
-        terrain_units = sum(getattr(unit, "is_terrain", False)
-                            for unit in battle.units_at_cells(cells))
-        terrain_fields = sum(getattr(field, "is_terrain", False)
-                             and set(field.affected_cells(battle)).intersection(cells)
-                             for field in battle.field_effects)
+        selected = set(cells)
+        terrain_units = sum(1 for unit in battle.units_at_cells(cells)
+                            if getattr(unit, "is_terrain", False))
+        terrain_fields = sum(1 for field in battle.field_effects
+                             if getattr(field, "is_terrain", False)
+                             and not selected.isdisjoint(field.affected_cells(battle)))
         score += 30.0 * (terrain_units + terrain_fields)
     return score if enemy_impact > 0 or (terrain and score > 0) else -1000.0
 

@@ -41,7 +41,6 @@ class MultiplayerRoomTests(unittest.TestCase):
         # These room scenarios exercise actions or visibility after a known opener.
         # Initiative itself is exercised by the unpatched opening-rule scenario.
         opening_player = {
-            "test_multi_seat_classic_room_enforces_seat_owned_control": 1,
             "test_ai_seat_automatically_plays_its_active_turn": 2,
             "test_ai_seat_uses_protection_reaction_instead_of_skipping": 1,
             "test_ai_seat_uses_protection_reaction_when_attacked_by_stealthed_enemy": 1,
@@ -52,7 +51,6 @@ class MultiplayerRoomTests(unittest.TestCase):
             "test_player_can_reclaim_running_battle_seat_by_name_after_token_loss": 1,
             "test_enemy_stealthed_units_are_hidden_from_viewer_state": 1,
             "test_clone_label_is_only_visible_to_owner_view": 1,
-            "test_clone_truth_is_visible_to_allied_team_view_but_hidden_from_enemy_team": 1,
             "test_enemy_view_cannot_identify_n_split_clones_by_mana_or_skill_text": 1,
             "test_classic_room_can_start_with_human_spectator_seat_and_ai_only_rosters": 1,
             "test_ai_only_room_progresses_incrementally_and_records_replay_steps": 1,
@@ -69,9 +67,11 @@ class MultiplayerRoomTests(unittest.TestCase):
             "test_multi_seat_classic_room_enforces_seat_owned_control",
             "test_clone_truth_is_visible_to_allied_team_view_but_hidden_from_enemy_team",
         }:
+            # These fixtures require the host to act first with three or four
+            # independent seats. The duel-only opener is not consulted here.
             order = mock.patch(
-                "wujiang.tactical.heroes.registry.sort_units_for_classic",
-                side_effect=lambda units: list(units),
+                "wujiang.tactical.heroes.registry.start_order_key",
+                side_effect=lambda unit, *, tie_breaker=0: (-unit.owner_seat_id,),
             )
             order.start()
             self.addCleanup(order.stop)
@@ -104,23 +104,26 @@ class MultiplayerRoomTests(unittest.TestCase):
         self.assertEqual(len(player2_roster), 3)
         self.assertEqual(len(set(player1_roster + player2_roster)), 6)
 
-    def test_random_and_manual_selection_exclude_unimplemented_excel_heroes(self) -> None:
-        selectable_codes = set(hero_lookup())
-        self.assertIn("excel_r030", selectable_codes)
-        self.assertIn("excel_r031", selectable_codes)
-        self.assertIn("excel_r032", selectable_codes)
-        self.assertIn("excel_r033", selectable_codes)
-        self.assertIn("excel_r034", selectable_codes)
-        self.assertIn("excel_r035", selectable_codes)
-        self.assertNotIn("excel_r038", selectable_codes)
-
-        with mock.patch("wujiang.tactical.rooms.multiplayer.random.sample", side_effect=lambda population, count: list(population)[:count]):
-            player1_roster, player2_roster = random_room_hero_codes(3)
-        self.assertNotIn("excel_r038", set(player1_roster + player2_roster))
-
-        room, _, host_token = self.registry.create_room("Alice")
-        with self.assertRaises(RoomError):
-            room.select_hero(host_token, "excel_r038")
+    def test_random_and_manual_selection_respect_the_published_hero_pool(self) -> None:
+        catalog = hero_lookup()
+        for row in range(30, 36):
+            self.assertIn(f"excel_r{row:03d}", catalog)
+        # R038 has since shipped. Temporarily withhold a real hero from the
+        # public catalog to exercise the same boundary as an unfinished kit.
+        withheld = "excel_r038"
+        self.assertIn(withheld, catalog)
+        published = [hero for code, hero in catalog.items() if code != withheld]
+        with mock.patch("wujiang.tactical.rooms.multiplayer._room_hero_catalog", return_value=published):
+            self.assertNotIn(withheld, hero_lookup())
+            with mock.patch("wujiang.tactical.rooms.multiplayer.random.sample",
+                            side_effect=lambda pool, count: list(pool)[:count]) as sample:
+                rosters = random_room_hero_codes(3, team_count=4)
+            self.assertNotIn(withheld, sample.call_args.args[0])
+            self.assertEqual(len(rosters), 4)
+            self.assertTrue(all(withheld not in roster for roster in rosters))
+            room, _, host_token = self.registry.create_room("Alice")
+            with self.assertRaises(RoomError):
+                room.select_hero(host_token, withheld)
 
     def test_create_and_join_room_assign_distinct_player_seats(self) -> None:
         room, host_player_id, host_token = self.registry.create_room("Alice")

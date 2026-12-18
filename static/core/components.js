@@ -244,7 +244,10 @@ function closeAllMenus(except) {
 if (typeof document !== "undefined") {
   document.addEventListener("click", () => closeAllMenus());
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeAllMenus();
+    if (event.key === "Escape" && document.querySelector(".menu.is-open")) {
+      event.preventDefault();
+      closeAllMenus();
+    }
   });
 }
 

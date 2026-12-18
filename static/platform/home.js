@@ -1,14 +1,16 @@
 // Home screen: entry points, recent matches and onboarding.
 import { $ } from '../core/dom.js';
-import { fetchJson, recordProductEvent, roomNameKey, roomTokenKey, syncLocation } from '../core/net.js';
-import { render } from '../core/render.js';
+import { fetchJson, recordProductEvent, roomNameKey, roomQueryId, roomTokenKey, syncLocation } from '../core/net.js';
+import { refreshState, render } from '../core/render.js';
+import { syncScreen } from '../core/ui.js';
 import { AUTH_TOKEN_KEY, LAST_TUTORIAL_ROOM_KEY, state } from '../core/state.js';
 import { saveProfileName, userLoggedIn } from '../platform/auth.js';
 import { clearStrategyState } from '../strategic/api.js';
 import { renderRecentMatches } from '../strategic/ui-base.js';
 import { renderLibrary } from './library.js';
 import { renderPostgameSummary } from '../tactical/battle-ui.js';
-import { loadStoredIdentity } from '../tactical/session.js';
+import { clearRoomView, loadStoredIdentity } from '../tactical/session.js';
+import { showConnectionNotice } from '../core/connection.js';
 
 // 每个流程一屏：面板、页头文案都跟着流程走，而不是把四套内容一起摊在页面上
 // 靠 .hidden 互相遮挡。流程名同时就是地址栏的 hash，两边只有一套词汇。
@@ -65,11 +67,20 @@ export function renderHomeFlow() {
   $("room-create-step")?.classList.toggle("hidden", !creating);
   const createButton = $("create-room");
   if (createButton) {
-    createButton.disabled = Boolean(state.roomCreateBusy);
+    createButton.disabled = Boolean(state.roomCreateBusy || state.roomJoinBusy);
     createButton.classList.toggle("is-busy", Boolean(state.roomCreateBusy));
     createButton.setAttribute("aria-busy", state.roomCreateBusy ? "true" : "false");
     createButton.textContent = state.roomCreateBusy ? "正在创建" : "创建房间";
   }
+  const join = $("join-room");
+  const code = $("join-room-code");
+  if (code) code.readOnly = Boolean(state.roomJoinBusy);
+  if (join) {
+    join.textContent = state.roomJoinBusy ? "加入中" : "加入";
+    join.setAttribute("aria-busy", String(Boolean(state.roomJoinBusy)));
+  }
+  const back = $("room-create-back");
+  if (back) back.disabled = Boolean(state.roomCreateBusy);
   for (const id of ["mode-classic", "mode-bp", "mode-autochess"]) {
     const button = $(id);
     if (button) button.disabled = Boolean(state.roomCreateBusy);
@@ -154,7 +165,7 @@ export function initializeAuthState() {
   state.authToken = localStorage.getItem(AUTH_TOKEN_KEY) || "";
 }
 
-function clearAuthSession(message = "") {
+export function clearAuthSession(message = "") {
   state.authToken = "";
   state.authUser = null;
   state.authPassword = "";
@@ -182,14 +193,13 @@ function saveAuthSession(sessionToken, user) {
 export async function refreshAuthSession() {
   if (!state.authToken) return;
   try {
-    const payload = await fetchJson("/api/auth/me");
-    if (payload.user) {
-      saveAuthSession(state.authToken, payload.user);
-    } else {
-      clearAuthSession();
-    }
+    const payload = await fetchJson("/api/auth/me", {timeoutMs: 8000});
+    if (!payload.user) throw {error: "未能确认登录状态，请重试。"};
+    saveAuthSession(state.authToken, payload.user);
   } catch (error) {
-    clearAuthSession(error.error || "登录状态已失效。");
+    // 断网或代理返回异常时，保留令牌交给启动页重试。
+    if (error?.status !== 401 || error.transport) throw error;
+    clearAuthSession(error.error || "登录状态已失效，请重新登录。");
   }
 }
 
@@ -261,11 +271,17 @@ export async function submitAuth(mode) {
     const payload = await fetchJson(`/api/auth/${mode}`, {
       method: "POST",
       body: JSON.stringify({ username, password }),
+      timeoutMs: 12000,
     });
     saveAuthSession(payload.session_token, payload.user);
     state.authUsername = "";
     state.authMessage = mode === "register" ? "注册成功，已登录。" : "登录成功。";
-    await refreshRecentMatches({renderAfter: false});
+    if (roomQueryId()) {
+      // 登录和注册都回到邀请页。只读房间，玩家确认昵称后才提交加入。
+      syncScreen();
+    }
+    void refreshState({preserveScreen: false});
+    void refreshRecentMatches();
   } catch (error) {
     state.authMessage = error.error || "账号操作失败。";
   } finally {
@@ -298,11 +314,8 @@ export async function logoutAuth() {
     localStorage.removeItem(tokenKey);
     localStorage.removeItem(nameKey);
   }
-  state.playerToken = "";
-  state.room = null;
-  state.battle = null;
-  state.liveBattle = null;
-  state.replayMode = false;
+  clearRoomView();
+  showConnectionNotice();
   if (roomId) syncLocation("menu", "");
   try {
     await fetchJson("/api/auth/logout", {

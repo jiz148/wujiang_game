@@ -62,13 +62,15 @@ def _remove_blast_points(battle: Battle, actor: Unit, queued: QueuedAction) -> N
 
 
 def _resolve_firegate_damage(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
+    # Older queued blasts stored the skill value in raw_damage alongside zero power.
+    power = queued.payload["raw_damage"] if "raw_damage" in queued.payload else queued.payload["attack_power"]
     with battle.defer_win_condition():
         targets = set(queued.target_unit_ids)
         for unit in battle.effect_units_at_cells(queued.target_cells):
             if unit.unit_id in targets:
                 battle.resolve_damage(DamageContext(
-                    source=actor, target=unit, attack_power=0, is_skill=True,
-                    action_name=queued.display_name, raw_damage=queued.payload['raw_damage'],
+                    source=actor, target=unit, attack_power=power,
+                    is_skill=True, action_name=queued.display_name,
                     tags=set(queued.payload['tags']),
                     area_cell_hits=battle.unit_hit_count_for_cells(unit, queued.target_cells),
                 ))
@@ -86,11 +88,11 @@ def _resolve_firegate_damage(battle: Battle, actor: Unit, queued: QueuedAction) 
 
 
 def _queue_firegate_damage(battle: Battle, actor: Unit, display_name: str, code: str,
-                           cells: list[Position], recipient_ids: list[str], raw_damage: float,
+                           cells: list[Position], recipient_ids: list[str], attack_power: float,
                            *, details: dict[str, Any]) -> None:
     battle.queue_skill_effect_action(
         actor=actor, display_name=display_name, effect_code="area_damage",
-        payload={"cells": positions_to_dict(cells), "attack_power": 0, "raw_damage": raw_damage,
+        payload={"cells": positions_to_dict(cells), "attack_power": attack_power,
                  "tags": ["skill", code], "target_must_occupy_declared_cell": True, **details},
         target_cells=cells, target_units=[battle.units[unit_id] for unit_id in recipient_ids
                                          if unit_id in battle.units], include_cell_units=False,
@@ -115,6 +117,9 @@ class FiregateAreaSkill(Skill):
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
 
+    def directly_damages_on_use(self) -> bool:
+        return True
+
     def reaction_window_timing(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> str:
         # The committed damage segment supplies the actual reaction window.
         return "after"
@@ -130,7 +135,10 @@ class FiregateAreaSkill(Skill):
 
 
 class FiregateDamageSkill(FiregateAreaSkill):
-    """A source-shaped fixed-four damage declaration that leaves blast points."""
+    """An attack-power-4 area effect that leaves blast points."""
+
+    def ai_attack_power(self, battle, actor, payload, target, cells) -> float:
+        return 4.0 + max(0, battle.unit_hit_count_for_cells(target, cells) - 1)
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         raise NotImplementedError
@@ -187,9 +195,11 @@ class FiregateDamageSkill(FiregateAreaSkill):
     def pattern_value(self, battle: Battle, actor: Unit, cells: list[Position], points: set[Position]) -> float:
         value = sum(1.5 for cell in cells if cell not in points)
         for target in _observable_units(battle, actor, cells):
-            if target.magic_immunity:
+            if target.magic_immunity or target.total_shields() > 0:
                 continue
-            magnitude = min(4.0, target.current_hp) * 28.0
+            power = self.ai_attack_power(battle, actor, {}, target, cells)
+            amount = battle.damage_rule.calculate_damage(power, target.stat("defense"))
+            magnitude = min(target.damage_fraction_after_limits(amount), target.current_hp) * 100.0
             value += magnitude if target.player_id != actor.player_id else -magnitude * 1.5
         return value - (36.0 if self.mana_cost else 20.0)
 
@@ -218,7 +228,7 @@ class FiregateDamageSkill(FiregateAreaSkill):
 class FiregateHeavyBomb(FiregateDamageSkill):
     def __init__(self) -> None:
         super().__init__("firegate_heavy_bomb", "重磅炸弹",
-                         "费1.5魔；范内选4×4，固定4伤，并在区域每格放置爆炸点。",
+                         "费1.5魔；范内选4×4，按攻4结算伤害，并在区域每格放置爆炸点。",
                          mana_cost=1.5, target_mode="cell")
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
@@ -241,7 +251,7 @@ class FiregatePassiveLock(StatusEffect):
 class FiregateBombWhip(FiregateDamageSkill):
     def __init__(self) -> None:
         super().__init__("firegate_bomb_whip", "炸弹鞭",
-                         "每本人轮一次；沿所选方向3格固定4伤并放点；保护此技的同一被动本轮不能再用。",
+                         "每本人轮一次；沿所选方向3格按攻4结算伤害并放点；保护此技的同一被动本轮不能再用。",
                          max_uses_per_turn=1, target_mode="cell")
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
@@ -283,7 +293,7 @@ class FiregateBombWhip(FiregateDamageSkill):
 class FiregateDivineFire(FiregateDamageSkill):
     def __init__(self) -> None:
         super().__init__("firegate_divine_fire", "六武冢的神火",
-                         "每本人轮一次；范内选2×6或6×2，固定4伤并在区域每格放点。",
+                         "每本人轮一次；范内选2×6或6×2，按攻4结算伤害并在区域每格放点。",
                          max_uses_per_turn=1, target_mode="cell")
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
@@ -293,9 +303,12 @@ class FiregateDivineFire(FiregateDamageSkill):
 
 
 class FiregateChainBlast(FiregateAreaSkill):
+    def ai_attack_power(self, battle, actor, payload, target, cells) -> float:
+        return 4.0
+
     def __init__(self) -> None:
         super().__init__("firegate_chain_blast", "六武冢的连锁爆破",
-                         "每本人轮一次；全部爆炸点各自固定4伤，然后移除全部点。",
+                         "每本人轮一次；全部爆炸点各自按攻4结算伤害，然后移除全部点。",
                          max_uses_per_turn=1, target_mode="self")
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -326,7 +339,8 @@ class FiregateChainBlast(FiregateAreaSkill):
             if unit.magic_immunity:
                 continue
             unshielded = max(0, count - unit.total_shields())
-            magnitude = min(unshielded * 4.0, unit.current_hp) * 25.0
+            amount = battle.damage_rule.calculate_damage(4, unit.stat("defense"))
+            magnitude = min(unshielded * unit.damage_fraction_after_limits(amount), unit.current_hp) * 100.0
             value += magnitude if unit.player_id != actor.player_id else -magnitude * 1.5
         return value - 20.0 if value > 0 else -1000.0
 
@@ -349,7 +363,7 @@ class FiregateChainBlast(FiregateAreaSkill):
 class FiregateFocusBlast(FiregateAreaSkill):
     def __init__(self) -> None:
         super().__init__("firegate_focus_blast", "六武冢的集中爆破",
-                         "范4选一格，以其周围3×3爆炸点数量造成固定伤害，然后移除相关点。",
+                         "范4选一格，以其周围3×3内的爆炸点数量为攻造成伤害，然后移除相关点。",
                          target_mode="cell")
 
     def cells(self, battle: Battle, actor: Unit) -> list[Position]:
@@ -369,6 +383,9 @@ class FiregateFocusBlast(FiregateAreaSkill):
     def nearby_points(battle: Battle, cell: Position) -> list[FiregateBlastPoint]:
         return [point for point in blast_points(battle)
                 if cell.distance_to(point.cell) <= 1]
+
+    def ai_attack_power(self, battle, actor, payload, target, cells) -> float:
+        return float(len(self.nearby_points(battle, cells[0]))) if cells else 0.0
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -425,7 +442,8 @@ class FiregateFocusBlast(FiregateAreaSkill):
         for unit in _observable_units(battle, actor, [cell]):
             if unit.magic_immunity or unit.total_shields() > 0:
                 continue
-            magnitude = min(float(count), unit.current_hp) * 28.0
+            amount = battle.damage_rule.calculate_damage(count, unit.stat("defense"))
+            magnitude = min(unit.damage_fraction_after_limits(amount), unit.current_hp) * 100.0
             value += magnitude if unit.player_id != actor.player_id else -magnitude * 1.5
         return value
 

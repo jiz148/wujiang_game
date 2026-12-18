@@ -7,6 +7,7 @@
 // 否则输入框每次重绘都会丢焦点。
 import { createButton, createField } from '../core/components.js';
 import { $ } from '../core/dom.js';
+import { roomQueryId } from '../core/net.js';
 import { state } from '../core/state.js';
 import { submitAuth } from './home.js';
 
@@ -31,7 +32,7 @@ function build(root) {
   title.textContent = "武将";
   const tagline = document.createElement("p");
   tagline.className = "gate-tagline";
-  tagline.textContent = "登录后进入战役";
+  tagline.textContent = "登录游戏";
   brand.append(title, tagline);
 
   form = document.createElement("form");
@@ -105,6 +106,7 @@ export function renderGate() {
   const busy = Boolean(state.authBusy);
   loginButton.disabled = busy;
   registerButton.disabled = busy;
-  messageNode.textContent = state.authMessage || "";
+  const invite = roomQueryId();
+  messageNode.textContent = state.authMessage || (invite ? `登录或注册后查看房间 ${invite} 的邀请` : "");
   messageNode.classList.toggle("is-error", Boolean(state.authMessage) && !busy);
 }

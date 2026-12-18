@@ -126,7 +126,7 @@ class ShadowHoundSkill(Skill):
 
 class ShadowFireWhipBurn(StatusEffect):
     def __init__(self, source_unit_id: str) -> None:
-        super().__init__("影神烈火鞭灼烧", "每本人轮末固定受3点伤害，持续4次。", duration=None)
+        super().__init__("影神烈火鞭灼烧", "每本人轮末受到按攻3结算的伤害，持续4次。", duration=None)
         self.source_unit_id = source_unit_id
         self.remaining_ticks = 4
 
@@ -136,7 +136,7 @@ class ShadowFireWhipBurn(StatusEffect):
             return
         source = battle.units.get(self.source_unit_id)
         battle.resolve_damage(DamageContext(
-            source=source, target=target, attack_power=0, raw_damage=3,
+            source=source, target=target, attack_power=3,
             is_skill=False, action_name="烈火鞭灼烧", tags={"shadow_fire_whip_burn"},
         ))
         self.remaining_ticks -= 1
@@ -154,7 +154,7 @@ class ShadowFireWhipSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("shadow_fire_whip", "影神力。烈火鞭",
-                         "每本人轮一次，被击中或对此技用被动者受4次本人轮末3伤，不叠加。",
+                         "每本人轮一次，被击中或对此技用被动者在本人轮末按攻3受伤，持续4次，不叠加。",
                          max_uses_per_turn=1, target_mode="enemy")
 
     def on_reaction_resolved(self, battle: Battle, declared_action: QueuedAction,
@@ -223,7 +223,8 @@ class ShadowFireWhipSkill(Skill):
         if not _present(target) or target.player_id == actor.player_id:
             return -1000.0
         damage = battle.damage_rule.calculate_damage(actor.stat("attack"), target.stat("defense"))
-        return damage * 100.0 + min(target.current_hp, 3.0) * 55.0 - 10.0
+        burn = battle.damage_rule.calculate_damage(3, target.stat("defense"))
+        return damage * 100.0 + min(target.current_hp, burn) * 55.0 - 10.0
 
     def ai_effect_units(self, battle: Battle, actor: Unit,
                         payload: dict[str, Any]) -> list[Unit]:

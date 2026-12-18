@@ -48,6 +48,7 @@ class FiregateLayingReactions(FiregateLayingAudit):
         board = self.allied_board(actor, [(actor, 4, 4), (victim, 5, 4)], (actor, victim))
         actor.current_mana, victim.current_mana = 0, 3
         victim.current_hp = victim.max_health = 10
+        victim.base_stats.defense = 5
         cells = self.rectangle(5, 4, 3, 1)
         command = self.area(actor, self.whip, cells)
         self.save_board(board, actor, '一段炸弹鞭、一名可保护的真实目标。第一次放弃后同次伤害不应再给保护机会。')
@@ -65,7 +66,7 @@ class FiregateLayingReactions(FiregateLayingAudit):
         atomic_json(Path('outcome.json'), dict(command=command, first=first, repeated=repeated,
                     hp=victim.current_hp, mana=victim.current_mana, shields=victim.total_shields(), locks=self.locks(victim)))
         self.assertIsNone(repeated)
-        self.assertEqual((victim.current_hp, victim.current_mana, self.locks(victim)), (6, 3, []))
+        self.assertEqual((victim.current_hp, victim.current_mana, self.locks(victim)), (9.75, 3, []))
         self.points(board, actor, cells)
 
     def whip_locks_the_protecting_passive_for_the_actual_slot_but_not_evasion(self):

@@ -205,12 +205,13 @@ class BeastRushField(BattleFieldEffect):
         self.source_unit_id = source_id
         self.player_id = player_id
 
-    def on_final_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
+    def on_after_damage_modifiers(self, battle: Battle, ctx: DamageContext) -> None:
         source = battle.units.get(self.source_unit_id)
-        if (_present(source) and _present(ctx.target)
-                and ctx.target.player_id != self.player_id and ctx.raw_damage is not None
-                and ctx.raw_damage > 0 and battle.distance_between_units(source, ctx.target) <= 1):
-            ctx.raw_damage += 1.0
+        if (not _present(source) or not _present(ctx.target)
+                or ctx.target.player_id == self.player_id or battle.distance_between_units(source, ctx.target) > 1):
+            return
+        if ctx.attack_power > 0:
+            ctx.adjust_damage_power(1)
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         if ended_player_id == self.player_id:
@@ -223,7 +224,7 @@ class BeastRushSkill(DashMoveSkill):
 
     def __init__(self) -> None:
         super().__init__("beast_rush", "兽族奔袭",
-                         "本场一次；移动至多6格，本队本回合外邻敌人受所有生命伤+1。",
+                         "本场一次；移动至多6格，本回合内周围敌人受到的伤害+1。",
                          max_distance=6, mana_cost=0, max_uses_per_turn=1)
         self.max_uses_per_battle = 1
         self.is_ultimate = True

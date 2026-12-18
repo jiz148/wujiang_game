@@ -17,7 +17,8 @@ class SilverChoice(SilverRebirth):
         targets = [unit.unit_id for unit in (stay, leave, enter)]
         payload = dict(type='skill', unit_id=actor.unit_id, skill_code='hell_silver_rock')
         expected = self.fire(battle, payload, targets)
-        self.assertEqual(expected, [(6, True), (6, True), (10, False)])
+        self.assertEqual(expected, [(10 - battle.damage_rule.calculate_damage(4, unit.stat('defense')), True)
+                                    for unit in (stay, leave)] + [(10, False)])
 
         raw = gzip.decompress(Path('opportunity.pkl.gz').read_bytes())
         battle, _, _, rng, ids = snapshots.loads(raw)

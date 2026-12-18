@@ -1,4 +1,6 @@
 // Target selection, range preview and action legality on the grid.
+import { battleTeamLabel } from './teams.js';
+import { boardChoice, isBoardChoice } from './board-choices.js';
 import { allUnits, backstepFollowUpTargetIds, backstepSelectionCanComplete, canInteract, currentRespawnPrompt, isChainMode, isGameOver, isRespawnMode, selectedUnit, stagedBackstepRetreatCell, stagedTarget, unitById, unitFootprintCellsAt, unitOccupiedCells, unitsAtCell, unitsCanOverlapOnBoard, viewerPlayerId, viewerTeamId } from '../core/net.js';
 import { state } from '../core/state.js';
 import { effectiveProfileName } from '../platform/auth.js';
@@ -599,10 +601,14 @@ function movePathHead(action, chosen = stagedMovePath(action)) {
   return selectedUnit()?.position || null;
 }
 
-function cellBlockedForMover(unit, cell) {
+function cellBlockedForMover(unit, cell, action = null) {
   if (!unit) return true;
   const footprintCells = unitFootprintCellsAt(unit, cell);
   if (!footprintCells.every(cellInBounds)) return true;
+  // Only ordinary move previews contain legal landing anchors. They include
+  // mounts the rider may board even before the two units have a riding link.
+  if (!unit.is_mount && movePathSelection(action)
+      && action.preview.cells?.some((anchor) => sameCell(anchor, cell))) return false;
   const occupants = footprintCells.flatMap((footprintCell) => unitsAtCell(footprintCell.x, footprintCell.y))
     .filter((other, index, list) => other.id !== unit.id && list.findIndex((entry) => entry.id === other.id) === index);
   const blockingOccupants = occupants.filter((other) => !unitsCanOverlapOnBoard(unit, other));
@@ -644,7 +650,7 @@ function nextMovePathCells(action, chosen = stagedMovePath(action)) {
       if (dx === 0 && dy === 0) continue;
       const candidate = { x: head.x + dx, y: head.y + dy };
       if (!cellInBounds(candidate)) continue;
-      if (cellBlockedForMover(unit, candidate) && !unit.ignore_units_while_moving) continue;
+      if (cellBlockedForMover(unit, candidate, action) && !unit.ignore_units_while_moving) continue;
       next.push(candidate);
     }
   }
@@ -695,7 +701,8 @@ export function nextSkillPathCells(action, chosen = stagedSkillPath(action)) {
 
 function movePathCanComplete(action, chosen = stagedMovePath(action)) {
   const unit = selectedUnit();
-  return Boolean(movePathSelection(action) && chosen.length && unit && !cellBlockedForMover(unit, chosen[chosen.length - 1]));
+  return Boolean(movePathSelection(action) && chosen.length && unit
+    && !cellBlockedForMover(unit, chosen[chosen.length - 1], action));
 }
 
 function multiUnitSelectionCanComplete(action, chosen = stagedMultiTargetIds(action)) {
@@ -835,6 +842,17 @@ export function actionLimitLabel(action) {
 export function currentPreview() {
   if (isGameOver()) {
     return { cellKeys: new Set(), targetIds: new Set(), secondaryCellKeys: new Set(), destinationCellKeys: new Set() };
+  }
+  const placement = boardChoice(state.battle?.pending_damage_choice);
+  if (placement && canInteract()) {
+    const tied = placement.cells.get(state.stagedPayload?.choiceCell) || [];
+    return {
+      cellKeys: new Set(placement.cells.keys()),
+      targetIds: new Set(tied.map(entry => entry.unitId)),
+      secondaryCellKeys: positionsToSet(placement.path),
+      destinationCellKeys: new Set(tied.length ? [state.stagedPayload.choiceCell] : []),
+      placement,
+    };
   }
   if (isRespawnMode()) {
     return {
@@ -1168,7 +1186,7 @@ export function hasCancelableTargetSelection() {
 
 export function isBoardTargetSelectionActive() {
   if (!canInteract()) return false;
-  if (isRespawnMode()) return true;
+  if (isRespawnMode() || isBoardChoice(state.battle?.pending_damage_choice)) return true;
   const action = selectedAction();
   return Boolean(action && actionNeedsTarget(action));
 }
@@ -1292,7 +1310,7 @@ export function controllerTypeLabel(seat) {
 
 export function seatIdentityLabel(seat) {
   if (!seat) return "";
-  return `席位 ${seat.player_id} · ${seat.team_name || (Number(seat.team_id) === 1 ? "红队" : "蓝队")} · ${controllerTypeLabel(seat)}`;
+  return `席位 ${seat.player_id} · ${seat.team_name || battleTeamLabel(seat.team_id)} · ${controllerTypeLabel(seat)}`;
 }
 
 export function editableRoomSeat() {

@@ -119,7 +119,7 @@ class RaiderShared(RaiderAudit):
         self.assertFalse(raider.get_skill('raider_sphinx_claw').can_use(battle, raider, wager)[0])
         for action in (dict(type='move', unit_id=raider.unit_id, x=4, y=5),
                        dict(type='attack', unit_id=raider.unit_id, target_unit_id=target.unit_id),
-                       self.targeted(raider, 'raider_dust_claw', target)):
+                       self.dust(raider, (5, 4), (6, 4))):
             battle.perform_action(action)
             self.settle(battle)
         before = (raider.current_mana, target.current_mana)

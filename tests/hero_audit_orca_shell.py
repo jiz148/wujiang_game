@@ -37,7 +37,7 @@ class OrcaShellAudit(YaichiFenceAudit):
     def shell_standard_prioritizes_real_lethal_crossings_over_safe_empty_advance(self):
         first, broad, lure = (create_hero(code, 2) for code in ('bard', 'excel_r185', 'bard'))
         board, ship = self.ship_board([(first, 4, 2), (broad, 5, 2), (lure, 2, 9)], thirty_after_summon=True)
-        for unit, health in ((first, 4), (broad, 10), (lure, 3)):
+        for unit, health in ((first, 1), (broad, 10), (lure, 3)):
             unit.max_health = unit.current_hp = health
             unit.current_mana = 0
         craft = self.launch(board, ship)
@@ -57,7 +57,7 @@ class OrcaShellAudit(YaichiFenceAudit):
         empty_world = self.restore()
         self.play(empty_world, empty)
         self.assertEqual((empty_world.get_unit(first.unit_id).current_hp, empty_world.get_unit(broad.unit_id).current_hp,
-                          empty_world.get_unit(lure.unit_id).current_hp), (4, 10, 3))
+                          empty_world.get_unit(lure.unit_id).current_hp), (1, 10, 3))
 
         def settle(world, action, *, measure):
             body = world.get_unit(craft.unit_id)
@@ -69,7 +69,8 @@ class OrcaShellAudit(YaichiFenceAudit):
             elapsed = [(perf_counter() - start) * 1000, (process_time() - cpu) * 1000]
             heavy = world.get_unit(broad.unit_id)
             self.assertNotIn(first.unit_id, world.units)
-            self.assertEqual((heavy.current_hp, world.get_unit(lure.unit_id).current_hp), (5, 3))
+            damage = world.damage_rule.calculate_damage(5, heavy.stat('defense'))
+            self.assertEqual((heavy.current_hp, world.get_unit(lure.unit_id).current_hp), (10 - damage, 3))
             self.assertEqual((body.position, body.normal_move_actions_used, body.stat('speed')),
                              (core.Position(action['x'], 2), 1, 6))
             self.assertTrue(body.has_status(self.dash_status))
@@ -144,7 +145,8 @@ class OrcaShellAudit(YaichiFenceAudit):
         else:
             self.assertEqual(shell.position, core.Position(4, 3))
             atomic_json(Path('outcome.json'), dict(kind='bent_crossing_accepted', target_hp=target.current_hp))
-            self.assertEqual(target.current_hp, 10 - shell.stat('defense'))
+            self.assertEqual(target.current_hp, 10 - board.damage_rule.calculate_damage(
+            shell.stat('defense'), target.stat('defense')))
 
     def shell_crossing_is_independently_defended_and_a_real_evasion_leaves_the_crossed_cell(self):
         dodge, shielded, friend = (create_hero(code, side) for code, side in (
@@ -153,6 +155,7 @@ class OrcaShellAudit(YaichiFenceAudit):
         dodge.max_health = dodge.current_hp = shielded.max_health = shielded.current_hp = friend.max_health = friend.current_hp = 10
         dodge.current_mana, shielded.current_mana, friend.current_mana = 0.5, 0, 0
         shell = self.launch(board, ship)
+        friend.base_stats.defense = 7
         shielded.shields = 1
         shell.add_status(StatModifierStatus('守值见证', defense_delta=2, duration=1), source=ship)
         self.assertEqual((shell.stat('defense'), shielded.total_shields()), (7, 1))
@@ -166,7 +169,7 @@ class OrcaShellAudit(YaichiFenceAudit):
         self.play(board, dict(type='chain_react', unit_id=dodge.unit_id, action_code='evasion', x=4, y=3))
         atomic_json(Path('outcome.json'), dict(dodge_hp=dodge.current_hp, dodge_pos=dodge.position.to_dict(),
                     friend_hp=friend.current_hp, shield_hp=shielded.current_hp, shield=shielded.total_shields()))
-        self.assertEqual((shielded.current_hp, shielded.total_shields(), friend.current_hp), (10, 0, 3))
+        self.assertEqual((shielded.current_hp, shielded.total_shields(), friend.current_hp), (10, 0, 9.5))
         self.assertEqual((dodge.position, dodge.current_mana, dodge.current_hp), (core.Position(4, 3), 0, 10))
 
     def ordinary_water_fish_walks_four_and_attacks_at_three(self):
@@ -196,7 +199,7 @@ class OrcaShellAudit(YaichiFenceAudit):
         route = [core.Position(x, y).to_dict() for x, y in ((3, 2), (3, 3), (3, 2), (4, 3))]
         board.perform_action(dict(type='move', unit_id=shell.unit_id, path=route))
 
-        for index, hp in enumerate((13, 8)):
+        for index, hp in enumerate((13, 12)):
             pending = board.pending_chain
             self.assertIsNotNone(pending)
             queued = pending.queued_action
@@ -208,4 +211,4 @@ class OrcaShellAudit(YaichiFenceAudit):
             while board.pending_chain is pending:
                 board.perform_action(dict(type='chain_skip'))
         self.assertIsNone(board.pending_chain)
-        self.assertEqual((target.current_hp, shell.stat('speed'), shell.has_status(self.dash_status)), (3, 4, False))
+        self.assertEqual((target.current_hp, shell.stat('speed'), shell.has_status(self.dash_status)), (11, 4, False))

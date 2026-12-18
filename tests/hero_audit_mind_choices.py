@@ -49,7 +49,7 @@ class MindChoices(MindSuppressionAudit):
             source, a, b, other = (board.get_unit(unit.unit_id) for unit in (actor, first, second, free))
             board.perform_action(choice)
             self.settle(board)
-            self.assertEqual((a.current_hp, b.current_hp, other.current_hp), (4, 8, 8))
+            self.assertEqual((a.current_hp, b.current_hp, other.current_hp), (7.5, 8, 8))
             self.assertEqual((b.total_shields(), source.current_mana), (0, 0))
             for _ in range(2):
                 with self.assertRaises(core.ActionError):

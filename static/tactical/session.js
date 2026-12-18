@@ -1,8 +1,9 @@
 // Battle-room session bookkeeping and polling.
 import { $ } from '../core/dom.js';
+import { showConnectionNotice } from '../core/connection.js';
 import { ensureSelectedUnit } from '../core/events.js';
 import { activeBundles, allUnits, currentRespawnPrompt, isChainMode, isDamageChoiceMode, isGameOver, isRespawnMode, roomNameKey, roomQueryId, roomTokenKey, syncLocation, unitById } from '../core/net.js';
-import { state } from '../core/state.js';
+import { state, ui } from '../core/state.js';
 import { syncScreen } from '../core/ui.js';
 
 export function loadStoredIdentity(roomId) {
@@ -25,43 +26,41 @@ export function clearStoredIdentity(roomId) {
   localStorage.removeItem(nameKey);
 }
 
-/**
- * 停止查看当前房间，但不放弃席位。
- *
- * 房间大厅的显示只看"手上有没有房间"，不看玩家在哪个流程里。所以只要地址栏
- * 还挂着 ?room=，从主菜单选战役也会被房间大厅盖掉——看上去就像点战役跳进了
- * 遭遇战。这里把房间从视图里摘出去；服务端的房间、以及本地存的席位身份都还在，
- * 通过房间列表或邀请链接可以回去。
- */
-export function leaveRoomView() {
+export function clearRoomView() {
+  if (state.connectionLostAt || state.battleSubmitting) showConnectionNotice();
+  ui.lastLobbyRenderSignature = "";
+  ui.lastHomeRenderSignature = "";
+  ui.roomRequestEpoch += 1;
+  ui.pollBackoffMs = ui.nextRoomPollAt = 0;
   state.playerToken = "";
   state.room = null;
   state.battle = null;
   state.liveBattle = null;
+  state.connectionLostAt = 0;
+  state.reconnectedAt = 0;
+  state.battleSubmitting = false;
+  state.lobbySubmitting = false;
+  state.reconcilingAction = false;
   state.replayMode = false;
   state.replayStepIndex = 0;
   state.replayOmniscient = false;
+  state.roomError = "";
+  state.roomForm.joinRoomCode = "";
   state.selectedUnitId = "";
   state.inspectedUnitId = "";
   clearActionSelection();
+}
+
+// 离开视图不放弃席位。再次打开邀请或从列表返回时，仍能恢复原身份。
+export function leaveRoomView() {
+  clearRoomView();
   syncLocation(state.screen, "");
 }
 
 export function resetRoomSession({ rooms = state.rooms, roomId = roomQueryId() } = {}) {
   clearStoredIdentity(roomId);
-  state.playerToken = "";
-  state.room = null;
-  state.battle = null;
-  state.liveBattle = null;
-  state.replayMode = false;
-  state.replayStepIndex = 0;
-  state.replayOmniscient = false;
-  state.roomError = "";
-  state.selectedUnitId = "";
-  state.inspectedUnitId = "";
-  state.roomForm.joinRoomCode = "";
+  clearRoomView();
   state.rooms = rooms || [];
-  clearActionSelection();
   syncLocation("draft", "");
   syncScreen({ preferBattle: false });
 }
@@ -80,6 +79,7 @@ export function saveStoredIdentity(roomId, token, name) {
 
 export function syncIdentityFromUrl() {
   const roomId = roomQueryId();
+  if (roomId && state.room && state.room.room_id !== roomId) clearRoomView();
   if (!roomId || state.playerToken) return;
   const identity = loadStoredIdentity(roomId);
   if (identity.token) {
@@ -130,6 +130,8 @@ export function syncSelectedUnitAfterStateChange() {
 }
 
 export function clearActionSelection() {
+  // A keyboard or long-press inspection has no mouse leave to dismiss it.
+  if (!state.hoverPointer) state.hoveredUnitId = "";
   state.selectedActionCode = "";
   state.selectedActionSnapshot = null;
   state.mimicChoice = null;

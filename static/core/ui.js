@@ -59,12 +59,15 @@ export function setScreen(screen, { renderAfter = true } = {}) {
   else next = "draft";
   state.screen = next;
   clearActionSelection();
-  syncLocation(next);
+  // 还在核对邀请时也能返回。清掉查询串，迟到的房间快照才不会重新打开它。
+  if (next === "menu" && !state.room) syncLocation(next, "");
+  else syncLocation(next);
   if (renderAfter) render();
 }
 
 export function syncScreen({ preferBattle = false } = {}) {
   const requested = window.location.hash.replace("#", "");
+  const roomId = roomQueryId();
   if (requested) {
     const target = routeTarget(requested);
     // 房主已经把这局开进战场。还停在房间大厅的人要跟着进去，
@@ -78,7 +81,8 @@ export function syncScreen({ preferBattle = false } = {}) {
     // 地址请求进战斗，但手上没有战斗时不能空落一屏。
     if ((target.screen === "battle" && !hasBattle()) ||
         (target.screen === "autochess" && state.room?.mode !== "autochess")) {
-      state.screen = roomQueryId() ? "draft" : "menu";
+      state.screen = roomId ? "draft" : "menu";
+      if (roomId) state.homeFlow = "skirmish";
       return;
     }
     state.screen = target.screen;
@@ -86,14 +90,17 @@ export function syncScreen({ preferBattle = false } = {}) {
     if (target.flow) state.homeFlow = target.flow;
     return;
   }
-  // 轮询每几秒就会走到这里。菜单和登录门是玩家主动停留的位置，没有明确的
-  // 地址请求时不能把它们冲掉，否则玩家会被反复弹回大厅。
-  if (state.screen === "menu" || state.screen === "gate") return;
+  // 好友邀请只有 ?room=，没有 hash。先选中大厅流程，再把页面写入地址栏，
+  // 否则空流程会被写成 #menu，下一次轮询便把玩家送回主菜单。
+  if (roomId) {
+    state.homeFlow = "skirmish";
+    state.modePickerOpen = false;
+  } else if (state.screen === "menu" || state.screen === "gate") return;
   if (state.room?.mode === "autochess" && state.room?.autochess?.phase !== "lobby") {
     state.screen = "autochess";
   } else if (preferBattle && hasBattle()) {
     state.screen = "battle";
-  } else if (roomQueryId()) {
+  } else if (roomId) {
     state.screen = "draft";
   } else {
     state.screen = "menu";

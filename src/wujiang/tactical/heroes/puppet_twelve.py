@@ -171,54 +171,89 @@ class PuppetCreateSkill(SummonFollowerSkill):
 class PuppetSurpriseSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    power = 4
 
     def __init__(self) -> None:
         super().__init__("puppet_surprise", "粗人意料！",
-                         "破坏自身，对身体外邻一周双方单位各造成固定4点技能伤害。",
+                         "破坏自身，对周围一圈的敌我单位各按攻4结算技能伤害。",
                          target_mode="self")
 
-    def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
-        if actor.position is None:
-            return []
-        body = set(battle.unit_cells(actor))
-        cells = set(square_around_cells(battle, body, radius=1)) - body
-        return [unit for unit in battle.effect_units_at_cells(list(cells)) if unit is not actor]
+    def directly_damages_on_use(self) -> bool:
+        return True
 
-    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Unit]:
-        return self.targets(battle, actor)
+    def queued_payload_metadata(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"attack_power": self.power,
+                "declared_area_cells": positions_to_dict(self.get_target_cells_for_payload(battle, actor, {}))}
+
+    def ai_attack_power(self, battle: Battle, actor: Unit, payload: dict[str, Any],
+                        target: Unit, cells: list[Position]) -> float:
+        return self.power + max(0, battle.unit_hit_count_for_cells(target, cells) - 1)
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:
-        return [cell for unit in self.targets(battle, actor) for cell in battle.unit_cells(unit)]
+        if "declared_area_cells" in payload:
+            return battle.payload_positions(payload, "declared_area_cells")
+        body = battle.unit_cells(actor)
+        return [cell for cell in square_around_cells(battle, body, radius=1) if cell not in body]
+
+    def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
+        return self.get_target_units_for_payload(battle, actor, {})
+
+    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Unit]:
+        return battle.effect_units_at_cells(self.get_target_cells_for_payload(battle, actor, payload), ignore=actor)
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        targets = self.targets(battle, actor)
-        return {"cells": positions_to_dict([cell for unit in targets for cell in battle.unit_cells(unit)]),
-                "target_unit_ids": [unit.unit_id for unit in targets],
-                "secondary_cells": [], "requires_target": False}
+        cells = self.get_target_cells_for_payload(battle, actor, {})
+        return {"cells": positions_to_dict(cells),
+                "target_unit_ids": [unit.unit_id for unit in battle.effect_units_at_cells(cells, ignore=actor)],
+                "secondary_cells": positions_to_dict(battle.unit_cells(actor)), "requires_target": False}
+
+    def _hit(self, battle: Battle, actor: Unit, unit: Unit, cells: list[Position]) -> DamageContext:
+        return battle.resolve_damage(DamageContext(
+            source=actor, target=unit, attack_power=self.power, is_skill=True,
+            area_cell_hits=battle.unit_hit_count_for_cells(unit, cells),
+            action_name=self.name, tags={"skill", self.code},
+        ))
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
+        from wujiang.tactical.rooms.ai_damage_probes import DamageProbeService
+        from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
+
         if not actor.is_summon:
             return -1000.0 if any(_present(unit) and unit.player_id == actor.player_id
                                  and unit is not actor and not unit.is_summon for unit in battle.all_units()) else -200.0
         score = -38.0
-        for unit in self.targets(battle, actor):
-            value = min(unit.current_hp, 4.0) * (95.0 if unit.player_id != actor.player_id else -110.0)
-            score += value
+        cells = self.get_target_cells_for_payload(battle, actor, {})
+        targets = battle.effect_units_at_cells(cells, ignore=actor)
+        if not any(unit.player_id != actor.player_id for unit in targets):
+            return score
+        with ai_probe_rollback(battle):
+            try:
+                battle.resolving_action = battle.build_queued_action({
+                    **payload, "type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
+                })
+            except ActionError:
+                return -1000.0
+            for unit in targets:
+                if not _present(unit):
+                    continue
+                hp = unit.current_hp
+                friendly = unit.player_id == actor.player_id
+                ctx = self._hit(battle, actor, unit, cells)
+                damage = min(hp, max(0.0, ctx.actual_damage))
+                value = damage * (110.0 if friendly else 95.0) + DamageProbeService.non_hp_damage_value(unit, ctx)
+                score += -value if friendly else value
         return score
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        targets = list(self.targets(battle, actor))
-        for unit in targets:
+        cells = self.get_target_cells_for_payload(battle, actor, payload)
+        for unit in battle.effect_units_at_cells(cells, ignore=actor):
             if _present(unit):
-                battle.resolve_damage(DamageContext(
-                    source=actor, target=unit, attack_power=0, raw_damage=4,
-                    is_skill=True, action_name=self.name, tags={"skill", self.code},
-                ))
+                self._hit(battle, actor, unit, cells)
         if actor.alive:
             actor.current_hp = 0.0
             actor.alive = False

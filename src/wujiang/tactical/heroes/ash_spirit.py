@@ -271,7 +271,7 @@ class ShadowlessFistSkill(Skill):
 
 class FireCoverStatus(StatusEffect):
     def __init__(self) -> None:
-        super().__init__("烈火罩", "2额外生命仅吸技能伤；轮末周围固定3伤。",
+        super().__init__("烈火罩", "2额外生命仅吸技能伤；轮末对周围按攻3造成伤害。",
                          duration=2, tick_scope="owner_turn_end")
         self.extra_health = 2.0
 
@@ -304,7 +304,7 @@ class FireCoverStatus(StatusEffect):
             targets = visible_units_at(battle, square_cells(battle, owner.position, 1), ignore=owner)
             for target in targets:
                 battle.resolve_damage(DamageContext(
-                    source=owner, target=target, attack_power=0, raw_damage=3,
+                    source=owner, target=target, attack_power=3,
                     is_skill=True, from_field_effect=True, action_name="烈火罩轮末火焰",
                     tags={"skill", "spirit_fire_cover", "periodic"},
                 ))
@@ -321,7 +321,7 @@ class FireCoverSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("spirit_fire_cover", "烈火罩",
-                         "4轮一次；2轮额外生命2只挡技能伤，每本人轮末周围固定3伤。",
+                         "4轮一次；2轮额外生命2只挡技能伤，每本人轮末对周围按攻3造成伤害。",
                          cooldown_turns=4, target_mode="self")
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:

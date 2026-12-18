@@ -29,11 +29,16 @@ class AshigaruGatherSkill(Skill):
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
     requires_direct_unit_target_line = False
+    recipient_description = "合名单位"
 
     def __init__(self) -> None:
         super().__init__("ashigaru_gather", "六武冢的集结",
                          "3轮一次；从场上选择任意数量的六武冢/紫炎单位，逐名移到本体周围合法空格。",
                          cooldown_turns=3, target_mode="cell")
+
+    def accepts_recipient(self, actor: Unit, unit: Unit, *, resolving: bool = False) -> bool:
+        # Clan names constrain the declared target, not a mount or other redirected recipient.
+        return resolving or (unit is not actor and named_clan(unit))
 
     def candidates(self, battle: Battle, actor: Unit) -> list[tuple[Unit, list[Position]]]:
         if not present(actor):
@@ -41,7 +46,7 @@ class AshigaruGatherSkill(Skill):
         surrounding = {cell for body in battle.unit_cells(actor) for cell in battle.neighbors(body)}
         result = []
         for unit in battle.all_units():
-            if unit is actor or not named_clan(unit) or not battle.unit_can_be_selected(unit, actor=actor)[0]:
+            if not self.accepts_recipient(actor, unit) or not battle.unit_can_be_selected(unit, actor=actor)[0]:
                 continue
             cells = sorted((cell for cell in surrounding
                             if cell != unit.position and battle.can_place_unit(unit, cell, mover=unit)),
@@ -76,7 +81,7 @@ class AshigaruGatherSkill(Skill):
             unit_id = str(item.get("id") or "")
             cell = Position(int(item["x"]), int(item["y"]))
             if unit_id in selected_ids or cell not in candidates.get(unit_id, set()):
-                raise ActionError("集结只能选择不同的合名单位与合法落格。")
+                raise ActionError(f"集结只能选择不同的{self.recipient_description}与合法落格。")
             unit = battle.get_unit(unit_id)
             footprint = set(battle.unit_cells_at(unit, cell))
             if footprint & occupied:
@@ -92,7 +97,7 @@ class AshigaruGatherSkill(Skill):
         if not ok:
             return ok, reason
         if not self.candidates(battle, actor):
-            return False, "当前没有可集结的合名单位及合法落格。"
+            return False, f"当前没有可集结的{self.recipient_description}及合法落格。"
         if payload and "placements" in payload:
             try:
                 self.placements(battle, actor, payload)
@@ -119,7 +124,8 @@ class AshigaruGatherSkill(Skill):
         declared = payload.get("declared_gather_placements") or payload.get("placements") or []
         for item in declared:
             target = battle.units.get(str(item.get("id") or ""))
-            if target is None or not battle.unit_can_be_selected(target, actor=actor)[0]:
+            if (target is None or not self.accepts_recipient(actor, target, resolving=True)
+                    or not battle.unit_can_be_selected(target, actor=actor)[0]):
                 continue
             sources = battle.payload_positions(item, "source_cells")
             if sources and set(sources).isdisjoint(battle.unit_cells(target)):
@@ -131,6 +137,8 @@ class AshigaruGatherSkill(Skill):
                                              is_skill=True, is_hostile=target.player_id != actor.player_id,
                                              damage_target=False, tags={"skill", self.code, "movement"})
             if checked.cancelled or not present(checked.target) or checked.target.skill_non_damage_effects_blocked():
+                continue
+            if checked.target is not target and not self.accepts_recipient(actor, checked.target, resolving=True):
                 continue
             try:
                 battle.move_unit(checked.target, cell, via_skill=True, forced=True,

@@ -1,4 +1,4 @@
-"""Raider's fixed-damage finish and the two stages of its mana wager."""
+"""Raider's two-cell finish and the two stages of its mana wager."""
 
 import gzip
 from pathlib import Path
@@ -13,7 +13,7 @@ from wujiang.tools.ai_stress import atomic_json
 
 
 class RaiderAudit(Factory):
-    def board(self, *, wager):
+    def board(self, *, wager, paired=False):
         seed = self.audit_spec['seed']
         random.seed(seed)
         battle = core.Battle(width=16, height=16)
@@ -26,7 +26,8 @@ class RaiderAudit(Factory):
         battle.add_unit(target, core.Position(5, 4))
         for i in range(28):
             unit = create_hero('elite_soldier', 1 if i % 2 else 2)
-            battle.add_unit(unit, core.Position(1 + i % 12, 12 + i // 12))
+            cell = core.Position(6, 4) if paired and i == 0 else core.Position(1 + i % 12, 12 + i // 12)
+            battle.add_unit(unit, cell)
         battle.configure_turn_order([raider.unit_id, target.unit_id])
         battle.start_battle()
         raider.current_mana = 4
@@ -46,6 +47,11 @@ class RaiderAudit(Factory):
         return dict(type='skill', unit_id=actor.unit_id, skill_code=code, target_unit_id=target.unit_id)
 
     @staticmethod
+    def dust(actor, *cells):
+        return dict(type='skill', unit_id=actor.unit_id, skill_code='raider_dust_claw',
+                    cells=[dict(x=x, y=y) for x, y in cells])
+
+    @staticmethod
     def restore():
         return CatChoiceAudit.restore(gzip.decompress(Path('opportunity.pkl.gz').read_bytes()))
 
@@ -54,28 +60,36 @@ class RaiderAudit(Factory):
         return ai.choose_turn_bundle_action(battle, list(battle.current_turn_bundle_units()), 'standard')[0]
 
     def dust_free_finish(self):
-        battle, raider, target = self.board(wager=False)
-        self.save_board(battle, raider, '贴身敌将有高守和1.75血，普通攻击无直接击破机会')
+        battle, raider, target = self.board(wager=False, paired=True)
+        second = battle.units_at(core.Position(6, 4))[0]
+        target.base_stats.defense = second.base_stats.defense = 4
+        target.current_hp = 0.75
+        second.current_hp = 0.5
+        self.save_board(battle, raider, '两名守4敌将相邻，普攻只能打到近敌，尘埃之爪可同时命中并击破远敌')
         direct = self.restore()
         direct.perform_action(dict(type='attack', unit_id=raider.unit_id, target_unit_id=target.unit_id))
         self.settle(direct)
         baseline_hp = direct.get_unit(target.unit_id).current_hp
         self.assertGreater(baseline_hp, 0)
 
-        cast = self.targeted(raider, 'raider_dust_claw', target)
+        cast = self.dust(raider, (5, 4), (6, 4))
+        queued = battle.build_queued_action(cast)
+        self.assertCountEqual(queued.target_unit_ids, [target.unit_id, second.unit_id])
         battle.perform_action(cast)
         self.settle(battle)
-        self.assertFalse(target.alive)
+        self.assertEqual(target.current_hp, baseline_hp)
+        self.assertFalse(second.alive)
         self.assertEqual(raider.current_mana, 4)
         restored = self.restore()
         chosen = self.free_action(restored)
         record = dict(basic_attack_remaining_hp=baseline_hp, manual=cast, manual_kill=True, standard=chosen)
         atomic_json(Path('outcome.json'), record)
         self.assertEqual(chosen.get('skill_code'), 'raider_dust_claw')
-        self.assertEqual(chosen.get('target_unit_id'), target.unit_id)
+        self.assertCountEqual(chosen['cells'], cast['cells'])
         restored.perform_action(chosen)
         self.settle(restored)
-        self.assertNotIn(target.unit_id, restored.units)
+        self.assertNotIn(second.unit_id, restored.units)
+        self.assertEqual(restored.get_unit(target.unit_id).current_hp, baseline_hp)
         atomic_json(Path('outcome.json'), record | dict(standard_kill=True))
 
     def sphinx_free_wager(self):
@@ -136,7 +150,7 @@ class RaiderAudit(Factory):
         self.assertTrue(declared.payload['ignore_shield'])
         self.assertTrue(declared.payload['ignore_magic_immunity'])
         self.settle(battle)
-        self.assertEqual(target.current_hp, starting_target[0] - 5)
+        self.assertEqual(target.current_hp, starting_target[0] - 1)
         self.assertEqual(target.current_mana, 0)
         self.assertFalse(raider.has_status('斯芬克斯之爪预言'))
         battle.perform_action({'type': 'end_turn'})

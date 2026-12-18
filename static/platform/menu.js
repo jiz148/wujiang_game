@@ -1,16 +1,13 @@
 // 主菜单。
 //
-// 这里刻意不区分单人与多人：一局战役天然带槽位，AI 只是默认占位者，真人可以
-// 顶替、中途加入、离开或纯观战。「有没有真人」是对局内部的状态，不是玩家在
-// 菜单上要做的选择。
-//
 // render() 高频重跑，因此结构只建一次，之后只更新会变的文案与可用性。
 import { createButton } from '../core/components.js';
 import { $ } from '../core/dom.js';
 import { state } from '../core/state.js';
+import { CAMPAIGN_ENABLED } from '../core/router.js';
+import { confirmLogout } from '../core/topbar.js';
 import { setScreen } from '../core/ui.js';
 import { leaveRoomView } from '../tactical/session.js';
-import { logoutAuth } from './home.js';
 
 let root = null;
 let accountName = null;
@@ -27,11 +24,13 @@ function leaveSelectedCampaign() {
   state.strategyNoticeKind = "";
 }
 
-function goto(flow) {
+function goto(flow, chooseMode = false) {
+  state.modePickerOpen = chooseMode;
   state.homeFlow = flow;
   leaveRoomView();
   if (flow === "campaign") leaveSelectedCampaign();
   setScreen("draft");
+  if (chooseMode) $("mode-classic")?.focus({ preventScroll: true });
   if (flow === "campaign") {
     void import("../strategic/api.js").then(({ refreshStrategyCampaigns }) => refreshStrategyCampaigns());
   }
@@ -39,6 +38,13 @@ function goto(flow) {
 
 // 战役是大地图。房间大厅是一场一场的对战：模式在创建时选定，而不是进房后再改。
 const ENTRY_DEFS = [
+  {
+    id: "create",
+    title: "创建房间",
+    desc: "选择模式",
+    variant: "primary",
+    onClick: () => goto("skirmish", true),
+  },
   {
     id: "campaign",
     title: "战役",
@@ -48,13 +54,13 @@ const ENTRY_DEFS = [
   {
     id: "skirmish",
     title: "房间大厅",
-    desc: "创建或加入一局",
+    desc: "加入对局",
     onClick: () => goto("skirmish"),
   },
   {
     id: "library",
     title: "数据库",
-    desc: "武将与回放",
+    desc: "武将与战绩",
     onClick: () => {
       state.libraryTab = "heroes";
       goto("library");
@@ -63,7 +69,7 @@ const ENTRY_DEFS = [
   {
     id: "settings",
     title: "设置",
-    desc: "",
+    desc: "声音与偏好",
     onClick: () => goto("settings"),
   },
 ];
@@ -86,9 +92,11 @@ function build(host) {
   list.className = "menu-list";
 
   for (const def of ENTRY_DEFS) {
+    if (def.id === "campaign" && !CAMPAIGN_ENABLED) continue;
     const entry = document.createElement("button");
     entry.type = "button";
     entry.className = "menu-entry";
+    entry.dataset.entry = def.id;
     if (def.variant === "primary") entry.classList.add("menu-entry--primary");
     entry.addEventListener("click", def.onClick);
 
@@ -112,7 +120,7 @@ function build(host) {
   accountName.className = "menu-account__name";
   account.append(
     accountName,
-    createButton({ label: "退出登录", variant: "subtle", size: "sm", onClick: () => logoutAuth() }),
+    createButton({ label: "退出登录", variant: "subtle", size: "sm", onClick: confirmLogout }),
   );
 
   layout.append(head, list, account);
@@ -128,4 +136,45 @@ export function renderMenu() {
   }
 
   if (accountName) accountName.textContent = state.authUser?.username || "";
+}
+
+export function bindLobbyControls() {
+  const feedback = globalThis.WujiangBattleFeedback;
+  for (const [control, kind] of [["sound", "sound"], ["motion", "motion"], ["contrast", "colorblind"]]) {
+    $(`settings-${control}`)?.addEventListener("click", () => feedback?.toggle(kind));
+  }
+  // 捕获阶段读取触发按钮，避免重绘后丢失目标。音效沿用用户已有的声音开关。
+  document.addEventListener("click", event => {
+    const button = event.target.closest?.("button:enabled");
+    if (!button || !button.closest(".menu-layout, .room-home, .room-lobby, .chess-shell, .topbar") ||
+        button.id === "settings-sound" || button.closest("#strategy-panel")) return;
+    feedback?.tap?.(button.matches(".primary, .menu-entry--primary, .mode-card, .bp-commit, [data-chess-action='place']"));
+  }, true);
+
+  document.addEventListener("keydown", event => {
+    if (event.isComposing || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey ||
+        document.querySelector(".modal-open, .dialog-overlay, .menu.is-open")) return;
+    if (state.screen === "draft" && !state.room && !state.historicalMatchId &&
+        ["skirmish", "settings", "library"].includes(state.homeFlow)) {
+      if (event.key === "Enter" && event.target === $("join-room-code")) {
+        event.preventDefault();
+        $("join-room").click();
+        return;
+      }
+      if (event.key === "Escape" && !event.target.matches("select, input[type=search]")) {
+        event.preventDefault();
+        if (!event.repeat) $(state.modePickerOpen ? "room-create-back" : "topbar-primary")?.click();
+        return;
+      }
+    }
+    const selector = state.screen === "menu" ? ".menu-entry" :
+      state.screen === "draft" && state.modePickerOpen && !state.room ? ".mode-card" : null;
+    if (!selector || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    const items = [...document.querySelectorAll(selector + ":enabled")];
+    if (!items.length) return;
+    event.preventDefault();
+    const i = items.indexOf(document.activeElement);
+    const delta = ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1;
+    items[i < 0 ? 0 : (i + delta + items.length) % items.length].focus();
+  });
 }

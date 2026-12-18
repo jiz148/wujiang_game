@@ -37,7 +37,7 @@ class BarbedSpinesStatus(StatusEffect):
     def __init__(self) -> None:
         # Expire when this unit next starts a turn: casting on its own turn must
         # still protect it through the opponents' ensuing actions.
-        super().__init__("倒刺", "攻击或对本单位使用技能者受固定4伤。",
+        super().__init__("倒刺", "攻击或对本单位使用技能者受到按攻4结算的伤害。",
                          duration=1, tick_scope="owner_turn_start")
         self._declared_ids: set[str] = set()
 
@@ -55,7 +55,7 @@ class BarbedSpinesStatus(StatusEffect):
         battle.queue_skill_effect_action(
             actor=owner, display_name="倒刺反伤", effect_code="barbed_spines_retaliation",
             target_units=[actor], target_cells=battle.unit_cells(actor),
-            include_cell_units=False, effect_resolver=self._resolve_retaliation,
+            include_cell_units=False, payload={"attack_power": 4}, effect_resolver=self._resolve_retaliation,
         )
 
     @staticmethod
@@ -64,7 +64,7 @@ class BarbedSpinesStatus(StatusEffect):
             target = battle.units.get(target_id)
             if target is not None and target.alive:
                 battle.resolve_damage(DamageContext(
-                    source=owner, target=target, attack_power=0, raw_damage=4,
+                    source=owner, target=target, attack_power=4,
                     is_skill=True, action_name="倒刺反伤", tags={"skill", "barbed_spines"},
                 ))
 
@@ -74,7 +74,7 @@ class BarbedSpinesSkill(ManaPointCostSkill):
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__("barbed_spines", "倒刺", "耗1魔力点；一轮内攻击或对本单位使用技能者受固定4伤。",
+        super().__init__("barbed_spines", "倒刺", "耗1魔力点；一轮内攻击或对本单位使用技能者受到按攻4结算的伤害。",
                          mana_point_cost=1)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
@@ -235,7 +235,7 @@ class SharkMK2Status(StatusEffect):
                     battle.queue_skill_effect_action(
                         actor=owner, display_name="MK2穿人", effect_code="shark_mk2_collision",
                         target_units=[target], target_cells=[cell], include_cell_units=False,
-                        effect_resolver=self._resolve_collision,
+                        payload={"attack_power": min(6.0, owner.mana_points)}, effect_resolver=self._resolve_collision,
                     )
 
     @staticmethod
@@ -248,7 +248,7 @@ class SharkMK2Status(StatusEffect):
             if power <= 0:
                 continue
             result = battle.resolve_damage(DamageContext(
-                source=owner, target=target, attack_power=0, raw_damage=power,
+                source=owner, target=target, attack_power=power,
                 is_skill=True, action_name="MK2穿人", tags={"skill", "shark_mk2"},
             ))
             owner.spend_mana_points(result.actual_damage)
@@ -282,9 +282,10 @@ class ClockworkSharkAIPolicy(HeroAIPolicy):
         value = 0.0
         for cell in path[1:-1]:
             for target in battle.units_at(cell, ignore=actor):
-                if not target.alive or target.magic_immunity or remaining <= 0:
+                if not target.alive or target.magic_immunity or target.total_shields() > 0 or remaining <= 0:
                     continue
-                expected = min(remaining, 6.0, target.current_hp)
+                amount = battle.damage_rule.calculate_damage(min(remaining, 6.0), target.stat("defense"))
+                expected = min(target.current_hp, target.damage_fraction_after_limits(amount))
                 value += expected * (60.0 if target.player_id != actor.player_id else -85.0)
                 remaining -= expected
         return value

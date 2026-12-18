@@ -1,5 +1,6 @@
 // Pointer and keyboard interaction on the battle board.
 import { $ } from '../core/dom.js';
+import { boardChoice } from './board-choices.js';
 import { directionOnlySelection, skillPaymentOnly, skillPaymentPending } from '../tactical/targeting.js';
 import { backstepFollowUpTargetIds, canInteract, currentRespawnPrompt, inspectBoardUnit, isChainMode, isDamageChoiceMode, isRespawnMode, setStagedBackstepRetreatCell, stagedBackstepRetreatCell, unitById } from '../core/net.js';
 import { render } from '../core/render.js';
@@ -13,6 +14,19 @@ import { positionKey, positionsToSet, selectedAction, targetIdsToSet } from '../
 
 export function onBoardClick(x, y, occupant) {
   if (isDamageChoiceMode()) {
+    const prompt = state.battle.pending_damage_choice;
+    const key = positionKey({ x, y });
+    const options = canInteract() && boardChoice(prompt)?.cells.get(key);
+    if (options?.length === 1) {
+      performAction({ type: "damage_choice", unit_id: prompt.unit_id, target_unit_id: options[0].value });
+      return;
+    }
+    if (options?.length > 1) {
+      // Several eligible units may share a destination. Ask only for this tie.
+      state.stagedPayload = { choiceCell: key };
+      render();
+      return;
+    }
     inspectBoardUnit(occupant);
     render();
     return;

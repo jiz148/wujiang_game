@@ -225,7 +225,7 @@ class MeleeWarfareSkill(Skill):
             return value * (1.5 if unit.unit_id == active_enemy_id else 1.0)
 
         enemy_value = sum(blocked_skill_value(unit)
-                          for unit in battle.player_units(2 if actor.player_id == 1 else 1))
+                          for unit in battle.enemy_units(actor.player_id))
         friendly_value = sum(blocked_skill_value(unit)
                              for unit in battle.player_units(actor.player_id))
         net_value = enemy_value - friendly_value

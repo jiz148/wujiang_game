@@ -9,12 +9,13 @@ from wujiang.tools.ai_stress import atomic_json
 class SilverDefenses(SilverRebirth):
     def guarded_hits_and_expiry(self):
         battle, actor, shielded, immune, _ = self.revived_board()
+        shielded.base_stats.defense = 4
         shielded.shields = 1
         immune.shields = 1
         immune.magic_immunity = True
         battle.perform_action(dict(type='skill', unit_id=actor.unit_id, skill_code='hell_silver_rock'))
         self.settle(battle)
-        self.assertEqual((shielded.total_shields(), shielded.current_hp), (0, 6))
+        self.assertEqual((shielded.total_shields(), shielded.current_hp), (0, 9.75))
         self.assertEqual((immune.total_shields(), immune.current_hp), (1, 10))
         self.assertFalse(immune.has_status("Hell's Rock"))
 

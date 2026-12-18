@@ -387,17 +387,28 @@ class DartNoChainTrait(Trait):
 
 class DartRandomDamageTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("后命中飞镖", "普攻先通过防御判定，再公开掷六面骰决定实际伤害。")
+        super().__init__("后命中飞镖", "普攻命中后公开掷六面骰，按骰面作为攻结算伤害。")
 
-    def on_final_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        if ctx.source is not self.owner or ctx.is_skill or "attack" not in ctx.tags:
+    def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        if ctx.source is self.owner and not ctx.is_skill and "attack" in ctx.tags and ctx.raw_damage is None:
+            ctx.hit_power_resolver = self.resolve_hit_power
+
+    @staticmethod
+    def resolve_hit_power(battle: Battle, ctx: DamageContext) -> None:
+        # Replace the attack stat with the die face, retaining this hit's modifiers.
+        modifier = ctx.attack_power - ctx.source.stat("attack")
+        if direct_scoring() or getattr(battle, "_ai_probe_active", False):
+            ctx.attack_power = 3.5 + modifier
+            changes = ctx.forecast_attack_changes or ((0.0, 1.0),)
+            ctx.forecast_attack_changes = tuple(
+                (delta + face - 3.5, probability / 6)
+                for delta, probability in changes for face in range(1, 7)
+            )
             return
-        value = (3.5 if direct_scoring() or getattr(battle, "_ai_probe_active", False)
-                 else battle.roll_die(6, action_name="飞镖客普攻伤害", beneficiary_player_id=ctx.source.player_id))
-        ctx.raw_damage = value
-        if not direct_scoring() and not getattr(battle, "_ai_probe_active", False):
-            battle.log_public_event(f"{ctx.source.name} 命中后掷出 {value:g} 点普攻伤害。",
-                                    source=ctx.source, target=ctx.target)
+        face = battle.roll_die(6, action_name="飞镖客普攻伤害", beneficiary_player_id=ctx.source.player_id)
+        ctx.attack_power = max(0.0, face + modifier)
+        battle.log_public_event(f"{ctx.source.name} 命中后掷出 {face} 点，按攻 {ctx.attack_power:g} 结算普攻伤害。",
+                                source=ctx.source, target=ctx.target)
 
 
 class DartGambleSkill(Skill):
@@ -477,11 +488,33 @@ class DartGambleSkill(Skill):
         for target in targets:
             if target.physical_immunity:
                 continue
-            expected = min(target.current_hp, 10.5)
-            risk = target.current_hp <= 7.0
+            defense = target.stat("defense")
+            hits = tuple(target.damage_fraction_after_limits(battle.damage_rule.calculate_damage(face, defense))
+                         for face in range(1, 7))
+            # Group equal rolls. Only a lethal third hit keeps the damage.
+            hp = target.current_hp
+            blocked = target.total_shields() + target.dodge_charges
+            outcomes = {amount: hits.count(amount) / 6 for amount in set(hits)}
+            totals = {0.0: 1.0}
+            risk = 0.0
+            for segment in range(1, 3):
+                if segment <= blocked:
+                    continue
+                next_totals: dict[float, float] = {}
+                for subtotal, chance in totals.items():
+                    for amount, weight in outcomes.items():
+                        total = subtotal + amount
+                        if total >= hp:
+                            risk += chance * weight
+                        else:
+                            next_totals[total] = next_totals.get(total, 0.0) + chance * weight
+                totals = next_totals
+            expected = 0.0 if blocked >= 3 else sum(
+                min(hp, total + amount) * chance * weight
+                for total, chance in totals.items() for amount, weight in outcomes.items()
+            )
             value += expected * (85.0 if target.player_id != actor.player_id else -180.0)
-            if risk:
-                value -= 220.0
+            value -= 220.0 * risk
         return value
 
     def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,

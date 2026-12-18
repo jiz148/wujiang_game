@@ -17,6 +17,7 @@ from wujiang.tactical.heroes.common import (
     ensure_ally, payload_position, payload_target_unit, positions_to_dict,
 )
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
+from wujiang.tactical.heroes.mechanics.stat_allocation import StatAllocation
 
 class FriedInspireStatus(StatusEffect):
     def __init__(self) -> None:
@@ -166,6 +167,7 @@ class RoyalSoldierSummon(AbstractHero):
 
 
 class RoyalSoldierSkill(Skill):
+    stat_allocation = StatAllocation.attack_defense_range(total=10, maximum=5)
     ai_candidate_plan = RANKED_CANDIDATES
     selection_cells_are_effect_cells = False
 
@@ -264,6 +266,7 @@ class RoyalSoldierSkill(Skill):
                    if attack + defense + attack_range == 10]
         return {"cells": positions_to_dict(cells), "target_unit_ids": [], "requires_target": True,
                 "selection": {"mode": "choice_pattern", "choices": choices, "ordered": False,
+                              "allocation": self.stat_allocation.describe((4, 3, 3)),
                               "choice_prompt": "先分配皇家士兵的10点属性，再选择空落点。",
                               "cell_prompt": "选择范围内一个蓝色空格，再完成召唤。"}}
 

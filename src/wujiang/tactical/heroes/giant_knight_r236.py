@@ -6,6 +6,7 @@ from typing import Any
 
 from wujiang.tactical.engine.core import Battle, DamageContext, Position, QueuedAction, Skill, Unit
 from wujiang.tactical.heroes.common import positions_to_dict
+from wujiang.tactical.prediction import direct_scoring
 
 
 def _present(unit: Unit | None) -> bool:
@@ -36,14 +37,23 @@ def _resolve_ancient_magnitude(battle: Battle, actor: Unit, queued: QueuedAction
             or target is actor or target is anchor
             or not set(battle.unit_cells(target)).intersection(_ring(battle, anchor))):
         return
-    power = int(queued.payload.get("r236_magnitude_die", 0))
-    if power < 1 or power > 6:
-        return
-    battle.log_public_event(f"{actor.name} 的远古震级以骰点{power}影响 {target.name}。",
-                            source=actor, target=target)
+    rolled = queued.payload.get("r236_magnitude_die", 0)
+    changes = None
+    if rolled is None and direct_scoring():
+        # The follow-up is still pending its public die. Apply the damage table
+        # to each possible power after shield and other power modifiers.
+        power = 3.5
+        changes = tuple((face - power, 1 / 6) for face in range(1, 7))
+    else:
+        power = int(rolled or 0)
+        if power < 1 or power > 6:
+            return
+        battle.log_public_event(f"{actor.name} 的远古震级以骰点{power}影响 {target.name}。",
+                                source=actor, target=target)
     battle.resolve_damage(DamageContext(
         source=actor, target=target, attack_power=power, is_skill=True,
         half_ignore_shield=True, action_name="远古震级",
+        forecast_attack_changes=changes,
         tags={"skill", "ancient_magnitude", "earth"},
     ))
 
@@ -123,9 +133,11 @@ class AncientMagnitudeSkill(Skill):
         anchor = _anchor(battle, actor, payload)
         if not _present(anchor):
             return
-        rolled = battle.roll_die(6, action_name="远古震级六面骰",
-                                 beneficiary_player_id=actor.player_id)
-        battle.log_public_event(f"{actor.name} 的远古震级公开掷出 {rolled} 点。", source=actor)
+        rolled = None
+        if not direct_scoring():
+            rolled = battle.roll_die(6, action_name="远古震级六面骰",
+                                     beneficiary_player_id=actor.player_id)
+            battle.log_public_event(f"{actor.name} 的远古震级公开掷出 {rolled} 点。", source=actor)
         for target in self.get_target_units_for_payload(battle, actor, payload):
             if target is actor or target is anchor:
                 continue

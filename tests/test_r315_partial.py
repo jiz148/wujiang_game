@@ -192,16 +192,20 @@ class R315ConfirmedRules(unittest.TestCase):
         self.assertTrue(field.active)
         self.assertTrue(field.protects(battle, ally))
         with mock.patch.object(battle, "roll_chance", return_value=False):
+            hit = battle.resolve_damage(DamageContext(source=enemy, target=ally,
+                                                      attack_power=5, defense_override=4,
+                                                      is_skill=False, action_name="盾测试"))
+            self.assertEqual((hit.attack_power, ally.current_hp), (4, 9.5))
             battle.resolve_damage(DamageContext(source=enemy, target=ally,
-                                                attack_power=0, raw_damage=3,
-                                                is_skill=False, action_name="盾测试"))
-        self.assertEqual(ally.current_hp, 8)
+                                                attack_power=0, raw_damage=0.25,
+                                                is_skill=False, action_name="明确扣血"))
+        self.assertEqual(ally.current_hp, 9.25)
         ally.position = Position(7, 2)
         self.assertFalse(field.protects(battle, ally))
         battle.resolve_damage(DamageContext(source=enemy, target=ally,
-                                            attack_power=0, raw_damage=3,
+                                            attack_power=5, defense_override=4,
                                             is_skill=False, action_name="盾外测试"))
-        self.assertEqual(ally.current_hp, 5)
+        self.assertEqual(ally.current_hp, 8.25)
         battle.perform_action({"type": "end_turn"})
         self.assertNotIn(field, battle.field_effects)
 
@@ -231,7 +235,7 @@ class R315ConfirmedRules(unittest.TestCase):
         before = ally.current_hp
         with mock.patch.object(battle, "roll_chance", return_value=True) as roll:
             battle.resolve_damage(DamageContext(source=enemy, target=ally,
-                                                attack_power=0, raw_damage=3,
+                                                attack_power=5, defense_override=4,
                                                 is_skill=False, action_name="盾完全格挡"))
         self.assertEqual(ally.current_hp, before)
         self.assertTrue(any("能源盾伤害无效判定" in str(call)

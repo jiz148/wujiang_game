@@ -11,7 +11,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from wujiang.platform.app_settings import RoomSettings
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -215,6 +218,13 @@ class UserStore:
 
                     CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
                     CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+                    CREATE TABLE IF NOT EXISTS user_room_settings (
+                      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                      ai_mode TEXT,
+                      replay_recording TEXT,
+                      autochess_replay INTEGER
+                    );
                     """
                 )
                 session_columns = {
@@ -237,6 +247,31 @@ class UserStore:
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash)"
                 )
             self._schema_ready = True
+
+    def room_settings(self, user_id: int, *, patch: dict | None = None) -> RoomSettings:
+        """Save only requested fields. Unset preferences inherit operator defaults."""
+        from wujiang.platform.app_settings import RoomSettings, validated_settings_patch
+
+        changes = validated_settings_patch(patch) if patch is not None else None
+        self._ensure_schema()
+        with self._connection() as connection:
+            if changes:
+                connection.execute(
+                    """
+                    INSERT INTO user_room_settings (user_id, ai_mode, replay_recording, autochess_replay)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                      ai_mode = COALESCE(excluded.ai_mode, ai_mode),
+                      replay_recording = COALESCE(excluded.replay_recording, replay_recording),
+                      autochess_replay = COALESCE(excluded.autochess_replay, autochess_replay)
+                    """,
+                    (user_id, changes.get("ai_mode"), changes.get("replay_recording"), changes.get("autochess_replay")),
+                )
+            row = connection.execute(
+                "SELECT ai_mode, replay_recording, autochess_replay FROM user_room_settings WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        return RoomSettings.resolve(dict(row) if row else None)
 
     def _user_from_row(self, row: sqlite3.Row | None) -> AuthUser | None:
         if row is None:

@@ -5,6 +5,26 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any, Callable, Optional
 
+_ChoiceRoll = tuple[str, str, float, int | None, int | bool]
+
+
+class _ChoiceRolls:
+    """Keep dice and chance results across pauses without rewinding other rooms."""
+
+    def __init__(self, rolls: tuple[_ChoiceRoll, ...]) -> None:
+        self.history = list(rolls)
+
+    def remember(self, index: int, roll: _ChoiceRoll) -> int | bool:
+        if index < len(self.history):
+            prior = self.history[index]
+            if prior[:-1] == roll[:-1]:
+                return prior[-1]
+            # A changed branch must not inherit an unrelated outcome.
+            del self.history[index:]
+        self.history.append(roll)
+        return roll[-1]
+
+
 class BattleExecutionMixin:
     """A cohesive Battle responsibility with no independent state."""
 
@@ -66,6 +86,35 @@ class BattleExecutionMixin:
         skill = actor.skill_map().get(str(skill_payload.get("skill_code") or ""))
         return bool(skill is not None and skill.requires_choice_replay_when_used)
 
+    @staticmethod
+    def _allocation_decisions(pending: dict[str, Any], payload: dict[str, Any]) -> list[str]:
+        """Translate one confirmed allocation into the existing replay choices."""
+        from wujiang.tactical.engine.core import ActionError
+
+        spec = (pending.get("choice_context") or {}).get("allocation")
+        if (pending.get("kind") != "required_option_selection" or not spec
+                or not pending.get("prompt_id") or payload.get("prompt_id") != pending["prompt_id"]):
+            raise ActionError("分配提示已更新，请按当前提示选择。")
+        values = payload["allocation"]
+        order = spec["order"]
+        locked = spec.get("locked", 0)
+        if (not isinstance(values, list) or len(values) != len(order)
+                or any(type(value) is not int or not spec["minimums"][key] <= value <= spec["maximums"][key]
+                       for key, value in zip(order, values))
+                or sum(values) != spec["total"] or values[:locked] != spec["values"][:locked]):
+            raise ActionError("请按每项的上下限分完所有点数。")
+        if spec["choice_mode"] == "choice_code":
+            choices = [",".join(map(str, values))]
+        elif spec["choice_mode"] == "sequential_numbers":
+            # The final stat is the remainder. Never supply a decision for the
+            # subsequent board placement or any other player's prompt.
+            choices = [str(value) for value in values[locked:-1]]
+        else:
+            raise ActionError("当前提示不接受能力分配。")
+        if not choices or choices[0] not in pending["options"]:
+            raise ActionError("请选择当前提示中的合法分配。")
+        return choices
+
     def perform_action(self, payload: dict[str, Any]) -> None:
         from wujiang.tactical.engine.core import (
             ActionError,
@@ -74,18 +123,23 @@ class BattleExecutionMixin:
         if pending is not None:
             if payload.get("type") != "damage_choice" or payload.get("unit_id") != pending["unit_id"]:
                 raise ActionError("请先完成本次伤害选择。")
-            if pending.get("kind") in {"rotation", "attack_swap", "formation", "optional_swap", "optional_placement", "required_placement", "required_direction", "required_option_selection", "optional_heal_target", "optional_unit_selection", "required_unit_selection", "optional_skill_use", "guardian_legacy", "end_dash", "electronic_teleport", "hell_sacrifice", "hell_death_strike", "hell_rescue", "hell_dragon_first", "hell_dragon_second", "hell_dragon_effect", "gentleman_guard", "probability_reroll"}:
+            if "allocation" in payload:
+                choices = self._allocation_decisions(pending, payload)
+            elif pending.get("kind") in {"rotation", "attack_swap", "formation", "optional_swap", "optional_placement", "required_placement", "required_direction", "required_option_selection", "optional_heal_target", "optional_unit_selection", "required_unit_selection", "optional_skill_use", "guardian_legacy", "end_dash", "electronic_teleport", "hell_sacrifice", "hell_death_strike", "hell_rescue", "hell_dragon_first", "hell_dragon_second", "hell_dragon_effect", "gentleman_guard", "probability_reroll"}:
                 choice = str(payload.get("target_unit_id") or "")
                 if (choice == "decline" and pending.get("kind") in {"attack_swap", "formation", "required_unit_selection", "required_placement", "required_direction", "required_option_selection"}) or (choice != "decline" and choice not in pending["options"]):
                     raise ActionError("请选择当前提示中的合法对象与落点。")
+                choices = [choice]
             else:
                 choice = str(payload.get("stat_name") or "")
                 if choice != "decline" and choice not in pending["stats"]:
                     raise ActionError("请选择一项可降低的能力，或放弃抵消。")
-            decisions = [*pending["decisions"], choice]
+                choices = [choice]
+            decisions = [*pending["decisions"], *choices]
             self.pending_damage_choice = None
             try:
-                self._perform_action_with_damage_choices(pending["action_payload"], decisions)
+                self._perform_action_with_damage_choices(
+                    pending["action_payload"], decisions, choice_rolls=pending.get("_choice_rolls", ()))
             except Exception:
                 self.pending_damage_choice = pending
                 raise
@@ -149,45 +203,30 @@ class BattleExecutionMixin:
         raise RuntimeError("自动连锁响应超过64次。")
 
 
-    def _perform_action_with_damage_choices(self, payload: dict[str, Any], decisions: list[str]) -> None:
+    def _perform_action_with_damage_choices(self, payload: dict[str, Any], decisions: list[str],
+                                            *, choice_rolls: tuple[_ChoiceRoll, ...] = ()) -> None:
         from wujiang.tactical.engine.core import (
             DamageChoiceRequired,
             _id_counter,
             battle_state_rollback,
             deepcopy,
         )
-        try:
-            with battle_state_rollback(self, ai_probe=False):
-                self._damage_choice_active = True
-                self._damage_choice_decisions = decisions
-                self._damage_choice_event_index = 0
-                self._perform_action_steps(deepcopy(payload))
-        except DamageChoiceRequired as required:
-            self.pending_damage_choice = {
-                "prompt_id": f"damage-{next(_id_counter)}",
-                "unit_id": required.unit_id,
-                "player_id": required.player_id,
-                "owner_seat_id": required.owner_seat_id,
-                "kind": required.kind,
-                "action_name": required.action_name,
-                "damage": required.damage,
-                "event_index": required.event_index,
-                "stats": required.stats,
-                "options": required.options,
-                "protected_unit_id": required.protected_unit_id,
-                "choice_context": required.choice_context,
-                "action_payload": deepcopy(payload),
-                "decisions": list(decisions),
-            }
-            return
+        rolls = _ChoiceRolls(choice_rolls)
         try:
             # A real replay can fail even after the speculative pass succeeded.
             # Keep its before-image so the choice can be retried consistently.
-            with battle_state_rollback(self, ai_probe=False, commit_on_success=True):
-                self._damage_choice_active = True
-                self._damage_choice_decisions = decisions
-                self._damage_choice_event_index = 0
-                self._perform_action_steps(deepcopy(payload))
+            for commit in (False, True):
+                with battle_state_rollback(self, ai_probe=False, commit_on_success=commit):
+                    self._damage_choice_active = True
+                    self._damage_choice_decisions = decisions
+                    self._damage_choice_event_index = 0
+                    # Only the cursor rewinds in a nested displacement probe.
+                    self._choice_roll_replay = (rolls, 0)
+                    self._perform_action_steps(deepcopy(payload))
+                    del self._choice_roll_replay
+                    self._damage_choice_active = False
+                    self._damage_choice_decisions = []
+                    self._damage_choice_event_index = 0
         except DamageChoiceRequired as required:
             self.pending_damage_choice = {
                 "prompt_id": f"damage-{next(_id_counter)}",
@@ -205,18 +244,16 @@ class BattleExecutionMixin:
                 "action_payload": deepcopy(payload),
                 "decisions": list(decisions),
             }
-        finally:
-            self._damage_choice_active = False
-            self._damage_choice_decisions = []
-            self._damage_choice_event_index = 0
+            if rolls.history:
+                self.pending_damage_choice["_choice_rolls"] = tuple(rolls.history)
 
     def probability_result(self, *, action_name: str, outcomes: list[Any],
                            weights: list[float], sample: Callable[[], Any],
                            score_for_player: Callable[[Any, Any], float] | None = None) -> Any:
         """Sample once, then allow eligible units to replace the result before use.
 
-        The existing action-choice replay preserves the original RNG state while a
-        human chooses; only the committed pass advances the live random stream.
+        Only the committed pass advances the live random stream. Dice and chance
+        checks preserve outcomes already revealed in a previous request.
         """
         from wujiang.tactical.engine.core import DamageChoiceRequired
         from wujiang.tactical.prediction import reaction_probe_active, require_non_probe_execution
@@ -276,6 +313,19 @@ class BattleExecutionMixin:
                 )
         return result
 
+    def _choice_roll(self, kind: str, action_name: str, parameter: float,
+                     player_id: int | None, sampled: int | bool) -> int | bool:
+        # Sample first so the live stream still advances once on commit.
+        replay = getattr(self, "_choice_roll_replay", None)
+        if replay is None or getattr(self, "_ai_probe_active", False):
+            return sampled
+        from wujiang.tactical.prediction import forecasting_active
+        if forecasting_active():
+            return sampled
+        rolls, index = replay
+        self._choice_roll_replay = (rolls, index + 1)
+        return rolls.remember(index, (kind, action_name, parameter, player_id, sampled))
+
     def roll_chance(self, probability: float, *, action_name: str,
                     beneficiary_player_id: int | None = None,
                     good_when_true: bool = True) -> bool:
@@ -290,7 +340,8 @@ class BattleExecutionMixin:
         return bool(self.probability_result(
             action_name=action_name, outcomes=[False, True] if 0 < chance < 1 else [chance == 1],
             weights=[1 - chance, chance] if 0 < chance < 1 else [1.0],
-            sample=lambda: random.random() < chance, score_for_player=score,
+            sample=lambda: self._choice_roll("chance", action_name, chance, beneficiary_player_id,
+                                             random.random() < chance), score_for_player=score,
         ))
 
     def roll_die(self, sides: int, *, action_name: str,
@@ -298,6 +349,7 @@ class BattleExecutionMixin:
         from wujiang.tactical.prediction import random
 
         faces = list(range(1, sides + 1))
+
         def score(unit: Any, value: int) -> float:
             if beneficiary_player_id is None:
                 return 0.0
@@ -305,7 +357,8 @@ class BattleExecutionMixin:
             return benefit if unit.player_id == beneficiary_player_id else -benefit
         return int(self.probability_result(
             action_name=action_name, outcomes=faces, weights=[1.0] * len(faces),
-            sample=lambda: random.randint(1, sides), score_for_player=score,
+            sample=lambda: self._choice_roll("die", action_name, sides, beneficiary_player_id,
+                                             random.randint(1, sides)), score_for_player=score,
         ))
 
     def choose_random(self, options: list[Any] | tuple[Any, ...], *, action_name: str,

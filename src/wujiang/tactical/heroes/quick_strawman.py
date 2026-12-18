@@ -12,6 +12,7 @@ from wujiang.tactical.heroes.common import (
 )
 from wujiang.tactical.heroes.mechanics.area_helpers import area_patterns_preview, combined_remote_rectangle_patterns
 from wujiang.tactical.heroes.mechanics.next_five_effects import apply_piercing_status_effect
+from wujiang.tactical.prediction import direct_scoring
 
 
 class AutumnHarvestStatus(StatModifierStatus):
@@ -173,9 +174,14 @@ class CornBombSkill(Skill):
         if battle.is_declared_resolution(actor, payload, {"skill"}):
             declared = set(battle.resolving_action.target_unit_ids)
             targets = [target for target in targets if target.unit_id in declared]
-        roll = battle.roll_die(6, action_name="玉米炸弹六面骰", beneficiary_player_id=actor.player_id)
-        turns = roll * 2
-        battle.log_public_event(f"{actor.name} 的【玉米炸弹】公开掷得{roll}，禁移持续{turns}轮。", source=actor)
+        sides = 6
+        if direct_scoring():
+            # Every face applies the same lock. E[2 × dN] = N + 1.
+            turns = sides + 1
+        else:
+            roll = battle.roll_die(sides, action_name="玉米炸弹六面骰", beneficiary_player_id=actor.player_id)
+            turns = roll * 2
+            battle.log_public_event(f"{actor.name} 的【玉米炸弹】公开掷得{roll}，禁移持续{turns}轮。", source=actor)
         for target in targets:
             if target.skill_non_damage_effects_blocked():
                 continue

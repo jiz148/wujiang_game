@@ -266,48 +266,60 @@ class SynergyStatus(StatusEffect):
             if (self.category, self.key) == ("role", "刺客") and self.tier == 2:
                 ctx.half_ignore_shield = True
 
-    def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
-        if ctx.target is not self.owner or ctx.raw_damage is None:
-            return
-        if (self.category, self.key) == ("role", "勇者") and ctx.is_skill:
-            if direct_scoring():
-                ctx.raw_damage = (ctx.raw_damage + max(0, ctx.raw_damage - 1)) / 2
-            elif _roll(battle, .5, "勇者羁绊减伤", ctx.target.player_id):
-                ctx.raw_damage = max(0, ctx.raw_damage - 1)
-        elif (self.category, self.key) == ("role", "狂战") and ctx.source is not None:
-            if ctx.source.position is not None and ctx.target.position is not None and ctx.source.position.distance_to(ctx.target.position) > 1:
-                if direct_scoring():
-                    ctx.raw_damage = (ctx.raw_damage + max(0, ctx.raw_damage - 1)) / 2
-                elif _roll(battle, .5, "狂战羁绊远程减伤", self.sponsor_side):
-                    ctx.raw_damage = max(0, ctx.raw_damage - 1)
-        elif ((self.category, self.key) == ("role", "贤者")
-              and not (self.owner.is_summon or self.owner.is_clone)
-              and self.owner.current_hp < self.owner.max_health):
-            ctx.raw_damage = min(ctx.raw_damage, max(1, ctx.raw_damage - 1))
-        elif ((self.category, self.key) == ("role", "骑士")
-              and self.owner.player_id == self.sponsor_side and not ctx.is_skill):
-            if direct_scoring():
-                ctx.raw_damage = (ctx.raw_damage + max(0, ctx.raw_damage - 1)) / 2
-            elif _roll(battle, .5, "骑士羁绊普攻减伤", self.sponsor_side):
-                ctx.raw_damage = max(0, ctx.raw_damage - 1)
+    @staticmethod
+    def _half_chance_power(battle: Battle, ctx: DamageContext, change: int,
+                           label: str, side: int) -> None:
+        if direct_scoring() or getattr(battle, "_ai_probe_active", False):
+            from wujiang.tactical.direct_expectation import attack_change
 
-    def on_final_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
-        if ctx.source is not self.owner or ctx.raw_damage is None:
+            # A branch already reduced to zero cannot trigger a damage bonus.
+            rows = ctx.forecast_attack_changes
+            if rows and change > 0:
+                inactive = tuple(row for row in rows if ctx.attack_power + row[0] <= 0)
+                if len(inactive) == len(rows):
+                    return
+                ctx.forecast_attack_changes = tuple(row for row in rows if ctx.attack_power + row[0] > 0)
+                attack_change(ctx, change, .5)
+                ctx.forecast_attack_changes += inactive
+            else:
+                attack_change(ctx, change, .5)
+        elif _roll(battle, .5, label, side):
+            ctx.adjust_damage_power(change)
+
+    @staticmethod
+    def _sage_reduction(ctx: DamageContext) -> None:
+        # “到1” caps this reduction only. Do not raise a zero or fractional hit.
+        def reduced(power: float) -> float:
+            return min(power, max(1.0, power - 1.0))
+
+        if ctx.forecast_attack_changes:
+            ctx.forecast_attack_changes = tuple(
+                (reduced(ctx.attack_power + delta) - ctx.attack_power, probability)
+                for delta, probability in ctx.forecast_attack_changes
+            )
+        else:
+            ctx.adjust_damage_power(-1, minimum=1)
+
+    def on_final_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        if (self.category != "role" or ctx.cancelled or ctx.raw_damage is not None
+                or (ctx.attack_power <= 0 and not ctx.forecast_attack_changes)):
             return
-        marker = f"synergy_outgoing_{self.sponsor_side}_{self.category}_{self.key}"
-        if marker in ctx.tags:
-            return
-        ctx.tags.add(marker)
-        if (self.category, self.key) == ("role", "弓箭") and self.tier == 2 and self.owner.stat("attack_range") > 1:
-            if direct_scoring():
-                ctx.raw_damage += .5
-            elif _roll(battle, .5, "弓箭羁绊伤害增加", self.sponsor_side):
-                ctx.raw_damage += 1
-        elif (self.category, self.key) == ("role", "法师") and ctx.is_skill:
-            if direct_scoring():
-                ctx.raw_damage += .5
-            elif _roll(battle, .5, "法师羁绊伤害增加", self.sponsor_side):
-                ctx.raw_damage += 1
+        if ctx.target is self.owner:
+            if self.key == "勇者" and ctx.is_skill:
+                self._half_chance_power(battle, ctx, -1, "勇者羁绊减伤", ctx.target.player_id)
+            elif (self.key == "狂战" and ctx.source is not None and ctx.source.position is not None
+                  and ctx.target.position is not None and ctx.source.position.distance_to(ctx.target.position) > 1):
+                self._half_chance_power(battle, ctx, -1, "狂战羁绊远程减伤", self.sponsor_side)
+            elif (self.key == "贤者" and not (self.owner.is_summon or self.owner.is_clone)
+                  and self.owner.current_hp < self.owner.max_health):
+                self._sage_reduction(ctx)
+            elif self.key == "骑士" and self.owner.player_id == self.sponsor_side and not ctx.is_skill:
+                self._half_chance_power(battle, ctx, -1, "骑士羁绊普攻减伤", self.sponsor_side)
+        if ctx.source is self.owner:
+            if self.key == "弓箭" and self.tier == 2 and self.owner.stat("attack_range") > 1:
+                self._half_chance_power(battle, ctx, 1, "弓箭羁绊伤害增加", self.sponsor_side)
+            elif self.key == "法师" and ctx.is_skill:
+                self._half_chance_power(battle, ctx, 1, "法师羁绊伤害增加", self.sponsor_side)
 
     def on_before_heal(self, battle: Battle, ctx: HealContext) -> None:
         marker = f"synergy_sage_heal_{self.sponsor_side}"
@@ -498,7 +510,7 @@ class SynergyField(BattleFieldEffect):
                 continue
             if any(abs(cell.x - center.x) <= 1 and abs(cell.y - center.y) <= 1
                    for cell in battle.unit_cells(target)):
-                battle.resolve_damage(DamageContext(source=destroyed_unit, target=target, attack_power=0,
-                                                    raw_damage=3, is_skill=True, from_field_effect=True,
+                battle.resolve_damage(DamageContext(source=destroyed_unit, target=target, attack_power=3,
+                                                    is_skill=True, from_field_effect=True,
                                                     action_name="术士羁绊·召唤物爆炸"))
 

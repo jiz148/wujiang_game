@@ -671,7 +671,7 @@ def _resolve_scrap_aura(battle: Battle, actor: Unit, queued: QueuedAction) -> No
     battle.log_public_event(f"{actor.name} 的磁力余波影响 {target.name}。",
                             source=actor, target=target)
     battle.resolve_damage(DamageContext(
-        source=actor, target=target, attack_power=0, raw_damage=1,
+        source=actor, target=target, attack_power=1,
         is_skill=True, action_name="废品收集者轮末磁力余波",
         tags={"skill", "scrap_collector_aura", "lightning"},
     ))
@@ -680,7 +680,7 @@ def _resolve_scrap_aura(battle: Battle, actor: Unit, queued: QueuedAction) -> No
 class ScrapCollectorEndTurnAura(Trait):
     def __init__(self) -> None:
         super().__init__("废品收集者轮末磁力余波",
-                         "每个英雄回合结束时，周围敌方单位各受到一次可连锁的1点技能伤害。")
+                         "每个英雄回合结束时，周围敌方单位各受到一次可连锁的技能伤害，按攻1结算。")
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         owner = self.owner

@@ -38,10 +38,9 @@ class RedNextDamageStatus(StatusEffect):
             or ctx.from_field_effect
         ):
             return
-        if ctx.raw_damage is None:
-            ctx.attack_power += 1
-        else:
-            ctx.raw_damage = round(ctx.raw_damage + 1, 4)
+        if ctx.raw_damage is not None:
+            return
+        ctx.adjust_damage_power(1)
         owner.remove_status(self, battle)
         battle.log(f"{owner.name} 的【铁锁追击】使对 {ctx.target.name} 的这次伤害值 +1。")
 

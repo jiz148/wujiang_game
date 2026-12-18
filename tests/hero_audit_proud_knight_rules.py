@@ -268,16 +268,18 @@ class ProudKnightRules(BigStoneChoices):
         self.advance(board, foe)
         self.assertIsNone(foe.get_status('羁绊·光·受击'))
         knight.current_mana = 0
+        foe.base_stats.attack = horse.stat('defense') + 1
         raw = board.damage_rule.calculate_damage(foe.stat('attack'), horse.stat('defense'))
-        self.assertEqual(raw, 1)
+        reduced = board.damage_rule.calculate_damage(foe.stat('attack') - 1, horse.stat('defense'))
+        self.assertLess(reduced, raw)
         random.seed(1)
         self.play(board, incoming)
-        self.assertEqual(horse.current_hp, 10)
+        self.assertEqual(horse.current_hp, 10 - reduced)
         self.advance(board, foe)
         knight.current_mana = 0
         random.seed(0)
         self.play(board, incoming)
-        self.assertEqual(horse.current_hp, 10 - raw)
+        self.assertEqual(horse.current_hp, 10 - reduced - raw)
 
     def personal_defeat_restores_the_knight_but_a_warhorse_defeat_does_not(self):
         knight = create_hero('excel_r200', 1)

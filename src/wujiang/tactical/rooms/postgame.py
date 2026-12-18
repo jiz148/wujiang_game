@@ -7,7 +7,7 @@ from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.rooms.replay import ReplayRecorder
 
 
-TEAM_NAMES = {1: "红队", 2: "蓝队"}
+TEAM_NAMES = {1: "红队", 2: "蓝队", 3: "绿队", 4: "紫队"}
 
 
 def _rounded(value: Any) -> float:
@@ -53,6 +53,9 @@ def _key_event_payload(event: dict[str, Any], replay: Optional[ReplayRecorder]) 
     elif action == "投降":
         title = f"{target} 投降"
         detail = "对局因玩家投降结束。"
+    elif action == "仅剩一个阵营":
+        title = "仅剩一个阵营"
+        detail = "其他阵营均已退出或失去全部武将。"
     elif action == "回合上限随机判定":
         title = "达到武将回合上限"
         detail = "系统按规则随机判定胜方。"
@@ -157,7 +160,7 @@ def build_postgame_summary(
     )
 
     team_stats: list[dict[str, Any]] = []
-    for team_id in (1, 2):
+    for team_id in battle.team_ids:
         team_entries = [entry for entry in normalized_entries if int(entry.get("player_id") or 0) == team_id]
         team_stats.append(
             {

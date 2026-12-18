@@ -36,7 +36,7 @@ class BambooSurvivalTrait(Trait):
     def lethal_damage_remaining_hp(self, battle: Battle, ctx: DamageContext) -> float | None:
         if (ctx.target is self.owner and ctx.source is not None
                 and ctx.source.player_id != ctx.target.player_id
-                and abs(ctx.target.current_hp - ctx.target.max_health) < 1e-9):
+                and abs(ctx.health_at_hit - ctx.target.max_health) < 1e-9):
             ctx.modifier_receipts.add("bamboo_survival")
             return ctx.target.max_health / 4
         return None
@@ -117,13 +117,13 @@ def _ice_bamboo_penalty(battle: Battle, actor: Unit, action: QueuedAction) -> No
     target = battle.units.get(str(action.payload.get("marked_unit_id") or ""))
     if target is None or not target.alive or target.banished or target.position is None:
         return
-    battle.resolve_damage(DamageContext(source=actor, target=target, attack_power=0,
-        raw_damage=4, is_skill=True, action_name="冰之竹光", tags={"ice_bamboo_penalty"}))
+    battle.resolve_damage(DamageContext(source=actor, target=target, attack_power=4,
+        is_skill=True, action_name="冰之竹光", tags={"ice_bamboo_penalty"}))
 
 
 class IceBambooStatus(BambooLightStatus):
     def __init__(self, source: Unit, created_turn: int) -> None:
-        super().__init__("冰之竹光", "下个本人回合须造成实际生命伤，否则回合末受到固定4伤。",
+        super().__init__("冰之竹光", "下个本人回合须造成实际生命伤，否则回合末受到按攻4结算的伤害。",
                          source=source, created_turn=created_turn)
         self.caused_damage = False
         self.armed = False
@@ -255,10 +255,10 @@ class IceBambooSkill(BambooLightSkill):
 
     def __init__(self) -> None:
         super().__init__("ice_bamboo_light", "冰之竹光",
-                         "0.5魔；无伤不可闪避。目标下一本人回合未造成伤害则回合末受到固定4伤。")
+                         "0.5魔；无伤不可闪避。目标下一本人回合未造成伤害则回合末受到按攻4结算的伤害。")
 
     def _hostile_value(self, battle: Battle, actor: Unit, target: Unit) -> float:
-        if target.current_hp <= 4:
+        if target.current_hp <= battle.damage_rule.calculate_damage(4, target.stat("defense")):
             return 42.0
         can_hit = any(battle.distance_between_units(target, ally) <= target.targeting_range() + 1
                       for ally in battle.all_units() if ally.player_id == actor.player_id and ally.alive)

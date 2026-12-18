@@ -1,11 +1,11 @@
-"""R204 spear dragon: chosen dice route, one hit per enemy, ancient rage."""
+"""R204 spear dragon: chosen dice route, one hit per recipient, ancient rage."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, Position, QueuedAction, Skill, Unit
-from wujiang.tactical.heroes.common import StatModifierStatus, positions_to_dict
+from wujiang.tactical.heroes.common import StatModifierStatus, payload_position, positions_to_dict
 from wujiang.tactical.heroes.ancient_dragon_family import StationaryDragonDiscount, ancient_dragon_targets as _roar_targets
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
 
@@ -29,9 +29,13 @@ def _rush_step_cells(battle: Battle, actor: Unit, position: Position) -> list[Po
 
 
 def _rush_damage(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
+    recipients = battle.effect_units_at_cells(queued.target_cells, ignore=actor)
+    if not recipients:
+        battle.log_public_event(f"{actor.name} 的DRDUSH结算时，沿途范围内已无其他单位。", source=actor)
+        return
     step_areas = [set(battle.payload_positions({"cells": area}, "cells"))
                   for area in queued.payload.get("rush_step_areas", [])] or [set(queued.target_cells)]
-    for target in battle.effect_units_at_cells(queued.target_cells, ignore=actor):
+    for target in recipients:
         occupied = set(battle.unit_cells(target))
         battle.resolve_damage(DamageContext(
             source=actor, target=target, attack_power=actor.stat("attack"), is_skill=True,
@@ -49,7 +53,7 @@ class DragonRushSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("drdush", "DRDUSH",
-                         "费1.5魔；每3本人轮及未移动的本人轮分别可免费一次。公开掷六面骰后逐格移动，途中周围双方单位各只受一次伤害。",
+                         "费1.5魔；每3本人轮及未移动的本人轮分别可免费一次。公开掷六面骰后按点数逐格移动，走完后对沿途周围的双方单位各结算一次伤害。",
                          mana_cost=1.5, target_mode="self")
         self.owner_turns_started = 0
         self.last_periodic_free_turn = -3
@@ -137,18 +141,22 @@ class DragonRushSkill(Skill):
                                  prompt: dict[str, Any], choice: str) -> float | None:
         if not str(prompt.get("action_name") or "").startswith("DRDUSH第"):
             return None
+        # The live board rolls back while a decision is pending. The prompt
+        # captures legal steps and the actual origin after all earlier moves.
+        if choice not in (prompt.get("options") or ()):
+            return -1000.0
+        context = prompt.get("choice_context") or {}
         try:
             x, y = (int(part) for part in choice.split(",", 1))
-        except (ValueError, AttributeError):
+            origin = payload_position(context["step_origin"]) if context.get("step_origin") else actor.position
+        except (ActionError, ValueError, TypeError, AttributeError):
             return -1000.0
         step = Position(x, y)
-        if step not in self._steps(battle, actor):
-            return -1000.0
-        hit_ids = set((prompt.get("choice_context") or {}).get("drdush_hit_ids", []))
+        hit_ids = set(context.get("drdush_hit_ids", []))
         newly_hit = self.ai_step_contacts(battle, actor, step, hit_ids)
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
-        approach = (min(battle.distance_between_units(actor, unit) for unit in enemies)
-                    - min(battle.unit_distance_to_cell(unit, step) for unit in enemies)) if enemies else 0
+        approach = (min(battle.unit_distance_to_cell(unit, origin) for unit in enemies)
+                    - min(battle.unit_distance_to_cell(unit, step) for unit in enemies)) if enemies and origin else 0
         return newly_hit * 90.0 + approach * 12.0
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
@@ -158,21 +166,23 @@ class DragonRushSkill(Skill):
         hit_ids: set[str] = set()
         traversed_cells: set[Position] = set()
         step_areas = []
+        route: list[Position] = []
         for index in range(rolled):
             choices = self._steps(battle, actor)
             if not choices:
                 break
             options = [f"{cell.x},{cell.y}" for cell in choices]
+            action_name = f"DRDUSH第{index + 1}/{rolled}步"
+            context = {"source_unit_id": actor.unit_id, "skill_code": self.code,
+                       "drdush_hit_ids": sorted(hit_ids), "step_origin": actor.position.to_dict(),
+                       "route_cells": positions_to_dict(route)}
             selected = battle.optional_position_choice(
-                actor, options, action_name=f"DRDUSH第{index + 1}/{rolled}步",
-                kind="required_placement",
-                choice_context={"source_unit_id": actor.unit_id,
-                                "skill_code": self.code, "drdush_hit_ids": sorted(hit_ids)})
+                actor, options, action_name=action_name, kind="required_placement", choice_context=context)
             if selected not in options:
                 if getattr(battle, "_ai_probe_active", False):
+                    prompt = {"action_name": action_name, "options": options, "choice_context": context}
                     selected = max(options, key=lambda choice: self.ai_optional_choice_score(
-                        battle, actor, {"action_name": "DRDUSH第", "choice_context":
-                                        {"drdush_hit_ids": list(hit_ids)}}, choice) or -1000.0)
+                        battle, actor, prompt, choice) or 0.0)
                 else:
                     break
             x, y = (int(part) for part in selected.split(",", 1))
@@ -185,20 +195,26 @@ class DragonRushSkill(Skill):
                 break
             if movement.cancelled:
                 continue
+            route.append(actor.position)
             adjacent = _rush_step_cells(battle, actor, actor.position)
             traversed_cells.update(adjacent)
             step_areas.append(positions_to_dict(adjacent))
             hit_ids.update(unit.unit_id for unit in battle.effect_units_at_cells(adjacent, ignore=actor))
-        if not _present(actor) or not traversed_cells:
+        if not _present(actor):
+            return
+        if not traversed_cells:
+            battle.log_public_event(f"{actor.name} 的DRDUSH未走出有效步数，没有沿途伤害。", source=actor)
             return
         cells = sorted(traversed_cells, key=lambda cell: (cell.y, cell.x))
         recipients = battle.effect_units_at_cells(cells, ignore=actor)
-        if recipients:
-            battle.queue_skill_effect_action(
-                actor=actor, display_name="DRDUSH掠过伤害", effect_code="drdush_damage",
-                effect_resolver=_rush_damage, target_units=recipients,
-                target_cells=cells, include_cell_units=False,
-                payload={"refresh_cell_targets": "others", "rush_step_areas": step_areas})
+        if not recipients:
+            battle.log_public_event(f"{actor.name} 的DRDUSH移动结束，沿途未波及其他单位。", source=actor)
+            return
+        battle.queue_skill_effect_action(
+            actor=actor, display_name="DRDUSH掠过伤害", effect_code="drdush_damage",
+            effect_resolver=_rush_damage, target_units=recipients,
+            target_cells=cells, include_cell_units=False,
+            payload={"refresh_cell_targets": "others", "rush_step_areas": step_areas})
 
 
 class SpearRageStatus(StatModifierStatus):

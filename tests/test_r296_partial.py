@@ -56,11 +56,12 @@ class R296ConfirmedRules(unittest.TestCase):
         battle.perform_action({"type": "end_turn"})
         self.assertIsNotNone(battle.pending_chain)
         self.settle(battle)
-        self.assertEqual(19, enemy.current_hp)
+        damage = battle.damage_rule.calculate_damage(1, enemy.stat("defense"))
+        self.assertEqual(20 - damage, enemy.current_hp)
         self.assertEqual(20, ally.current_hp)
         battle.perform_action({"type": "end_turn"})
         self.settle(battle)
-        self.assertEqual(18, enemy.current_hp)
+        self.assertEqual(20 - 2 * damage, enemy.current_hp)
 
     @staticmethod
     def add_wall(battle, actor, position=Position(7, 6)):
@@ -223,7 +224,7 @@ class R296ConfirmedRules(unittest.TestCase):
         aura.on_any_turn_end(battle, actor.player_id)
         battle.advance_followup_actions()
         self.settle(battle)
-        self.assertEqual(19, enemy.current_hp)
+        self.assertEqual(20 - battle.damage_rule.calculate_damage(1, enemy.stat("defense")), enemy.current_hp)
 
 
 if __name__ == "__main__":

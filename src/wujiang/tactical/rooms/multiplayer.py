@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Optional
 
+from wujiang.platform.app_settings import RoomSettings
 from wujiang.tactical.engine.army import (
     ARMY_KIND_LABELS,
     army_codes_from_counts,
@@ -48,7 +49,7 @@ from wujiang.tactical.rooms.room_defaults import (
     AUTO_CONFIGURE_COUNT_DEFAULT,
     AUTO_CONFIGURE_POINTS_DEFAULT,
 )
-from wujiang.tactical.rooms.postgame import build_postgame_summary
+from wujiang.tactical.rooms.postgame import TEAM_NAMES as TEAM_LABELS, build_postgame_summary
 from wujiang.tactical.rooms.launch import is_campaign_launch, make_launch_context, public_launch_context
 from wujiang.tactical.rooms.tutorial import TUTORIAL_ID, next_tutorial_step_id, tutorial_step
 from wujiang.tactical.rooms.special_modes import (
@@ -68,7 +69,7 @@ ROOM_CODE_LENGTH = 6
 DEFAULT_ROOM_MODE = "classic"
 DEFAULT_RANDOM_ROSTER_SIZE = 1
 MIN_ROOM_SEAT_COUNT = 2
-MAX_ROOM_SEAT_COUNT = 8
+MAX_ROOM_SEAT_COUNT = 4
 AUTOCHESS_SEAT_COUNT = 8
 MIN_ROOM_HERO_LIMIT = 1
 MAX_ROOM_HERO_LIMIT = 20
@@ -77,8 +78,8 @@ AUTO_CONFIGURE_COUNT_MAX = 12
 AUTO_CONFIGURE_POINTS_MIN = 10
 AUTO_CONFIGURE_POINTS_MAX = 50
 AUTO_CONFIGURE_ROSTER_CAP = 12
+# The original red/blue pairing is still used by two-side scenarios.
 TEAM_IDS = (1, 2)
-TEAM_LABELS = {1: "红队", 2: "蓝队"}
 CONTROLLER_TYPES = {"open", "human", "ai"}
 DEFAULT_AI_DIFFICULTY = "standard"
 AI_DIFFICULTIES = {"easy", "standard", "aggressive"}
@@ -103,15 +104,15 @@ STALE_QUEUED_ACTOR_LOG_MARKER = "行动者已不在战场"
 ROOM_MODES: dict[str, dict[str, str]] = {
     "classic": {
         "name": "标准选将",
-        "description": "双方各自选择多个武将，按固定出生与交替行动顺序开始对局。",
+        "description": "每位玩家自由选将，按阵营固定出生。各玩家按首将决定先后，每次轮到一名武将行动。",
     },
     "random": {
         "name": "随机选人",
-        "description": "双方无需手动选将，开局后随机分配不重复武将，使用更大的战场、随机出生，按低等级、高速度、高攻击的顺序决定先手。",
+        "description": "房主设置每队人数 n，开局为每队随机分配 n 名武将，全场不重复。武将随机出生，玩家按首将顺序轮流行动。",
     },
     "bp": {
         "name": "BP模式",
-        "description": "默认标准模式（等级随机规则）每局从公开武将中按等级钟形分布抽取约三分之一，再逐轮抽等级；沙盒模式（全局选择规则）开放全部公开武将禁选。每局启用特殊模式，支持3v3和5v5。",
+        "description": "标准模式按等级随机抽取武将池，沙盒模式开放全部公开武将。多人房间中，各玩家独立禁选并控制自己的武将。",
     },
     "autochess": {
         "name": "自走棋",
@@ -136,30 +137,15 @@ BP_TIER_ROUNDS_MIN = 1
 BP_TIER_ROUNDS_MAX = 12
 
 
-def bp_tier_round_shape(hero_count: int, *, allow_same_hero: bool = False) -> Optional[tuple[int, int]]:
-    """一个等级这一轮，双方各禁几个、各选 1 个。
+def bp_tier_round_shape(hero_count: int, *, player_count: int = 2,
+                        allow_same_hero: bool = False) -> Optional[tuple[int, int]]:
+    """Reserve one distinct pick per player before allocating equal bans.
 
-    标准模式（等级随机规则）是一轮一轮选人，每边每轮只选一名。禁用会从公共池里拿掉武将。
-    人够双方各禁 2 再各选 1，就禁 2；只够各禁 1，就禁 1；再少就不禁。
-    不允许重复时，选取也会拿走武将，所以至少要 2 人才能开这一轮。
-    返回 None 表示这个等级已经不够双方各拿到一名。
+    The legacy allow_same_hero argument no longer permits duplicate picks.
     """
-    count = int(hero_count)
-    if allow_same_hero:
-        if count >= 5:
-            return (2, 1)
-        if count >= 3:
-            return (1, 1)
-        if count >= 1:
-            return (0, 1)
+    if player_count < 2 or int(hero_count) < player_count:
         return None
-    if count >= 6:
-        return (2, 1)
-    if count >= 4:
-        return (1, 1)
-    if count >= 2:
-        return (0, 1)
-    return None
+    return min(2, int(hero_count) // player_count - 1), 1
 
 
 def normalize_bp_tier_rounds(value: Any) -> int:
@@ -171,11 +157,12 @@ def normalize_bp_tier_rounds(value: Any) -> int:
     return rounds
 
 
-def tier_round_steps(starter: int, bans: int, picks: int) -> list[tuple[str, int]]:
-    other = 3 - int(starter)
-    starter = int(starter)
-    return ([("ban", starter)] * int(bans) + [("ban", other)] * int(bans)
-            + [("pick", starter)] * int(picks) + [("pick", other)] * int(picks))
+def tier_round_steps(starter: int, bans: int, picks: int, *,
+                     participants: tuple[int, ...] = (1, 2)) -> list[tuple[str, int]]:
+    index = participants.index(int(starter))
+    order = participants[index:] + participants[:index]
+    return [(kind, slot) for kind, count in (("ban", bans), ("pick", picks))
+            for slot in order for _ in range(int(count))]
 
 
 def normalize_bp_format(value: Any) -> str:
@@ -228,6 +215,7 @@ def hero_lookup() -> dict[str, dict[str, Any]]:
 
 
 def draw_bp_hero_pool(heroes: dict[str, dict[str, Any]], *, size: int,
+                      player_count: int = 2,
                       rng: Optional[random.Random] = None) -> tuple[str, ...]:
     """Draw playable heroes using a capacity-constrained bell-shaped level mix."""
     by_level: dict[int, list[str]] = {}
@@ -237,8 +225,12 @@ def draw_bp_hero_pool(heroes: dict[str, dict[str, Any]], *, size: int,
         raise RoomError(f"BP需要至少{size}名已实现武将，当前只有{len(heroes)}名。")
     randomizer = rng or secrets.SystemRandom()
     weights = {level: math.exp(-0.5 * ((level - 5.5) / 2.15) ** 2) for level in by_level}
-    quotas = {level: 0 for level in by_level}
-    for _ in range(size):
+    # Do not round the tails of the bell curve down below one full draft.
+    quotas = {level: (player_count if len(codes) >= player_count else 0)
+              for level, codes in by_level.items()}
+    if sum(quotas.values()) > size:
+        raise RoomError("武将池容量不足，无法为每个可用等级保留全员选将名额。")
+    for _ in range(size - sum(quotas.values())):
         best_score = max(weights[level] / (quotas[level] + 1)
                          for level in by_level if quotas[level] < len(by_level[level]))
         candidates = [level for level in by_level if quotas[level] < len(by_level[level])
@@ -439,9 +431,9 @@ def normalize_team_id(team_id: Any) -> int:
     try:
         normalized = int(team_id)
     except (TypeError, ValueError) as exc:
-        raise RoomError("席位队伍只能是 1 或 2。") from exc
-    if normalized not in TEAM_IDS:
-        raise RoomError("席位队伍只能是 1 或 2。")
+        raise RoomError("席位队伍编号须为 1 到 4。") from exc
+    if normalized not in TEAM_LABELS:
+        raise RoomError("席位队伍编号须为 1 到 4。")
     return normalized
 
 
@@ -512,15 +504,14 @@ def normalize_simulation_speed(speed: Any) -> float:
     return normalized
 
 
-def max_random_roster_size() -> int:
-    return max(1, len(hero_lookup()) // 2)
+def max_random_roster_size(team_count: int = 2) -> int:
+    return len(hero_lookup()) // max(2, team_count)
 
 
-def validate_random_roster_size_for_catalog(roster_size: Any) -> int:
+def validate_random_roster_size_for_catalog(roster_size: Any, team_count: int = 2) -> int:
     size = normalize_random_roster_size(roster_size)
-    hero_codes = tuple(hero_lookup().keys())
-    max_size = max_random_roster_size()
-    if size * 2 > len(hero_codes):
+    max_size = max_random_roster_size(team_count)
+    if size > max_size:
         raise RoomError(f"当前武将池最多只支持随机模式 n = {max_size}，因为同一局中不会出现重复武将。")
     return size
 
@@ -528,13 +519,10 @@ def validate_random_roster_size_for_catalog(roster_size: Any) -> int:
 def room_mode_payload(mode: str) -> dict[str, str]:
     normalized = normalize_room_mode(mode)
     meta = ROOM_MODES[normalized]
-    description = meta["description"]
-    if normalized == "random":
-        description = "双方无需手动选将，由房主设置 n 后，开局时双方各随机获得 n 个不重复的武将。同一局场上不会出现相同武将。地图大小和行动顺序与标准模式相同，但出生点为随机。"
     return {
         "code": normalized,
         "name": meta["name"],
-        "description": description,
+        "description": meta["description"],
     }
 
 
@@ -542,14 +530,10 @@ def room_mode_list_payload() -> list[dict[str, str]]:
     return [room_mode_payload(code) for code in ROOM_MODES]
 
 
-def random_room_hero_codes(roster_size: int) -> tuple[list[str], list[str]]:
-    hero_codes = tuple(hero_lookup().keys())
-    size = validate_random_roster_size_for_catalog(roster_size)
-    sampled_codes = random.sample(hero_codes, size * 2)
-    return (
-        sampled_codes[:size],
-        sampled_codes[size:],
-    )
+def random_room_hero_codes(roster_size: int, team_count: int = 2) -> tuple[list[str], ...]:
+    size = validate_random_roster_size_for_catalog(roster_size, team_count)
+    sampled_codes = random.sample(tuple(hero_lookup()), size * team_count)
+    return tuple(sampled_codes[offset:offset + size] for offset in range(0, len(sampled_codes), size))
 
 
 def default_team_for_seat(player_id: int) -> int:
@@ -625,19 +609,7 @@ def apply_private_clone_labels(
 
 
 def battle_unit_owner_seat_id(battle: Battle, unit: Unit | None) -> Optional[int]:
-    if unit is None:
-        return None
-    owner = getattr(unit, "owner_seat_id", None)
-    if owner is not None:
-        return int(owner)
-    hero_id = battle.controlling_hero_id(unit)
-    if not hero_id:
-        return None
-    hero = battle.choice_prompt_unit(hero_id)
-    if hero is None:
-        return None
-    hero_owner = getattr(hero, "owner_seat_id", None)
-    return int(hero_owner) if hero_owner is not None else None
+    return battle.owner_seat_for(unit)
 
 
 def _active_units_for_viewer(battle: Battle) -> list[Unit]:
@@ -676,6 +648,15 @@ def _chain_view_without_hidden_units(value: Any, hidden_unit_ids: set[str]) -> A
     return value
 
 
+def hidden_unit_ids_for_viewer(battle: Battle, team_id: Optional[int]) -> set[str]:
+    """Use the same faction vision for the board and AI action previews."""
+    return {
+        unit.unit_id for unit in battle.all_units()
+        if unit.is_stealthed() and unit.player_id != team_id
+        and (team_id is None or not battle.stealth_revealed_to(unit, team_id))
+    }
+
+
 def battle_state_for_viewer(
     battle: Battle,
     viewer_player_id: Optional[int],
@@ -701,12 +682,7 @@ def battle_state_for_viewer(
     ]
     input_player = state["input_player"]
     state["viewer_player_id"] = viewer_player_id
-    hidden_unit_ids = {
-        unit.unit_id
-        for unit in battle.all_units()
-        if (unit.is_stealthed() and (viewer_player_id is None or unit.player_id != viewer_player_id)
-            and (viewer_player_id is None or not battle.stealth_revealed_to(unit, viewer_player_id)))
-    }
+    hidden_unit_ids = hidden_unit_ids_for_viewer(battle, viewer_player_id)
     if hidden_unit_ids:
         state["units"] = [unit for unit in state["units"] if unit["id"] not in hidden_unit_ids]
         if state.get("pending_chain") is not None:
@@ -746,8 +722,12 @@ def battle_state_for_viewer(
             if unit.player_id == viewer_player_id
             and (viewer_seat_id is None or battle_unit_owner_seat_id(battle, unit) == viewer_seat_id)
         ]
-    elif viewer_player_id is not None:
-        instant_units = _instant_units_for_viewer(battle, viewer_player_id)
+    if viewer_player_id is not None and not state["active_units"]:
+        # Other seats on the active team can still use their own instant skills.
+        instant_units = [
+            unit for unit in _instant_units_for_viewer(battle, viewer_player_id)
+            if viewer_seat_id is None or battle_unit_owner_seat_id(battle, unit) == viewer_seat_id
+        ]
         dragon_returns = [entry for entry in state.get("hell_dragon_returns", [])
                           if battle.winner is None and entry["player_id"] == viewer_player_id and entry["options"]
                           and (viewer_seat_id is None or battle_unit_owner_seat_id(
@@ -762,7 +742,6 @@ def battle_state_for_viewer(
                     "reactions": battle.reaction_snapshot_for(unit),
                 }
                 for unit in instant_units
-                if viewer_seat_id is None or battle_unit_owner_seat_id(battle, unit) == viewer_seat_id
             ]
     apply_private_clone_labels(state, battle, viewer_player_id)
     return state
@@ -777,6 +756,7 @@ class PlayerSeat:
     name: str = ""
     hero_counts: dict[str, int] = field(default_factory=dict)
     army_counts: dict[str, int] = field(default_factory=empty_army_counts)
+    # Quotas belong to team seats and survive changes of occupant.
     random_quota: int = 0
     ai_difficulty_override: Optional[str] = None
     joined_at: Optional[float] = None
@@ -845,7 +825,6 @@ class PlayerSeat:
         self.token = None
         self.name = ""
         self.clear_roster()
-        self.random_quota = 0
         self.ai_difficulty_override = None
         self.joined_at = None
         self.last_seen_at = None
@@ -1090,8 +1069,10 @@ from wujiang.tactical.rooms.room_match_mixin import RoomMatchMixin
 
 
 class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMixin, RoomTurnMixin, RoomViewsMixin, RoomMatchMixin):
-    def __init__(self, room_id: str, *, mode: str = DEFAULT_ROOM_MODE, seat_count: int = MIN_ROOM_SEAT_COUNT) -> None:
+    def __init__(self, room_id: str, *, mode: str = DEFAULT_ROOM_MODE, seat_count: int = MIN_ROOM_SEAT_COUNT,
+                 room_settings: RoomSettings | None = None) -> None:
         self.room_id = normalize_room_id(room_id)
+        self.room_settings = room_settings or RoomSettings.resolve()
         self.mode = normalize_room_mode(mode)
         self.experience_kind = "custom"
         self.launch_context = make_launch_context("skirmish")
@@ -1119,9 +1100,9 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
         self.bp_fixed_rule = "none"
         self.bp_rule_pool = tuple(SPECIAL_MODE_BY_CODE)
         self.bp_actions: list[dict[str, Any]] = []
+        self.bp_skipped_bans: set[int] = set()
         self.bp_assignments: dict[str, int | str] = {}
         self.bp_assign_opened = False
-        self.bp_team_ai = {1: True, 2: True}
         self.bp_virtual_seat_ids: list[int] = []
         self.autochess = None
         self.chess_prep_seconds = 90
@@ -1135,6 +1116,7 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
         self.host_player_id = 1
         self.owner_user_id: Optional[int] = None
         self.seats = self._build_seats(AUTOCHESS_SEAT_COUNT if self.mode == "autochess" else normalize_room_seat_count(seat_count))
+        self.bp_team_ai = self._bp_default_control() if self.mode == "bp" else {}
         self.army_orders_by_team = default_army_orders()
         self._reset_random_quotas_to_defaults()
         self.battle: Optional[Battle] = None
@@ -1159,7 +1141,7 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
         self._lock = threading.RLock()
         if self.mode == "autochess":
             from wujiang.tactical.rooms.autochess import AutoChessState
-            self.autochess = AutoChessState(AUTOCHESS_SEAT_COUNT, learning_enabled=True)
+            self.autochess = AutoChessState(AUTOCHESS_SEAT_COUNT, learning_enabled=True, room_settings=self.room_settings)
 
     def __getstate__(self) -> dict[str, Any]:
         state = dict(self.__dict__)
@@ -1228,16 +1210,26 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
             self.bp_rule_pool = tuple(SPECIAL_MODE_BY_CODE)
         if not hasattr(self, "bp_actions"):
             self.bp_actions = []
+        if not hasattr(self, "bp_skipped_bans"):
+            self.bp_skipped_bans = set()
         if not hasattr(self, "bp_assignments"):
             self.bp_assignments = {}
         if not hasattr(self, "bp_assign_opened"):
             self.bp_assign_opened = False
-        if not hasattr(self, "bp_team_ai"):
-            self.bp_team_ai = {1: True, 2: True}
         if not hasattr(self, "bp_virtual_seat_ids"):
             self.bp_virtual_seat_ids = []
+        if not hasattr(self, "bp_team_ai"):
+            self.bp_team_ai = {}
+        if self.mode == "bp":
+            for slot in self._bp_participants():
+                self.bp_team_ai.setdefault(slot, True)
         if not hasattr(self, "autochess"):
             self.autochess = None
+        if not hasattr(self, "room_settings"):
+            # A pre-settings checkpoint used the server defaults.
+            self.room_settings = RoomSettings.resolve()
+        if self.autochess is not None:
+            self.autochess.room_settings = self.room_settings
         if not hasattr(self, "chess_prep_seconds"):
             self.chess_prep_seconds = 90
         if not hasattr(self, "chess_battle_speed"):
@@ -1281,7 +1273,7 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
     def _record_bp_win_if_finished(self) -> None:
         match_id = self.current_match_id
         if (self.mode != "bp" or self.status != "finished" or self.battle is None
-                or self.battle.winner not in TEAM_IDS or not match_id
+                or self.battle.winner not in self._team_ids() or not match_id
                 or match_id in self.bp_counted_match_ids):
             return
         self.bp_wins[self.battle.winner] = self.bp_wins.get(self.battle.winner, 0) + 1
@@ -1371,6 +1363,10 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
             int(seat.team_id): getattr(seat, "hero_ai_style", DEFAULT_HERO_AI_STYLE)
             for seat in self.seats.values()
             if seat.is_ai_controlled
+        }
+        self.battle.hero_ai_styles_by_seat = {
+            seat.player_id: getattr(seat, "hero_ai_style", DEFAULT_HERO_AI_STYLE)
+            for seat in self.seats.values() if seat.is_ai_controlled
         }
 
 
@@ -1480,7 +1476,16 @@ class RoomRegistry:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(room.checkpoint_bytes())
-        temporary.replace(path)
+        # Windows readers can briefly deny replacement of a new checkpoint.
+        # Retry the same bytes only, never the operation that produced them.
+        for delay in (0.02, 0.05, 0.10, None):
+            try:
+                temporary.replace(path)
+                return
+            except PermissionError:
+                if delay is None:
+                    raise
+                time.sleep(delay)
 
     def create_room(
         self,
@@ -1488,12 +1493,13 @@ class RoomRegistry:
         mode: str = DEFAULT_ROOM_MODE,
         *,
         account_user_id: Optional[int] = None,
+        room_settings: RoomSettings | None = None,
     ) -> tuple[GameRoom, int, str]:
         with self._lock:
-            room = GameRoom(self._generate_room_id(), mode=mode)
+            room = GameRoom(self._generate_room_id(), mode=mode, room_settings=room_settings)
             player_id, token = room.create_host(player_name, account_user_id=account_user_id)
+            # create_host() already calls touch() and persists the occupied room.
             self._rooms[room.room_id] = room
-            self.persist(room)
             return room, player_id, token
 
     def create_preconfigured_battle_room(
@@ -1507,6 +1513,7 @@ class RoomRegistry:
         host_becomes_ai_after_start: bool = False,
         ai_difficulty: str = DEFAULT_AI_DIFFICULTY,
         host_account_user_id: Optional[int] = None,
+        room_settings: RoomSettings | None = None,
         room_id: Optional[str] = None,
         board_width: Optional[int] = None,
         board_height: Optional[int] = None,
@@ -1521,7 +1528,7 @@ class RoomRegistry:
                 raise RoomError("预设战斗房间编号无效。")
             if normalized_room_id in self._rooms:
                 raise RoomError("预设战斗房间编号已被占用。")
-            room = GameRoom(normalized_room_id, mode="classic", seat_count=2)
+            room = GameRoom(normalized_room_id, mode="classic", seat_count=2, room_settings=room_settings)
             room.experience_kind = str(experience_kind or "custom")
             if launch_context:
                 room.launch_context = make_launch_context(

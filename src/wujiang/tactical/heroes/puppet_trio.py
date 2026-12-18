@@ -357,7 +357,7 @@ class GorgeousDanceSkill(Skill):
     ai_payload_value_owned = True
 
     def __init__(self) -> None:
-        super().__init__("gorgeous_dance", "华丽狂舞", "2轮一次；周围5×5双方单位受到固定3伤。",
+        super().__init__("gorgeous_dance", "华丽狂舞", "2轮一次；周围5×5双方单位各按攻3结算伤害。",
                          cooldown_turns=2, target_mode="self")
 
     def area(self, battle: Battle, actor: Unit) -> list[Position]:

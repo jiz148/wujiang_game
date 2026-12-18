@@ -12,6 +12,7 @@ from wujiang.tactical.heroes.common import (
     FlyingTrait, match_payload_pattern, payload_cells, pattern_selection_preview, positions_to_dict,
 )
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
+from wujiang.tactical.heroes.mechanics.stat_allocation import StatAllocation
 
 
 _BASE_STATS = {"attack": 4, "defense": 4, "attack_range": 4}
@@ -36,6 +37,7 @@ class FamalDistribution(StatusEffect):
 
 
 class FamalRebalanceTrait(Trait):
+    allocation = StatAllocation.attack_defense_range(total=12, maximum=7)
     ai_optional_choice_owned = True
     requires_initial_turn_choice = True
     requires_damage_choice = True
@@ -62,6 +64,7 @@ class FamalRebalanceTrait(Trait):
         chosen = battle.optional_position_choice(
             owner, options, action_name="法玛尔：分配攻守范共12点", kind="required_option_selection",
             choice_context={"famal_rebalance": owner.unit_id,
+                            "allocation": self.allocation.describe(current),
                             "option_labels": {option: "攻{} 守{} 范{}".format(*option.split(","))
                                               for option in options}},
         )

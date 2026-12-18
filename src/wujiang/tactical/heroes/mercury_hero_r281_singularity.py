@@ -38,7 +38,7 @@ def _blast(battle: Battle, source: Unit, queued: QueuedAction) -> None:
     if not set(battle.unit_cells(target)).intersection(declared):
         return
     battle.resolve_damage(DamageContext(
-        source=origin, target=target, attack_power=0, raw_damage=4,
+        source=origin, target=target, attack_power=4,
         is_skill=True, action_name="奇点理论·同名爆发",
         tags={"skill", "mercury_singularity"},
     ))
@@ -100,7 +100,7 @@ class MercurySingularitySkill(Skill):
     def __init__(self) -> None:
         super().__init__(
             "mercury_singularity", "奇点理论",
-            "同名体数量为大于1的奇数时可用；每个旧同名体对周围造成4伤，随后在旧同名体邻格选位召满状态新体并破坏全部旧体。",
+            "同名体数量为大于1的奇数时可用；每个旧同名体对周围按攻4造成伤害，随后在旧同名体邻格选位召满状态新体并破坏全部旧体。",
             target_mode="self",
         )
 
@@ -155,7 +155,7 @@ class MercurySingularitySkill(Skill):
                 if (target.player_id == source.player_id
                         and target.hero_code == "excel_r281"):
                     continue  # Every same-side Mercury has its printed friendly-damage immunity.
-                damage = min(target.current_hp, 4.0)
+                damage = min(target.current_hp, battle.damage_rule.calculate_damage(4, target.stat("defense")))
                 score += (damage * 80.0 if target.player_id != actor.player_id
                           else -damage * 120.0)
         score += 12.0 * max(0.0, 4.0 - actor.base_stats.attack)
@@ -197,7 +197,7 @@ class MercurySingularitySkill(Skill):
                 battle.queue_skill_effect_action(
                     actor=source, display_name="奇点理论·同名爆发",
                     effect_code="mercury_singularity_blast",
-                    payload={"mercury_blast_target_id": target.unit_id,
+                    payload={"mercury_blast_target_id": target.unit_id, "attack_power": 4,
                              "mercury_blast_origin_id": source.unit_id,
                              "mercury_blast_cells": [[cell.x, cell.y]
                                                      for cell in ring],

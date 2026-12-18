@@ -1,0 +1,35 @@
+.connection-notice {
+  position: fixed;
+  z-index: 12000;
+  inset: max(12px, env(safe-area-inset-top)) auto auto 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 9px 15px;
+  border: 1px solid #bd9d67;
+  border-radius: 7px;
+  background: #181c22f7;
+  color: #ffe6b5;
+  box-shadow: 0 6px 24px #0007;
+  font-size: 14px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+.is-booting .connection-notice { top: 40%; }
+.connection-notice[data-tone="ok"] { border-color: #78b79d; color: #bcf4db; }
+.connection-notice[data-tone="error"] { border-color: #cc8064; color: #ffcab7; }
+.connection-notice button {
+  pointer-events: auto;
+  flex-shrink: 0;
+  padding: 6px 12px;
+  min-height: 34px;
+  background: #efcf90;
+  border: 0;
+  color: #271c0e;
+  font-weight: bold;
+}
+.connection-notice[hidden], .connection-notice button[hidden] { display: none; }

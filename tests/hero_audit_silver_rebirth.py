@@ -85,5 +85,6 @@ class SilverRebirth(Factory):
                 for label, unit in [('stay', stay), ('leave', leave), ('enter', enter)]}
         atomic_json(Path('rock.json'), rows)
         self.assertEqual(actor.current_hp, caster_hp)
-        self.assertEqual(rows, dict(stay=dict(hp=6, stunned=True), leave=dict(hp=10, stunned=False),
+        damage = battle.damage_rule.calculate_damage(4, stay.stat('defense'))
+        self.assertEqual(rows, dict(stay=dict(hp=10 - damage, stunned=True), leave=dict(hp=10, stunned=False),
                                     enter=dict(hp=10, stunned=False)))

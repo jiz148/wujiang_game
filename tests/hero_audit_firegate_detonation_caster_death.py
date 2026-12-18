@@ -14,7 +14,8 @@ class FiregateDetonationCasterDeath(FiregateDetonationAudit):
             ('excel_r182', 1), ('bard', 1), ('bard', 2)))
         board = self.board([(actor, 1, 2), (reserve, 1, 5), (enemy, 6, 2)],
                            (actor, enemy, reserve), width=8, height=7)
-        self.health(actor, 2)
+        actor.base_stats.defense = 4
+        self.health(actor, 0.5)
         self.health(enemy, 6)
         self.stage(board, actor, (1, 2), (6, 2))
         opening = [(point.point_id, point.cell.to_dict()) for point in blast_points(board)]
@@ -39,4 +40,4 @@ class FiregateDetonationCasterDeath(FiregateDetonationAudit):
         self.assertIn(actor.unit_id, defeated)
         self.assertTrue(reserve.alive)
         self.assertIsNone(board.winner)
-        self.assertEqual((enemy.current_hp, remaining), (2, []))
+        self.assertEqual((enemy.current_hp, remaining), (5.5, []))

@@ -70,7 +70,7 @@ class R097ConfirmedRules(unittest.TestCase):
         self.assertEqual(actor.current_hp, 9.25)
         self.assertEqual(actor.mana_points, 1)
 
-    def test_armor_spends_point_reduces_final_hp_loss_and_expires(self):
+    def test_armor_spends_point_reduces_power_before_defense_and_expires(self):
         battle, actor, enemy = self.board()
         actor.max_health = actor.current_hp = 10
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
@@ -81,10 +81,18 @@ class R097ConfirmedRules(unittest.TestCase):
         self.assertEqual(actor.mana_points, 0)
         self.assertTrue(actor.has_status("咏叹之铠"))
         self.assertFalse(actor.get_skill("hero_king_aria_armor").can_use(battle, actor)[0])
+        hit = battle.resolve_damage(DamageContext(source=enemy, target=actor,
+                                                  attack_power=7, defense_override=4,
+                                                  is_skill=True, action_name="铠减伤验证"))
+        self.assertEqual((hit.attack_power, actor.current_hp), (4, 9.5))
         battle.resolve_damage(DamageContext(source=enemy, target=actor,
-                                            attack_power=0, raw_damage=4,
-                                            is_skill=True, action_name="铠减伤验证"))
-        self.assertEqual(actor.current_hp, 9)
+                                            attack_power=2, is_skill=False,
+                                            action_name="铠减伤下限"))
+        self.assertEqual(actor.current_hp, 9.5)
+        battle.resolve_damage(DamageContext(source=enemy, target=actor,
+                                            attack_power=0, raw_damage=0.25,
+                                            is_skill=True, action_name="明确扣血"))
+        self.assertEqual(actor.current_hp, 9.25)
         battle.perform_action({"type": "end_turn"})
         self.assertTrue(actor.has_status("咏叹之铠"))
         battle.perform_action({"type": "end_turn"})

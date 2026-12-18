@@ -66,10 +66,7 @@ class GiantShieldRaiseStatus(StatusEffect):
         close = (ctx.source is not None and not ctx.from_field_effect
                  and ctx.source.position is not None and battle.distance_between_units(ctx.source, target) <= 1)
         reduction = (1.0 if close else 2.0) + giant_shield_reduction_bonus(battle, target)
-        if ctx.raw_damage is None:
-            ctx.attack_power = max(0.0, ctx.attack_power - reduction)
-        else:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - reduction)
+        ctx.adjust_damage_power(-reduction)
 
 
 class GiantShieldRaiseSkill(Skill):
@@ -279,10 +276,7 @@ class GiantShieldWallStatus(StatusEffect):
         close = bool(ctx.source is not None and ctx.source.position is not None
                      and not ctx.from_field_effect and battle.distance_between_units(ctx.source, ctx.target) <= 1)
         reduction = (1.0 if close else 2.0) + float(shield_named_neighbor(battle, ctx.target))
-        if ctx.raw_damage is None:
-            ctx.attack_power = max(0.0, ctx.attack_power - reduction)
-        else:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - reduction)
+        ctx.adjust_damage_power(-reduction)
 
     def active_pair(self, battle: Battle) -> bool:
         owner = self.owner
@@ -429,10 +423,7 @@ class GiantShieldSwordTrait(Trait):
         close = bool(ctx.source is not None and ctx.source.position is not None
                      and not ctx.from_field_effect and battle.distance_between_units(ctx.source, owner) <= 1)
         reduction = (1.0 if close else 2.0) + giant_shield_reduction_bonus(battle, owner)
-        if ctx.raw_damage is None:
-            ctx.attack_power = max(0.0, ctx.attack_power - reduction)
-        else:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - reduction)
+        ctx.adjust_damage_power(-reduction)
 
     def on_final_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if self.owner is ctx.target:

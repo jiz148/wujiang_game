@@ -1,0 +1,35 @@
+.autochess-deployment.can-drag .autochess-board-piece.is-selectable {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition-property: none;
+}
+
+/* 抓起时让指针穿过整个棋子层，命中下方真实的布阵按钮。 */
+.autochess-panel.is-deploying .autochess-board-piece.is-selectable {
+  pointer-events: none;
+}
+
+.autochess-panel.is-deploying .autochess-board-stage,
+.autochess-panel.is-deploying .autochess-board-stage .cell {
+  cursor: grabbing;
+}
+
+.autochess-panel.is-deploying .autochess-board-piece.is-picked {
+  z-index: 8;
+  opacity: .72;
+  filter: drop-shadow(0 5px 6px #0009);
+}
+
+.autochess-panel.is-deploying.can-drop .autochess-board-piece.is-picked {
+  opacity: 1;
+  filter: drop-shadow(0 0 5px #93f6df99);
+}
+
+.autochess-panel.is-deploying .autochess-battle-board .cell.is-drop-target {
+  background: #276259;
+  outline: 2px solid #b7ffed;
+  outline-offset: 1px;
+  box-shadow: inset 0 0 0 2px #b7ffed;
+}

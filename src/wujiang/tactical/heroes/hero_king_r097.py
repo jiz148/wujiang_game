@@ -100,12 +100,12 @@ class HeroKingSwordChant(Skill):
 
 class AriaArmorStatus(StatusEffect):
     def __init__(self) -> None:
-        super().__init__("咏叹之铠", "所有生命伤害−3，到0；直到下个本人回合结束。",
+        super().__init__("咏叹之铠", "所有伤害值−3，最低为0；直到下个本人回合结束。",
                          duration=2, tick_scope="owner_turn_end")
 
-    def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
-        if ctx.target is self.owner and ctx.raw_damage is not None and ctx.raw_damage > 0:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - 3.0)
+    def on_final_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        if ctx.target is self.owner:
+            ctx.adjust_damage_power(-3)
 
 
 class AriaArmorSkill(ManaPointCostSkill):
@@ -114,7 +114,7 @@ class AriaArmorSkill(ManaPointCostSkill):
 
     def __init__(self) -> None:
         super().__init__("hero_king_aria_armor", "咏叹之铠",
-                         "剑士费1魔力点；直到下个本人回合结束，所有生命伤害−3到0；不能叠加。",
+                         "剑士费1魔力点；直到下个本人回合结束，所有伤害值−3，最低为0；不能叠加。",
                          mana_point_cost=1, target_mode="self")
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -156,7 +156,7 @@ class AriaArmorSkill(ManaPointCostSkill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         actor.add_status(AriaArmorStatus(), source=actor)
-        battle.log_public_event(f"{actor.name} 使用咏叹之铠，下个本人回合结束前生命伤害−3。",
+        battle.log_public_event(f"{actor.name} 使用咏叹之铠，下个本人回合结束前伤害值−3。",
                                 source=actor)
 
 

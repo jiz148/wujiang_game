@@ -1,4 +1,4 @@
-"""R105 地震巨人: four-way pressure, Ragnarok, and a moving fissure."""
+"""R105 地震巨人: four-way pressure, Ragnarok, and a persistent fissure."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from wujiang.tactical.engine.core import (
 from wujiang.tactical.heroes.asura import AsuraFourWayAttackTrait
 from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.mana_point_cost import ManaPointCostSkill
+from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
 
 
 _CARDINAL = ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -166,31 +167,46 @@ class QuakeRagnarok(Skill):
 
 
 class QuakeFissureField(BattleFieldEffect):
-    def __init__(self, source: Unit, created_turn: int) -> None:
-        super().__init__("大地的裂变", "本体周围9×9内其他单位速−2、禁主动技能，所有实际血损翻倍。")
+    def __init__(self, source: Unit, created_turn: int, cells: list[Position]) -> None:
+        super().__init__("大地的裂变", "裂变地块内除施放者外的单位速−2、禁主动技能，所有实际血损翻倍。离开即解除。",
+                         duration=5)
         self.source_unit_id = source.unit_id
         self.source_player_id = source.player_id
         self.created_turn = created_turn
-        self.remaining_owner_turns = 5
+        self.cells = frozenset(cells)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        if "remaining_owner_turns" in state:
+            self.duration = self.__dict__.pop("remaining_owner_turns")
+
+    def _area(self, battle: Battle) -> frozenset[Position]:
+        if not hasattr(self, "cells"):
+            # Older saved battles only recorded the moving field's owner and timer.
+            source = battle.units.get(self.source_unit_id)
+            body = battle.unit_cells(source) if _present(source) else []
+            self.cells = frozenset(square_around_cells(battle, body, 4))
+        return self.cells
 
     def affected_cells(self, battle: Battle) -> list[Position]:
-        source = battle.units.get(self.source_unit_id)
-        if not _present(source):
-            return []
-        return sorted({Position(x, y)
-                       for cell in battle.unit_cells(source)
-                       for x in range(max(0, cell.x - 4), min(battle.width, cell.x + 5))
-                       for y in range(max(0, cell.y - 4), min(battle.height, cell.y + 5))},
-                      key=lambda cell: (cell.y, cell.x))
+        return sorted(self._area(battle), key=lambda cell: (cell.y, cell.x))
 
     def board_marker(self, battle: Battle) -> str:
         return "裂"
 
+    @staticmethod
+    def susceptible(unit: Unit) -> bool:
+        return (not unit.magic_immunity and not unit.direct_effects_blocked()
+                and not unit.skill_non_damage_effects_blocked())
+
     def affects(self, battle: Battle, unit: Unit) -> bool:
-        source = battle.units.get(self.source_unit_id)
-        return (_present(source) and _present(unit) and unit is not source
-                and not unit.magic_immunity and not unit.direct_effects_blocked()
-                and bool(set(self.affected_cells(battle)).intersection(battle.unit_cells(unit))))
+        if unit.unit_id == self.source_unit_id or not battle.unit_has_board_presence(unit):
+            return False
+        # A queued action may temporarily restore its actor's declaration position.
+        position = getattr(unit, "_resolution_actual_position", None) or unit.position
+        area = self._area(battle)
+        return (any(cell in area for cell in battle.unit_cells_at(unit, position))
+                and self.susceptible(unit))
 
     def modify_unit_stat(self, battle: Battle, unit: Unit,
                          stat_name: str, value: float) -> float:
@@ -202,16 +218,14 @@ class QuakeFissureField(BattleFieldEffect):
 
     def on_final_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
         if ctx.raw_damage is not None and ctx.raw_damage > 0 and self.affects(battle, ctx.target):
-            ctx.raw_damage *= 2
+            ctx.multiply_field_hp_loss(2)
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         source = battle.units.get(self.source_unit_id)
         if not _present(source):
             battle.remove_field_effect(self)
         elif battle.unit_belongs_to_current_turn(source) and battle.turn_number >= self.created_turn:
-            self.remaining_owner_turns -= 1
-            if self.remaining_owner_turns <= 0:
-                battle.remove_field_effect(self)
+            super().on_any_turn_end(battle, ended_player_id)
 
     def on_unit_destroyed(self, battle: Battle, destroyed_unit: Unit) -> None:
         if destroyed_unit.unit_id == self.source_unit_id:
@@ -221,24 +235,34 @@ class QuakeFissureField(BattleFieldEffect):
 class QuakeFissure(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    target_cells_are_geometry_only = True
     is_ultimate = True
 
     def __init__(self) -> None:
         super().__init__("quake_fissure", "大地的裂变",
-                         "本场一次；5本人轮内本体周围9×9其他单位速−2、禁主动技能，所有血损×2。",
+                         "本场一次。施放时周围9×9地块持续裂变5本人轮，施放无伤害。"
+                         "除施放者外，区内单位速−2、不能使用主动技能，血量伤害×2。离开即解除。",
                          max_uses_per_battle=1, target_mode="self")
 
-    def cells(self, battle: Battle, actor: Unit) -> list[Position]:
-        return QuakeFissureField(actor, battle.turn_number).affected_cells(battle)
+    def directly_damages_on_use(self) -> bool:
+        return False
 
-    def targets(self, battle: Battle, actor: Unit, *, preview: bool = False) -> list[Unit]:
-        cells = self.cells(battle, actor)
+    def cells(self, battle: Battle, actor: Unit) -> list[Position]:
+        return square_around_cells(battle, battle.unit_cells(actor), 4)
+
+    def targets(self, battle: Battle, actor: Unit, *, preview: bool = False,
+                cells: list[Position] | None = None) -> list[Unit]:
+        # Current occupants can react to immediate restrictions. The field never stores them.
+        if cells is None:
+            cells = self.cells(battle, actor)
         return [unit for unit in battle.effect_units_at_cells(cells, ignore=actor)
-                if _present(unit) and (not preview or battle.unit_can_be_selected(unit, actor=actor)[0])]
+                if _present(unit) and (not preview or battle.unit_can_be_selected(unit, actor=actor)[0])
+                and QuakeFissureField.susceptible(unit)]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        return {"cells": positions_to_dict(self.cells(battle, actor)),
-                "target_unit_ids": [unit.unit_id for unit in self.targets(battle, actor, preview=True)],
+        cells = self.cells(battle, actor)
+        return {"cells": positions_to_dict(cells),
+                "target_unit_ids": [unit.unit_id for unit in self.targets(battle, actor, preview=True, cells=cells)],
                 "secondary_cells": [], "requires_target": False}
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
@@ -258,19 +282,21 @@ class QuakeFissure(Skill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
-        targets = [unit for unit in self.targets(battle, actor, preview=True)
-                   if not unit.magic_immunity]
+        targets = self.targets(battle, actor, preview=True)
         return sum(65 if unit.player_id != actor.player_id else -90 for unit in targets) - 12
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
+        queued = battle.resolving_action
+        cells = (queued.target_cells if queued is not None and queued.payload.get("skill_code") == self.code
+                 and battle.is_declared_resolution(actor, payload, {"skill"}) else self.cells(battle, actor))
         for effect in list(battle.field_effects):
             if isinstance(effect, QuakeFissureField) and effect.source_unit_id == actor.unit_id:
                 battle.remove_field_effect(effect)
-        battle.add_field_effect(QuakeFissureField(actor, battle.turn_number), source=actor)
-        battle.log_public_event(f"{actor.name} 裂开周围大地。", source=actor)
+        battle.add_field_effect(QuakeFissureField(actor, battle.turn_number, cells), source=actor)
+        battle.log_public_event(f"{actor.name} 使标有「裂」的地块持续裂变5本人轮。", source=actor)
 
 
 class QuakeGaiaRestore(ManaPointCostSkill):

@@ -18,10 +18,9 @@ $firewallScriptPath = Join-Path $PSScriptRoot "open_firewall_port.ps1"
 $temporaryFirewallRuleName = "Wujiang Game Temporary TCP $Port"
 $temporaryFirewallOpened = $false
 $quickTunnelProcess = $null
-$quickTunnelStdOutPath = ""
-$quickTunnelStdErrPath = ""
 $quickTunnelLogsDir = Join-Path $projectRoot ".runtime"
-$browserReadyJob = $null
+$startupMonitor = $null
+$monitorRunspace = $null
 
 $existingListener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($existingListener) {
@@ -69,18 +68,6 @@ function Read-YesNo([string]$Prompt, [bool]$Default = $false) {
         return $Default
     }
     return $raw.Trim().ToLowerInvariant().StartsWith("y")
-}
-
-function Copy-TextToClipboard([string]$Value, [string]$Label) {
-    if ([string]::IsNullOrWhiteSpace($Value)) {
-        return
-    }
-    try {
-        Set-Clipboard -Value $Value -ErrorAction Stop
-        Write-Host "$Label copied to clipboard."
-    } catch {
-        Write-Warning "Could not copy ${Label} to the clipboard: $($_.Exception.Message)"
-    }
 }
 
 function Stop-RunningProcess([System.Diagnostics.Process]$Process, [string]$Label) {
@@ -211,32 +198,31 @@ function Start-QuickTunnel([string]$ExecutablePath, [int]$PortNumber) {
         -RedirectStandardOutput $stdoutPath `
         -RedirectStandardError $stderrPath
 
-    $deadline = (Get-Date).AddSeconds(35)
-    do {
-        Start-Sleep -Milliseconds 500
-        try {
+    $handedOff = $false
+    try {
+        $deadline = (Get-Date).AddSeconds(35)
+        do {
+            Start-Sleep -Milliseconds 500
             $process.Refresh()
-        } catch {
-        }
-
-        if ($process.HasExited) {
-            $logTail = Get-QuickTunnelLogTail -StdOutPath $stdoutPath -StdErrPath $stderrPath
-            throw "cloudflared exited before the public URL was ready.`n$logTail"
-        }
-
-        $publicUrl = Read-QuickTunnelUrl -StdOutPath $stdoutPath -StdErrPath $stderrPath
-        if ($publicUrl) {
-            return @{
-                Process = $process
-                PublicUrl = $publicUrl
-                StdOutPath = $stdoutPath
-                StdErrPath = $stderrPath
+            if ($process.HasExited) {
+                $logTail = Get-QuickTunnelLogTail -StdOutPath $stdoutPath -StdErrPath $stderrPath
+                throw "cloudflared exited before the public URL was ready.`n$logTail"
             }
-        }
-    } while ((Get-Date) -lt $deadline)
 
-    $logTail = Get-QuickTunnelLogTail -StdOutPath $stdoutPath -StdErrPath $stderrPath
-    throw "Timed out waiting for cloudflared to publish a trycloudflare.com URL.`n$logTail"
+            $publicUrl = Read-QuickTunnelUrl -StdOutPath $stdoutPath -StdErrPath $stderrPath
+            if ($publicUrl) {
+                $handedOff = $true
+                return @{ Process = $process; PublicUrl = $publicUrl }
+            }
+        } while ((Get-Date) -lt $deadline)
+
+        $logTail = Get-QuickTunnelLogTail -StdOutPath $stdoutPath -StdErrPath $stderrPath
+        throw "Timed out waiting for cloudflared to publish a trycloudflare.com URL.`n$logTail"
+    } finally {
+        if (-not $handedOff) {
+            Stop-RunningProcess -Process $process -Label "Public temporary tunnel"
+        }
+    }
 }
 
 if (-not (Test-Path $runPath)) {
@@ -307,8 +293,6 @@ if ($useQuickTunnel) {
         Write-Host "Starting a public temporary tunnel..."
         $quickTunnelInfo = Start-QuickTunnel -ExecutablePath $resolvedCloudflared -PortNumber $Port
         $quickTunnelProcess = $quickTunnelInfo.Process
-        $quickTunnelStdOutPath = $quickTunnelInfo.StdOutPath
-        $quickTunnelStdErrPath = $quickTunnelInfo.StdErrPath
         $PublicBaseUrl = $quickTunnelInfo.PublicUrl
         $BindHost = "127.0.0.1"
     } catch {
@@ -365,52 +349,52 @@ if ($PublicBaseUrl) {
 Write-Host ""
 Write-Host "Starting Wujiang server..."
 Write-Host "Full AI scoring: $AIScoring (legacy remains available for comparison)."
-Write-Host "Local browser URL: http://127.0.0.1:$Port/"
+Write-Host "Keep this window open while playing. Press Ctrl+C to stop the server."
+$localUrl = "http://127.0.0.1:$Port/"
+Write-Host "Local browser URL: $localUrl"
 if ($PublicBaseUrl) {
     if ($useQuickTunnel) {
-        Write-Host "Public temporary URL: $PublicBaseUrl/"
-        Write-Host "Room invite links will use this public URL."
-        Write-Host "This quick tunnel is for online testing and may change every time you restart."
-        Write-Host "If you reopen the launcher or cloudflared disconnects, old trycloudflare links will stop working and may show Cloudflare Error 1033."
+        Write-Host "Play locally. Wait for 'Public link verified' before inviting friends."
+        Write-Host "Restarting the launcher invalidates the previous temporary link."
     } else {
         Write-Host "Share homepage URL: $PublicBaseUrl/"
         Write-Host "Room invite links will use this address."
     }
-    Copy-TextToClipboard -Value "$PublicBaseUrl/" -Label "Share homepage URL"
 } elseif ($suggestedBaseUrl) {
     Write-Host "Suggested share homepage URL: $suggestedBaseUrl/"
 }
 Write-Host ""
 
-if ((-not $NoBrowser) -and $PublicBaseUrl) {
-    try {
-        $browserReadyJob = Start-Job -ScriptBlock {
-            param([string]$Url, [int]$ServerPort)
-            $deadline = (Get-Date).AddMinutes(5)
-            do {
-                try {
-                    $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$ServerPort/" -TimeoutSec 2
-                    if ($response.StatusCode -eq 200) {
-                        Start-Process $Url | Out-Null
-                        return
-                    }
-                } catch {
-                }
-                Start-Sleep -Seconds 1
-            } while ((Get-Date) -lt $deadline)
-        } -ArgumentList $PublicBaseUrl, $Port
-        Write-Host "The browser will open when the local server is ready."
-    } catch {
-        Write-Warning "Could not schedule the browser to open: $($_.Exception.Message)"
-    }
-}
-
 try {
+    if ($PublicBaseUrl) {
+        # Keep Python in the foreground for Ctrl+C. An in-process runspace can
+        # report progress to this console without waiting for Python to exit.
+        try {
+            $monitorRunspace = [RunspaceFactory]::CreateRunspace()
+            $monitorRunspace.ApartmentState = "STA"
+            $monitorRunspace.Open()
+            $startupMonitor = [PowerShell]::Create()
+            $startupMonitor.Runspace = $monitorRunspace
+            $null = $startupMonitor.AddCommand((Join-Path $PSScriptRoot "windows_server_ready.ps1")).
+                AddParameter("LocalUrl", $localUrl).
+                AddParameter("ShareUrl", $PublicBaseUrl.TrimEnd("/") + "/").
+                AddParameter("QuickTunnel", $useQuickTunnel).
+                AddParameter("OpenBrowser", (-not $NoBrowser))
+            $null = $startupMonitor.BeginInvoke()
+        } catch {
+            Write-Warning "Open $localUrl manually. Startup checks could not run: $($_.Exception.Message)"
+        }
+    }
+
     & $PythonExe @pythonArgs
+    $serverExit = $LASTEXITCODE
 } finally {
-    if ($browserReadyJob) {
-        Stop-Job -Job $browserReadyJob -ErrorAction SilentlyContinue
-        Remove-Job -Job $browserReadyJob -Force -ErrorAction SilentlyContinue
+    if ($startupMonitor) {
+        $startupMonitor.Stop()
+        $startupMonitor.Dispose()
+    }
+    if ($monitorRunspace) {
+        $monitorRunspace.Dispose()
     }
     Stop-RunningProcess -Process $quickTunnelProcess -Label "Public temporary tunnel"
 
@@ -424,3 +408,4 @@ try {
         }
     }
 }
+exit $serverExit

@@ -5,11 +5,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>武将</title>
     <link rel="stylesheet" href="/theme.css?v=r27" />
-    <link rel="stylesheet" href="/styles.css?v=r129" />
+    <link rel="stylesheet" href="/styles.css?v=r132" />
+    <link rel="stylesheet" href="/platform/lobby.css?v=2" />
+    <link rel="stylesheet" href="/tactical/draft.css?v=4" />
+    <link rel="stylesheet" href="/tactical/arena.css?v=3" />
+    <link rel="stylesheet" href="/tactical/stat-allocation.css?v=1" />
+    <link rel="stylesheet" href="/tactical/attack-preview.css?v=1" />
+    <link rel="stylesheet" href="/tactical/deployment-drag.css?v=1" />
+    <link rel="stylesheet" href="/tactical/combat-cues.css?v=2" />
+    <link rel="stylesheet" href="/core/connection.css?v=1" />
   </head>
   <!-- 哪一屏该显示，要等 /api/auth/me 回来才知道。在那之前先什么都不显示，
        否则标记里默认可见的那一屏会先闪出来，再被换掉。 -->
   <body class="is-booting">
+    <aside id="connection-notice" class="connection-notice" data-tone="busy">
+      <span role="status" aria-live="polite" aria-atomic="true">正在连接服务器…</span>
+      <button id="connection-retry" type="button" hidden>立即重连</button>
+    </aside>
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     <div class="shell">
       <header class="topbar">
@@ -34,7 +46,7 @@
               <div class="lobby-title-row">
                 <h2 id="lobby-title">在线房间</h2>
               </div>
-              <p id="lobby-caption"></p>
+              <p id="lobby-caption" role="status"></p>
             </div>
           </div>
 
@@ -44,25 +56,25 @@
               <div id="lobby-bar" class="lobby-bar">
                 <button id="create-room" class="primary" type="button">创建房间</button>
                 <div class="lobby-join">
-                  <input id="join-room-code" type="text" maxlength="6" placeholder="房间码" aria-label="房间码" />
+                  <input id="join-room-code" type="text" placeholder="输入房间码" aria-label="房间码" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" />
                   <button id="join-room" class="ghost" type="button">加入</button>
                 </div>
               </div>
               <!-- 创建是单独一步，不跟房间列表挤在同一屏。 -->
               <div id="room-create-step" class="room-create hidden">
-                <button id="room-create-back" class="ghost" type="button">返回</button>
+                <button id="room-create-back" class="ghost" type="button">返回大厅</button>
                 <div id="mode-picker" class="mode-picker">
                   <button id="mode-classic" class="mode-card" type="button">
                     <strong>战场对战</strong>
-                    <span>双方自行选将</span>
+                    <span>2～4 人组队或混战，自选或随机武将</span>
                   </button>
                   <button id="mode-bp" class="mode-card" type="button">
-                    <strong>BP</strong>
-                    <span>轮流禁用与选取</span>
+                    <strong>BP 禁选</strong>
+                    <span>2～4 人独立禁选，可自由分队</span>
                   </button>
                   <button id="mode-autochess" class="mode-card" type="button">
                     <strong>自走棋</strong>
-                    <span>多路同时对战</span>
+                    <span>招募布阵，多路自动对战</span>
                   </button>
                 </div>
               </div>
@@ -83,13 +95,22 @@
             <section id="settings-panel" class="flow-panel settings-panel hidden" aria-labelledby="settings-title">
               <h3 id="settings-title" class="visually-hidden">设置</h3>
               <div class="settings-row">
+                <span class="settings-row__label">本机偏好</span>
+                <div class="settings-seg">
+                  <button type="button" class="ghost" id="settings-sound">声音</button>
+                  <button type="button" class="ghost" id="settings-motion">动态效果</button>
+                  <button type="button" class="ghost" id="settings-contrast">色弱高对比</button>
+                </div>
+              </div>
+              <p class="settings-row__hint">以下 AI 和录像设置仅用于本账号新建的房间。已创建或加入的房间沿用原设置。</p>
+              <div class="settings-row">
                 <span class="settings-row__label">本场回看</span>
                 <div id="settings-replay" class="settings-seg" role="group" aria-label="本场回看"></div>
               </div>
               <div class="settings-row">
                 <div class="settings-row__text">
                   <span class="settings-row__label">自走棋本场回看</span>
-                  <p class="settings-row__hint">默认关闭。打开后可在当前房间回看自走棋战斗；离开或开始下一场即释放录像，不保存文件。完整回看会增加战斗中的内存和计算负担。</p>
+                  <p class="settings-row__hint">默认关闭。上方选择「关闭」时，自走棋也不录像。离开或开始下一场即释放录像，不保存文件。完整回看会增加战斗中的内存和计算负担。</p>
                 </div>
                 <div id="settings-chess-replay" class="settings-seg" role="group" aria-label="自走棋录像"></div>
               </div>
@@ -222,7 +243,7 @@
               <div class="rule-divider" role="separator"></div>
               <span id="viewer-seat-label" class="visually-hidden">访客</span>
               <span id="viewer-seat-note" class="visually-hidden"></span>
-              <span id="room-status-label" class="visually-hidden">等待双方进入</span>
+              <span id="room-status-label" class="visually-hidden">等待玩家进入</span>
               <span id="invite-path-label" class="visually-hidden">未生成</span>
 
             <section id="room-setup-section" class="room-setup">
@@ -255,6 +276,10 @@
                   <span class="room-setup__label">战场大小</span>
                   <strong id="room-board-size-label" class="room-setup__value">10×10</strong>
                 </span>
+                <span id="room-settings-fact" class="room-setup__fact hidden">
+                  <span class="room-setup__label">本房设置</span>
+                  <strong id="room-settings-label" class="room-setup__value"></strong>
+                </span>
               </div>
             </section>
             <div class="room-side__actions">
@@ -282,9 +307,10 @@
 
             <div id="seat-column" class="seat-column">
               <div class="seat-column__head">
-                <h3>席位</h3>
+                <h3>席位 <span id="room-team-format"></span></h3>
                 <button id="add-seat" class="ghost hidden" type="button">增加席位</button>
               </div>
+              <p id="room-team-hint" class="hidden"></p>
               <div id="seat-cards" class="seat-grid"></div>
             </div>
             <section id="bp-panel" class="bp-panel hidden" aria-label="BP禁选与控制权分配"></section>
@@ -294,6 +320,7 @@
 
       <section id="autochess-screen" class="screen battle-screen autochess-screen hidden" aria-label="自走棋战场">
         <div id="autochess-panel" class="autochess-panel hidden"></div>
+        <div id="chess-readouts" class="combat-readouts" aria-hidden="true"></div>
       </section>
 
       <section id="battle-screen" class="screen battle-screen hidden" aria-labelledby="battle-screen-title">
@@ -388,6 +415,7 @@
                 </div>
               </section>
               <button id="surrender-battle" class="battle-surrender danger hidden">投降</button>
+              <button id="bp-focus" class="bp-focus ghost hidden" type="button">聚焦武将</button>
               <div id="battle-effects" class="battle-effects hidden"></div>
               <div id="combat-feedback-feed" class="combat-feedback-feed" aria-label="最近战斗反馈"></div>
               <section id="hover-card" class="hover-card panel is-empty" aria-live="polite"></section>
@@ -399,7 +427,14 @@
                     <div id="board-pieces" class="board-pieces"></div>
                   </div>
                   <div id="battle-vfx" class="battle-vfx"></div>
+                  <div id="battle-readouts" class="combat-readouts" aria-hidden="true"></div>
                   <div id="action-wheel" class="action-wheel"></div>
+                  <div id="attack-focus" aria-hidden="true" hidden></div>
+                  <div id="attack-preview" role="status" aria-live="polite" aria-atomic="true" hidden>
+                    <div class="attack-preview__head"><span></span><strong></strong><small></small></div>
+                    <div class="attack-preview__values"><b></b><span></span></div>
+                    <div class="attack-preview__note"></div>
+                  </div>
                   <div id="board-alert" class="board-alert board-hint hidden"></div>
                   <div id="game-over-overlay" class="game-over-overlay hidden">
                     <div class="game-over-card">
@@ -483,10 +518,7 @@
                     <div id="logs" class="logs"></div>
                   </div>
                   <div class="battle-dock__page hidden" data-battle-page="more">
-                    <div class="legend">
-                      <span><i class="dot player1"></i>玩家 1</span>
-                      <span><i class="dot player2"></i>玩家 2</span>
-                    </div>
+                    <div id="battle-team-legend" class="legend" aria-label="阵营与玩家"></div>
                     <div class="battle-accessibility-toolbar" aria-label="战斗反馈与无障碍设置">
                       <button id="toggle-battle-sound" class="ghost" type="button" aria-pressed="false">声音：关</button>
                       <button id="toggle-colorblind-mode" class="ghost" type="button" aria-pressed="false">色弱高对比：关</button>
@@ -562,7 +594,7 @@
           </label>
           <label class="field hidden" for="room-seat-count-input">
             <span class="field__label">席位数</span>
-            <input id="room-seat-count-input" class="input" type="number" min="2" max="8" step="1" value="2" />
+            <input id="room-seat-count-input" class="input" type="number" min="2" max="4" step="1" value="2" />
           </label>
           <label id="random-roster-size-control" class="field hidden" for="random-roster-size-input">
             <span class="field__label">每队随机武将数</span>
@@ -580,18 +612,14 @@
             </select>
           </label>
           <label id="bp-team-size-control" class="field hidden" for="bp-team-size-select">
-            <span>BP每队武将数</span>
-            <select id="bp-team-size-select" class="select"><option value="3">3v3</option><option value="5">5v5</option></select>
+            <span>每人武将数</span>
+            <select id="bp-team-size-select" class="select"><option value="3">3 名</option><option value="5">5 名</option></select>
           </label>
           <label id="bp-level-cap-control" class="field hidden" for="bp-level-cap-input">
-            <span>每队总等级上限</span>
+            <span>每人总等级上限</span>
             <input id="bp-level-cap-input" class="input" type="number" min="1" max="50" step="1" value="15" />
           </label>
-          <label id="bp-same-hero-control" class="switch hidden" for="bp-allow-same-hero">
-            <input id="bp-allow-same-hero" type="checkbox" />
-            <span class="switch__track" aria-hidden="true"></span>
-            <span class="switch__text">允许双方选择同一武将</span>
-          </label>
+          <p class="meta-note setup-span">每人独立禁选。已禁用或已选取的武将，全场都不能再选。</p>
           <label id="bp-tier-rounds-control" class="field hidden" for="bp-tier-rounds-input">
             <span class="field__label">轮数</span>
             <input id="bp-tier-rounds-input" class="input" type="number" min="1" max="12" step="1" value="3" />
@@ -599,16 +627,18 @@
           <label id="bp-win-count-control" class="switch hidden" for="bp-show-win-count">
             <input id="bp-show-win-count" type="checkbox" checked />
             <span class="switch__track" aria-hidden="true"></span>
-            <span class="switch__text">显示双方胜场数</span>
+            <span class="switch__text">显示各队胜场数</span>
           </label>
           <div id="bp-tier-pool-control" class="field setup-span hidden">
             <span class="field__label">可随机的等级</span>
+            <span class="meta-note" id="bp-pool-size-note"></span>
             <div id="bp-tier-pool" class="bp-tier-pool"></div>
           </div>
             </div>
           </section>
           <section id="setup-block-rule" class="setup-block hidden">
             <h3 id="setup-section-rule" class="setup-section">规则</h3>
+            <p id="bp-normal-field-note" class="meta-note hidden">本局使用普通战场，每位玩家独立禁选，队友共享胜负。</p>
             <div class="setup-grid">
           <div id="bp-rule-control" class="field setup-span hidden">
             <div class="setup-grid">
@@ -785,9 +815,9 @@
       </div>
     </div>
 
-    <script src="/platform/home-ui.js?v=r13" defer></script>
+    <script src="/platform/home-ui.js?v=r14" defer></script>
     <script src="/tactical/replay-ui.js?v=r14" defer></script>
-    <script src="/tactical/battle-feedback.js?v=r15" defer></script>
-    <script type="module" src="/app.js?v=r118"></script>
+    <script src="/tactical/battle-feedback.js?v=r16" defer></script>
+    <script type="module" src="/app.js?v=r123"></script>
   </body>
 </html>

@@ -6,13 +6,15 @@ from typing import Any
 
 from wujiang.tactical.engine.core import ActionError, Battle, Skill, Stats, StatusEffect, Unit
 from wujiang.tactical.heroes.common import positions_to_dict
+from wujiang.tactical.heroes.mechanics.stat_allocation import StatAllocation
 
 
-STATS = ("attack", "defense", "speed", "attack_range", "mana")
+ALLOCATION_TOTAL = 10
+_ALLOCATION = StatAllocation.all_stats(ALLOCATION_TOTAL)
+STATS = _ALLOCATION.order
 LABELS = {"attack": "攻", "defense": "守", "speed": "速",
           "attack_range": "范", "mana": "魔上限"}
-MINIMA = {"attack": 1, "defense": 1, "speed": 1, "attack_range": 1, "mana": 0}
-ALLOCATION_TOTAL = 10
+MINIMA = dict(zip(STATS, _ALLOCATION.minimums))
 
 
 def _present(unit: Unit | None) -> bool:
@@ -182,15 +184,14 @@ class QuantumReallocationSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("quantum_reallocation", "量子化",
-                         "每3本人轮一次；取消旧状态能力修正并重新分配攻守速范魔上限共10点。施放后依次选攻守速范，剩余自动归魔。",
+                         "每3本人轮一次。取消旧状态的能力修正，重新分配10点。攻、守、速、范各至少1点，其余点数归魔上限。",
                          cooldown_turns=3, target_mode="self")
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         return {"cells": positions_to_dict(battle.unit_cells(actor)),
                 "target_unit_ids": [actor.unit_id], "secondary_cells": [],
                 "requires_target": False,
-                "allocation": {"total": ALLOCATION_TOTAL, "order": list(STATS),
-                               "minimums": dict(MINIMA), "choice_mode": "sequential_numbers"}}
+                "allocation": _ALLOCATION.from_base(actor.base_stats)}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -257,6 +258,7 @@ class QuantumReallocationSkill(Skill):
                 choice_context={"quantum_reallocation": actor.unit_id,
                                 "selected": list(selected), "stat_name": stat,
                                 "remaining": remaining,
+                                "allocation": _ALLOCATION.from_base(actor.base_stats, selected),
                                 "option_labels": {option: f"{LABELS[stat]} {option}；余{remaining-int(option)}点"
                                                   for option in options}},
             )

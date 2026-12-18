@@ -43,17 +43,40 @@ class NorthernDamageCoinTrait(Trait):
     def __init__(self) -> None:
         super().__init__("北境伤害硬币", "真正将受正数伤害时公开掷硬币：正面无效，反面伤害+1。")
 
+    @staticmethod
+    def _tails(battle: Battle, ctx: DamageContext) -> None:
+        if ctx.raw_damage_was_explicit:
+            return
+        # The coin is tossed only after a positive hit. Keep reductions already
+        # applied and add just the change produced by raising its power by one.
+        calculate = battle.damage_rule.calculate_damage
+        defense = ctx.resolved_defense
+        power = ctx.attack_power
+        ctx.attack_power += 1
+        if ctx.forecast_damage_rows and ctx.forecast_attack_changes:
+            before = sum(amount * weight for amount, weight in ctx.forecast_damage_rows)
+            ctx.forecast_damage_rows = tuple(
+                (calculate(ctx.attack_power + delta, defense) if power + delta > 0 else 0.0, weight)
+                for delta, weight in ctx.forecast_attack_changes
+            )
+            after = sum(amount * weight for amount, weight in ctx.forecast_damage_rows)
+        else:
+            before = calculate(power, defense)
+            after = calculate(ctx.attack_power, defense)
+        ctx.raw_damage = ctx.target.damage_fraction_after_limits(ctx.raw_damage + (after - before))
+
     def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
         owner = self.owner
         if ctx.target is not owner or ctx.cancelled or ctx.raw_damage <= 0:
             return
         if direct_scoring():
-            ctx.raw_damage += 1.0
+            self._tails(battle, ctx)
             ctx.complete_block_chance = 1.0 - (1.0 - ctx.complete_block_chance) * 0.5
             ctx.complete_block_label = "北境伤害硬币"
             return
         if getattr(battle, "_ai_probe_active", False):
-            ctx.raw_damage = round((ctx.raw_damage + 1.0) * 0.5, 4)
+            self._tails(battle, ctx)
+            ctx.raw_damage = round(ctx.raw_damage * 0.5, 4)
             return
         heads = battle.roll_chance(0.5, action_name="北境伤害硬币",
                                    beneficiary_player_id=owner.player_id)
@@ -62,8 +85,9 @@ class NorthernDamageCoinTrait(Trait):
             ctx.cancelled = True
             ctx.reason = f"{owner.name} 的硬币为正面，本次伤害无效。"
         else:
-            ctx.raw_damage += 1.0
-            ctx.reason = f"{owner.name} 的硬币为反面，本次伤害+1。"
+            self._tails(battle, ctx)
+            effect = "按原血量结算" if ctx.raw_damage_was_explicit else "本次伤害值+1"
+            ctx.reason = f"{owner.name} 的硬币为反面，{effect}。"
         battle.log_public_event(ctx.reason, source=ctx.source, target=owner)
 
 

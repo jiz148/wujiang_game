@@ -32,6 +32,9 @@ class MiracleTargetSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
+    def directly_damages_on_use(self) -> bool:
+        return False
+
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.all_units() if unit is not actor and _present(unit)
                 and battle.unit_can_be_selected(unit, actor=actor)[0]
@@ -89,7 +92,7 @@ class WavelengthExchangeStatus(StatusEffect):
 class WavelengthConversionSkill(MiracleTargetSkill):
     def __init__(self) -> None:
         super().__init__("wavelength_conversion", "波长转化",
-                         "每本人轮一次；破魔；选择命中单位攻、守、速、范中两项，交换命中时的当前有效数值。",
+                         "每本人轮一次；没有伤害；破魔；选择命中单位攻、守、速、范中两项，交换命中时的当前有效数值。",
                          max_uses_per_turn=1, target_mode="unit")
 
     @staticmethod
@@ -137,11 +140,12 @@ class WavelengthConversionSkill(MiracleTargetSkill):
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
         try:
-            target = self.selected_target(battle, actor, payload)
+            target = battle.effect_recipient(self.selected_target(battle, actor, payload))
             a, b = self.pair(payload)
         except ActionError:
             return -1000.0
-        if target.player_id != actor.player_id and target.magic_immunity:
+        if (target.skill_non_damage_effects_blocked()
+                or (target.player_id != actor.player_id and target.magic_immunity)):
             return -1000.0
         av, bv = target.stat(a), target.stat(b)
         gain = (bv - av) * (STAT_WEIGHTS[a] - STAT_WEIGHTS[b])
@@ -176,7 +180,7 @@ class PurificationSkill(MiracleTargetSkill):
 
     def __init__(self) -> None:
         super().__init__("miracle_purification", "净化",
-                         "费1魔；无视魔免；命中单位的现有特性变为仅有飞行。",
+                         "费1魔；无视魔免；没有伤害；命中单位的现有特性变为仅有飞行。",
                          mana_cost=1, target_mode="unit")
 
     def ignores_magic_immunity_for_payload(self, battle: Battle, actor: Unit,
@@ -193,10 +197,11 @@ class PurificationSkill(MiracleTargetSkill):
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
         try:
-            target = self.selected_target(battle, actor, payload)
+            target = battle.effect_recipient(self.selected_target(battle, actor, payload))
         except ActionError:
             return -1000.0
-        if target.player_id == actor.player_id or target.total_shields() > 0:
+        if (target.player_id == actor.player_id or target.total_shields() > 0
+                or target.skill_non_damage_effects_blocked()):
             return -1000.0
         removable = [trait for trait in target.traits if not isinstance(trait, FlyingTrait)]
         return 65.0 + len(removable) * 18.0 if removable else -1000.0
@@ -234,8 +239,11 @@ class FlyingKingMagicSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("flying_king_magic", "飞符。飞王魔术",
-                         "本场一次；范内选6×6区域，区域内双方单位在本场战斗额外得到飞行。",
+                         "本场一次；范内选6×6区域；没有伤害；区域内双方单位在本场战斗额外得到飞行。",
                          max_uses_per_battle=1, target_mode="cell")
+
+    def directly_damages_on_use(self) -> bool:
+        return False
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
         return remote_rectangle_patterns(battle, actor, 6, 6)
@@ -290,7 +298,8 @@ class FlyingKingMagicSkill(Skill):
             return -1000.0
         value = -15.0
         for unit in battle.effect_units_at_cells(cells):
-            if any(isinstance(trait, FlyingTrait) for trait in unit.traits):
+            if (any(isinstance(trait, FlyingTrait) for trait in unit.traits)
+                    or unit.skill_non_damage_effects_blocked()):
                 continue
             if unit.player_id != actor.player_id and (unit.magic_immunity or unit.total_shields() > 0):
                 continue
