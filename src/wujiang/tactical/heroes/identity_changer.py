@@ -80,14 +80,17 @@ class CampTransferSkill(Skill):
         super().__init__("camp_transfer", "阵营转移", "费5魔，把本人的控制权交给对手；原回合槽位保留。",
                          mana_cost=5, target_mode="self")
 
+    @staticmethod
+    def _recipient(battle: Battle, actor: Unit) -> Unit | None:
+        return next((unit for unit in battle.enemy_units(actor.player_id)
+                     if _present(unit) and not unit.is_summon), None)
+
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
         allowed, reason = super().can_use(battle, actor, payload)
         if not allowed:
             return allowed, reason
-        opponent = 2 if actor.player_id == 1 else 1
-        if not any(_present(unit) and not unit.is_summon
-                   for unit in battle.player_units(opponent)):
+        if self._recipient(battle, actor) is None:
             return False, "对方没有可接管此武将的英雄。"
         return True, ""
 
@@ -111,8 +114,7 @@ class CampTransferSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         old_player = actor.player_id
-        new_owner = next((unit for unit in battle.player_units(2 if old_player == 1 else 1)
-                          if _present(unit) and not unit.is_summon), None)
+        new_owner = self._recipient(battle, actor)
         if new_owner is None:
             raise ActionError("对方没有可接管此武将的英雄。")
         battle.transfer_unit_control(actor, new_owner)

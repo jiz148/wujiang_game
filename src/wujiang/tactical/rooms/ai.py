@@ -466,7 +466,9 @@ def active_damage_mana_reserve(actor: Unit) -> float:
 
 def hero_ai_style_for(battle: Battle, actor: Unit) -> str:
     styles = getattr(battle, "hero_ai_styles", None) or {}
-    raw = styles.get(int(actor.player_id)) or styles.get(str(actor.player_id)) or "rush"
+    seat_styles = getattr(battle, "hero_ai_styles_by_seat", None) or {}
+    raw = ((seat_styles and seat_styles.get(battle.owner_seat_for(actor)))
+           or styles.get(int(actor.player_id)) or styles.get(str(actor.player_id)) or "rush")
     return "follow" if str(raw) == "follow" else "rush"
 
 

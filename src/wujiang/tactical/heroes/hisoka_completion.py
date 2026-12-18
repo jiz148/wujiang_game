@@ -194,8 +194,8 @@ def _resolve_naraka_hit(battle: Battle, source: Unit, queued: QueuedAction) -> N
         unit_id=queued.payload.get("naraka_source_id"))
     attack = owner.stat("attack") if _present(owner) else float(queued.payload.get("naraka_attack") or 0)
     ctx = battle.resolve_damage(DamageContext(
-        source=source_unit, target=target, attack_power=0, raw_damage=attack,
-        raw_damage_was_explicit=True, is_skill=True, from_field_effect=True,
+        source=source_unit, target=target, attack_power=attack,
+        is_skill=True, from_field_effect=True,
         action_name="奈落陷阱", ignore_shield=True,
         tags={"skill", "trap", "hisoka_naraka"},
     ))
@@ -238,6 +238,7 @@ class HisokaNarakaTrap(BattleFieldEffect):
                          "naraka_source_id": self.trap_source.unit_id,
                          "naraka_serial": self.serial,
                          "naraka_attack": self.attack_at_placement,
+                         "attack_power": owner.stat("attack") if _present(owner) else self.attack_at_placement,
                          "ignore_shield": True},
                 target_units=[target], target_cells=[self.cell],
                 include_cell_units=False,

@@ -30,6 +30,8 @@ class BattleUnitsMixin:
                 or caster)
 
     def unit_entry_allowed(self, unit: Unit) -> tuple[bool, str]:
+        if unit.player_id in self.surrendered_teams:
+            return False, "该阵营已投降。"
         if any(removed.unit_id == unit.unit_id for removed in self.erased_units):
             return False, "该单位已从战场彻底消失，不能再次入场。"
         for effect in self.field_effects:
@@ -65,6 +67,8 @@ class BattleUnitsMixin:
             parent = self.units.get(unit.summoner_id or "")
             unit.original_weather_race = getattr(parent, "original_weather_race", parent.race if parent else unit.race)
         self.units[unit.unit_id] = unit
+        if unit.player_id not in self.team_ids:
+            self.team_ids = tuple(sorted((*self.team_ids, unit.player_id)))
         self.log(f"{unit.name} 进入战场。")
         for component in list(unit.iter_components()):
             if trigger_enter_effects:

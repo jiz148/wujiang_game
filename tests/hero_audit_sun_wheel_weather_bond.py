@@ -153,7 +153,7 @@ class SunWheelWeatherBond(SunWheelDefenses):
             self.assertEqual(board.build_queued_action(attack).target_unit_ids, [wheel.unit_id])
             if active:
                 self.time_production_action(board, attack, 'WarlockSynergy',
-                                            '实际普攻击破日轮，六术士羁绊使周围敌人实掉3血')
+                                            '实际普攻击破日轮，六术士羁绊对周围敌人按攻3结算')
             else:
                 self.play(board, attack)
             self.assertNotIn(wheel.unit_id, board.units)
@@ -162,7 +162,7 @@ class SunWheelWeatherBond(SunWheelDefenses):
             self.assertNotIn(burn, board.field_effects)
             self.assertFalse(board.unit_in_weather('烈日', near))
             self.assertEqual((killer.current_hp, near.current_hp, far.current_hp, owner.current_hp),
-                             (8, 5 if active else 8, 8, 8))
+                             (8, 8 - board.damage_rule.calculate_damage(3, near.stat('defense')) if active else 8, 8, 8))
             self.assertIsNone(board.winner)
             self.advance(board, owner)
             self.assertFalse(owner.get_skill('sun_wheel_summon').can_use(board, owner)[0])

@@ -97,7 +97,7 @@ def parse_army_slot(slot_id: Optional[str]) -> Optional[int]:
         player_id = int(suffix)
     except (TypeError, ValueError):
         return None
-    if player_id not in (1, 2):
+    if player_id not in (1, 2, 3, 4):
         return None
     return player_id
 
@@ -378,7 +378,7 @@ def apply_army_order(
     kind: Optional[str] = None,
     kinds: Optional[Iterable[str]] = None,
 ) -> dict[str, dict[str, str]]:
-    team_id = 1 if int(player_id) != 2 else 2
+    team_id = int(player_id)
     team = {
         key: dict(value)
         for key, value in (orders.get(team_id) or {}).items()
@@ -394,7 +394,7 @@ def apply_army_order(
 
 
 def command_hero_units(battle: Any, player_id: Optional[int] = None) -> list[Any]:
-    players = (player_id,) if player_id is not None else (1, 2)
+    players = (player_id,) if player_id is not None else battle.team_ids
     heroes: list[Any] = []
     for current in players:
         heroes.extend(
@@ -419,7 +419,7 @@ def with_army_turn_slots(battle: Any, hero_unit_ids: Iterable[str]) -> list[str]
             continue
         ordered.append(unit_id)
         seen.add(unit_id)
-    for player_id in (1, 2):
+    for player_id in battle.team_ids:
         if any(is_army_soldier(unit) for unit in battle.player_units(player_id)):
             slot = army_slot_id(player_id)
             if slot not in seen:
@@ -443,7 +443,7 @@ def army_public_state(battle: Any) -> dict[str, Any]:
     public_orders: dict[int, dict[str, dict[str, str]]] = {}
     present: dict[int, list[dict[str, Any]]] = {}
     structures: dict[int, list[dict[str, Any]]] = {}
-    for player_id in (1, 2):
+    for player_id in battle.team_ids:
         kinds = present_army_kinds(battle, player_id)
         counts = army_counts_for_player(battle, player_id)
         public_orders[player_id] = {kind: command_for_kind(orders, player_id, kind) for kind in kinds}
@@ -456,14 +456,8 @@ def army_public_state(battle: Any) -> dict[str, Any]:
         "is_army_turn": bool(getattr(battle, "is_army_turn", lambda: False)()),
         "army_turn_player_id": getattr(battle, "army_turn_player_id", lambda: None)(),
         "orders": public_orders,
-        "has_army": {
-            1: bool(living_army_units(battle, 1)),
-            2: bool(living_army_units(battle, 2)),
-        },
-        "counts": {
-            1: army_counts_for_player(battle, 1),
-            2: army_counts_for_player(battle, 2),
-        },
+        "has_army": {team: bool(living_army_units(battle, team)) for team in battle.team_ids},
+        "counts": {team: army_counts_for_player(battle, team) for team in battle.team_ids},
         "present_kinds": present,
         "structures": structures,
         "kinds": [
@@ -484,7 +478,7 @@ def army_public_state(battle: Any) -> dict[str, Any]:
         ],
         "ammo_options": {
             player_id: list((getattr(battle, "siege_ammo_by_player", None) or {}).get(player_id) or cannon_ammo_options(0))
-            for player_id in (1, 2)
+            for player_id in battle.team_ids
         },
         "move_traces": list(getattr(battle, "army_move_traces", None) or []),
         "march_id": str(getattr(battle, "army_march_id", "") or ""),
@@ -590,7 +584,7 @@ def apply_siege_defender_ai(battle: Any, player_id: int) -> None:
 
 
 def apply_cannon_creep_ai(battle: Any, player_id: int) -> None:
-    team_id = 1 if int(player_id) != 2 else 2
+    team_id = int(player_id)
     ai_players = {int(item) for item in (getattr(battle, "army_ai_players", None) or ())}
     if team_id not in ai_players and not (bool(getattr(battle, "siege_defender_ai", False)) and team_id == 2):
         return
@@ -639,7 +633,7 @@ def apply_cannon_creep_ai(battle: Any, player_id: int) -> None:
 
 
 def apply_army_style_ai(battle: Any, player_id: int) -> None:
-    team_id = 1 if int(player_id) != 2 else 2
+    team_id = int(player_id)
     ai_players = {int(item) for item in (getattr(battle, "army_ai_players", None) or ())}
     if team_id not in ai_players:
         return
@@ -661,7 +655,7 @@ def apply_army_style_ai(battle: Any, player_id: int) -> None:
 
 
 def apply_army_seek_ai(battle: Any, player_id: int) -> None:
-    team_id = 1 if int(player_id) != 2 else 2
+    team_id = int(player_id)
     ai_players = {int(item) for item in (getattr(battle, "army_ai_players", None) or ())}
     if team_id not in ai_players:
         return

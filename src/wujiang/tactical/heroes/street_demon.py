@@ -30,7 +30,7 @@ def _motorcycle_crossing_damage(battle: Battle, actor: Unit, queued: QueuedActio
         if not _present(target) or target is actor or target.unit_id == actor.mount_owner_id:
             continue
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=0, raw_damage=3,
+            source=actor, target=target, attack_power=3,
             is_skill=True, ignore_shield=True, action_name="摩托车穿人",
             tags={"skill", "street_motorcycle_crossing"},
         ))
@@ -40,7 +40,7 @@ class StreetMotorcycleCrossing(Trait):
     grants_pass_through = True
 
     def __init__(self) -> None:
-        super().__init__("摩托车穿人", "每次真实穿过单位，分别造成固定3格破魔伤，允许对方连锁。")
+        super().__init__("摩托车穿人", "每次真实穿过单位，分别按攻3造成破魔伤害，允许对方连锁。")
 
     def bind(self, owner: Unit) -> "StreetMotorcycleCrossing":
         super().bind(owner)
@@ -59,7 +59,7 @@ class StreetMotorcycleCrossing(Trait):
                 effect_resolver=_motorcycle_crossing_damage, target_units=[target],
                 target_cells=[cell], include_cell_units=False,
                 hostile=target.player_id != owner.player_id,
-                payload={"ignore_shield": True, "cells": [cell.to_dict()]},
+                payload={"attack_power": 3, "ignore_shield": True, "cells": [cell.to_dict()]},
                 segment_index=index, segment_count=len(crossings),
             )
 
@@ -99,7 +99,7 @@ class StreetMotorcycleSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("street_motorcycle_summon", "摩托车",
-                         "召唤并乘骑纵向1×2摩托车，攻1守3速8范1魔0；移动穿人造成固定3格破魔伤。",
+                         "召唤并乘骑纵向1×2摩托车，攻1守3速8范1魔0；移动穿人按攻3造成破魔伤害。",
                          target_mode="self")
 
     def can_use(self, battle: Battle, actor: Unit,

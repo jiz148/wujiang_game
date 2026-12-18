@@ -119,7 +119,8 @@ class R231ConfirmedRules(unittest.TestCase):
         self.assertTrue(skill.can_use(battle, actor, payload)[0])
         battle.perform_action(payload)
         self.settle(battle)
-        self.assertEqual(target.current_hp, before - 3)
+        damage = battle.damage_rule.calculate_damage(3, target.stat("defense"))
+        self.assertEqual(target.current_hp, before - damage)
         self.assertEqual(dragon_fire_points(target), 3)
         self.assertEqual(target.dodge_charges, 1)
 

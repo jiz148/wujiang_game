@@ -80,7 +80,8 @@ class IceEyeMarkTrait(Trait):
             battle.queue_skill_effect_action(
                 actor=actor, display_name="冰眼八点冰爆", effect_code="ice_eye_threshold",
                 target_units=[target], target_cells=battle.unit_cells(target), include_cell_units=False,
-                payload={"target_unit_id": target.unit_id}, effect_resolver=self.resolve_burst,
+                payload={"target_unit_id": target.unit_id, "attack_power": target.base_stats.defense + 1},
+                effect_resolver=self.resolve_burst,
             )
 
     @staticmethod
@@ -89,8 +90,7 @@ class IceEyeMarkTrait(Trait):
         if not _present(target):
             return
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=0,
-            raw_damage=target.base_stats.defense + 1,
+            source=actor, target=target, attack_power=target.base_stats.defense + 1,
             is_skill=True, action_name="冰眼八点冰爆", tags={"skill", "ice_eye_threshold"},
         ))
 
@@ -225,7 +225,8 @@ class FrostRetaliationField(BattleFieldEffect):
             actor=source, display_name="极寒毒锁回合末反噬",
             effect_code="frost_venom_retaliation", target_units=[target],
             target_cells=battle.unit_cells(target), include_cell_units=False,
-            payload={"after_death_effect": True, "target_unit_id": target.unit_id},
+            payload={"after_death_effect": True, "target_unit_id": target.unit_id,
+                     "attack_power": target.base_stats.defense + 1},
             effect_resolver=self.resolve_revenge,
         )
 
@@ -235,8 +236,7 @@ class FrostRetaliationField(BattleFieldEffect):
         if not _present(target):
             return
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=0,
-            raw_damage=target.base_stats.defense + 1,
+            source=actor, target=target, attack_power=target.base_stats.defense + 1,
             is_skill=True, action_name="极寒毒锁反噬",
             tags={"skill", "frost_venom_retaliation"},
         ))

@@ -531,6 +531,8 @@ class BattlePresentationMixin:
                 "description": (str(spec.get("description") or "普通攻击。") + (" 可选择己方单位（含自身）治疗1/4，消耗一次普攻。" if preview.get("allied_heal_target_ids") and resolved_payload.get("attack_variant") != "allied_heal" else "")),
                 "available": action_available,
                 "preview": preview,
+                # Display the resolved price separately from client-submitted variant data.
+                "attack_use_cost": int(resolved_payload.get("attack_cost", 1)),
             }
             if attack_payload:
                 action_entry["attack_payload"] = attack_payload
@@ -587,6 +589,23 @@ class BattlePresentationMixin:
         return {"actions": actions}
 
 
+    @staticmethod
+    def _public_choice_context(prompt: dict[str, Any]) -> dict[str, Any]:
+        """Expose the board preview, never replay decisions or AI-only target IDs."""
+        context = prompt.get("choice_context") or {}
+        public = {"option_labels": dict(context.get("option_labels") or {})}
+        if context.get("allocation") is not None:
+            public["allocation"] = context["allocation"]
+        if context.get("board_cells"):
+            public["board_cells"] = True
+        if "selected_cells" in context:
+            public["selected_cells"] = [dict(cell) for cell in context.get("selected_cells", ())]
+        if context.get("step_origin") is not None:
+            public["step_origin"] = dict(context["step_origin"])
+        if "route_cells" in context:
+            public["route_cells"] = [dict(cell) for cell in context.get("route_cells", ())]
+        return public
+
     def to_public_dict(self) -> dict[str, Any]:
         from wujiang.tactical.engine.core import (
             army_public_state,
@@ -609,6 +628,9 @@ class BattlePresentationMixin:
                 ],
             },
             "active_player": self.active_player,
+            "team_ids": list(self.team_ids),
+            "living_teams": list(self.living_teams()),
+            "surrendered_teams": sorted(self.surrendered_teams),
             "active_turn_unit_id": current_turn_unit.unit_id if current_turn_unit is not None else self.current_turn_slot_unit_id(),
             "control_handoff_unit_id": (
                 next((unit.unit_id for unit in self.current_turn_bundle_units()), None)
@@ -635,7 +657,7 @@ class BattlePresentationMixin:
             "round_number": self.round_number,
             "completed_turns": self.completed_turns,
             "turn_timeout_limit": int(getattr(self, "turn_timeout_limit", 0) or 0),
-            "turn_timeout_winner": int(getattr(self, "turn_timeout_winner", 2) or 2),
+            "turn_timeout_winner": self.turn_timeout_winner or None,
             "turn_order_unit_ids": list(self.turn_order_unit_ids),
             "winner": self.winner,
             "win_reason_code": self.win_reason_code if self.winner is not None else "",
@@ -658,9 +680,10 @@ class BattlePresentationMixin:
             "pending_damage_choice": (
                 {**{key: damage_prompt[key] for key in ("unit_id", "action_name", "damage", "event_index", "stats")},
                  "kind": damage_prompt.get("kind", "stat"), "options": damage_prompt.get("options", []),
+                 **({"prompt_id": damage_prompt.get("prompt_id")}
+                    if (damage_prompt.get("choice_context") or {}).get("allocation") else {}),
                  "protected_unit_id": damage_prompt.get("protected_unit_id"),
-                 "choice_context": {"option_labels": dict(
-                     (damage_prompt.get("choice_context") or {}).get("option_labels") or {})}}
+                 "choice_context": self._public_choice_context(damage_prompt)}
                 if damage_prompt is not None else None
             ),
             "logs": self.logs,

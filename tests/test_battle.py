@@ -440,24 +440,29 @@ class BattleSmokeTests(unittest.TestCase):
         bonus = battle.resolve_damage(
             DamageContext(source=laser, target=enemy, attack_power=0, raw_damage=0.25, is_skill=True, action_name="测试伤害")
         )
-        self.assertEqual(bonus.raw_damage, 1.25)
+        self.assertEqual(bonus.raw_damage, 0.25)
+        ordinary = battle.resolve_damage(
+            DamageContext(source=laser, target=enemy, attack_power=2, is_skill=True, action_name="镭射增伤")
+        )
+        self.assertEqual((ordinary.attack_power, ordinary.actual_damage), (3, 0.5))
 
         barrier.max_health = 5
         barrier.current_hp = 5
         reduced = battle.resolve_damage(
-            DamageContext(source=enemy, target=barrier, attack_power=0, raw_damage=3, is_skill=True, action_name="测试伤害")
+            DamageContext(source=enemy, target=barrier, attack_power=3, is_skill=True, action_name="测试伤害")
         )
-        self.assertEqual(reduced.raw_damage, 1)
-        self.assertEqual(barrier.current_hp, 4)
+        self.assertEqual(reduced.attack_power, 1)
+        self.assertEqual(barrier.current_hp, 5 - battle.damage_rule.calculate_damage(1, barrier.stat("defense")))
 
         second_barrier = create_hero("excel_r225", 1)
         battle.add_unit(second_barrier, Position(2, 2))
         laser.current_hp = 5
         laser.max_health = 5
         aura = battle.resolve_damage(
-            DamageContext(source=enemy, target=laser, attack_power=0, raw_damage=3, is_skill=False, action_name="测试普攻", tags={"attack"})
+            DamageContext(source=enemy, target=laser, attack_power=3, is_skill=False, action_name="测试普攻", tags={"attack"})
         )
-        self.assertEqual(aura.raw_damage, 1)
+        self.assertEqual(aura.attack_power, 1)
+        self.assertEqual(aura.actual_damage, battle.damage_rule.calculate_damage(1, laser.stat("defense")))
 
     def test_winged_leopard_eagle_eye_is_free_first_and_leap_resets_move(self) -> None:
         battle = create_battle("excel_r264", "fire_funeral")

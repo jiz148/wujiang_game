@@ -4,8 +4,6 @@ from __future__ import annotations
 from http import HTTPStatus
 
 from wujiang.platform.analytics import AnalyticsError
-from wujiang.platform.app_settings import public_settings
-from wujiang.platform.app_settings import update_settings
 from wujiang.platform.auth import AuthError
 from wujiang.platform.http.runtime import auth_error_response
 from wujiang.platform.http.runtime import authenticated_user_from_request
@@ -97,11 +95,12 @@ def get_analytics_strategy(ctx: RequestContext) -> None:
 def get_settings(ctx: RequestContext) -> None:
     handler = ctx.handler
     try:
-        authenticated_user_from_request(handler, query=ctx.query)
+        user = authenticated_user_from_request(handler, query=ctx.query)
+        settings = runtime.AUTH_STORE.room_settings(user.user_id)
     except AuthError as exc:
         auth_error_response(handler, exc)
         return
-    json_response(handler, HTTPStatus.OK, public_settings())
+    json_response(handler, HTTPStatus.OK, settings.to_public_dict())
     return
 
 
@@ -109,15 +108,15 @@ def get_settings(ctx: RequestContext) -> None:
 def post_settings(ctx: RequestContext) -> None:
     handler = ctx.handler
     try:
-        authenticated_user_from_request(handler, payload=ctx.payload, query=ctx.query)
-        saved = update_settings(ctx.payload)
+        user = authenticated_user_from_request(handler, payload=ctx.payload, query=ctx.query)
+        saved = runtime.AUTH_STORE.room_settings(user.user_id, patch=ctx.payload)
     except AuthError as exc:
         auth_error_response(handler, exc)
         return
     except ValueError as exc:
         json_response(handler, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         return
-    json_response(handler, HTTPStatus.OK, saved)
+    json_response(handler, HTTPStatus.OK, saved.to_public_dict())
     return
 
 

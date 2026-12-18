@@ -28,27 +28,131 @@ FORBIDDEN_EDGES = [("tactical", "strategic"), ("strategic", "tactical")]
 
 
 class FrontendModuleGraphTests(unittest.TestCase):
+    @unittest.skipIf(NODE is None, "node is required to evaluate stat allocation")
+    def test_stat_allocations_hide_the_wheel_and_keep_other_prompts(self) -> None:
+        script = """
+import assert from 'node:assert/strict';
+import { state } from './static/core/state.js';
+import { displayActions } from './static/tactical/vfx.js';
+import { allocationBalance, promptAllocation, validAllocation } from './static/tactical/stat-allocation.js';
+const spec = {order: ['attack', 'defense', 'attack_range'], total: 12,
+  minimums: {attack:1, defense:1, attack_range:1}, maximums: {attack:7, defense:7, attack_range:7},
+  values: [4,4,4], choice_mode: 'choice_code', locked: 0};
+const codes = ['4,4,4', '7,4,1'];
+const prompt = {kind:'required_option_selection', prompt_id:'p', unit_id:'u',
+  options: codes, choice_context: {allocation: spec}};
+state.battle = {pending_damage_choice: prompt};
+assert.equal(promptAllocation(prompt), spec);
+assert.deepEqual(displayActions(), []);
+assert.equal(allocationBalance(spec, [4,4,3]), 1);
+assert.equal(allocationBalance(spec, [4,4,5]), -1);
+assert.equal(validAllocation(spec, [5,4,3], codes), false);
+assert.equal(validAllocation(spec, [7,4,1], codes), true);
+const five = {order:['attack','defense','speed','attack_range','mana'], total:10,
+  minimums:{attack:1, defense:1, speed:1, attack_range:1, mana:0},
+  maximums:{attack:7, defense:7, speed:7, attack_range:7, mana:6},
+  values:[2,3,2,2,1], choice_mode:'sequential_numbers', locked:1};
+assert.equal(validAllocation(five, [2,4,2,2,0], []), true);
+assert.equal(validAllocation(five, [3,3,2,2,0], []), false);
+assert.equal(validAllocation(five, [2,4,2,1,0], []), false);
+prompt.choice_context = {option_labels:{keep:'保持当前配置'}};
+prompt.options = ['keep'];
+assert.equal(displayActions()[0].target_unit_id, 'keep');
+"""
+        result = subprocess.run(
+            [NODE, "--input-type=module", "-e", script], cwd=ROOT,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, msg=f"{result.stdout}\n{result.stderr}")
+
+    @unittest.skipIf(NODE is None, "node is required to evaluate board movement")
+    def test_move_path_uses_legal_boarding_cells_for_selection_and_confirmation(self) -> None:
+        script = """
+import assert from 'node:assert/strict';
+import { state } from './static/core/state.js';
+import { currentPreview, movePathAnchorForClickedCell, setStagedMovePath,
+         canCompleteTargetSelection } from './static/tactical/targeting.js';
+const knight = {id: 'rider', player_id: 1, position: {x: 2, y: 2}, mounted_on_unit_id: 'steel'};
+const steel = {id: 'steel', player_id: 1, position: knight.position, is_mount: true,
+  ridden_by_unit_id: knight.id, occupied_cells: [knight.position, {x: 2, y: 3}]};
+const horse = {id: 'horse', player_id: 1, position: {x: 3, y: 2}, is_mount: true};
+const enemy = {id: 'enemy', player_id: 2, position: {x: 3, y: 3}, is_mount: true};
+const move = {kind: 'move', code: 'move', available: true, preview: {
+  cells: [horse.position], selection: {mode: 'move_path', max_steps: 2}}};
+state.screen = 'battle';
+state.room = {viewer_player_id: 1};
+state.battle = {board: {width: 7, height: 7}, units: [knight, steel, horse, enemy],
+  active_units: [{unit_id: knight.id, actions: {actions: [move]}}]};
+state.selectedUnitId = knight.id;
+state.selectedActionCode = move.code;
+assert.equal(currentPreview().cellKeys.has('3,2'), true);
+assert.deepEqual(movePathAnchorForClickedCell(move, horse.position), horse.position);
+assert.equal(movePathAnchorForClickedCell(move, enemy.position), null);
+setStagedMovePath([horse.position]);
+assert.equal(canCompleteTargetSelection(), true);
+// Another rider took the horse before confirmation.
+move.preview.cells = [];
+horse.ridden_by_unit_id = 'ally';
+assert.equal(canCompleteTargetSelection(), false);
+setStagedMovePath([]);
+assert.equal(movePathAnchorForClickedCell(move, horse.position), null);
+// Passing over an enemy still does not authorize landing on it.
+knight.ignore_units_while_moving = true;
+assert.deepEqual(movePathAnchorForClickedCell(move, enemy.position), enemy.position);
+setStagedMovePath([enemy.position]);
+assert.equal(canCompleteTargetSelection(), false);
+"""
+        result = subprocess.run(
+            [NODE, "--input-type=module", "-e", script], cwd=ROOT,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, msg=f"{result.stdout}\n{result.stderr}")
+
     @unittest.skipIf(NODE is None, "node is required to evaluate the placement prompt")
-    def test_optional_placement_displays_self_and_ally_destinations(self) -> None:
+    def test_board_placements_keep_original_options_and_only_offer_valid_exits(self) -> None:
         script = """
 import { displayActions } from './static/tactical/vfx.js';
+import { boardChoice } from './static/tactical/board-choices.js';
+import { unitOccupiedCells } from './static/core/net.js';
 import { state } from './static/core/state.js';
 import assert from 'node:assert/strict';
-state.battle = { units: [{ id: 'actor', name: '行动者' }, { id: 'ally', name: '友军' }],
+const actor = { id: 'actor', position: {x: 1, y: 2}, occupied_cells: [{x: 1, y: 2}] };
+state.battle = { units: [actor, { id: 'ally', name: '友军' }],
   pending_damage_choice: { kind: 'optional_placement', unit_id: 'actor',
     action_name: '选择落点', options: ['2,3', 'ally@4,5'] } };
-let actions = displayActions();
-assert.equal(actions.length, 3);
-assert.equal(actions[0].target_unit_id, '2,3');
-assert.deepEqual(actions[0].preview.cells, [{ x: 2, y: 3 }]);
-assert.deepEqual(actions[0].preview.target_unit_ids, ['actor']);
-assert.equal(actions[1].target_unit_id, 'ally@4,5');
-assert.deepEqual(actions[1].preview.target_unit_ids, ['ally']);
-state.battle.pending_damage_choice.kind = 'formation';
-state.battle.pending_damage_choice.options = ['ally@4,5'];
-actions = displayActions();
-assert.equal(actions.length, 1);
-assert.equal(actions[0].target_unit_id, 'ally@4,5');
+const prompt = state.battle.pending_damage_choice;
+let placement = boardChoice(prompt);
+assert.deepEqual(displayActions(), []);
+assert.equal(placement.cells.get('2,3')[0].value, '2,3');
+assert.equal(placement.cells.get('4,5')[0].value, 'ally@4,5');
+assert.equal(placement.cells.get('4,5')[0].unitId, 'ally');
+for (const kind of ['optional_placement', 'electronic_teleport', 'end_dash']) {
+  assert.deepEqual(boardChoice({...prompt, kind}).buttons.map(b => b.value), ['decline']);
+}
+prompt.kind = 'formation';
+prompt.options = ['ally@4,5', 'actor@4,5'];
+placement = boardChoice(prompt);
+assert.deepEqual(placement.cells.get('4,5').map(o => o.value), prompt.options);
+assert.deepEqual(placement.buttons, []);
+prompt.kind = 'required_placement';
+prompt.action_name = 'DRDUSH第2/3步';
+prompt.options = ['1,2', '3,2'];
+prompt.choice_context = {step_origin: {x: 2,y: 2}, route_cells: [{x: 2,y: 2}]};
+placement = boardChoice(prompt);
+assert.deepEqual(displayActions(), []);
+assert.deepEqual([...placement.cells.keys()], ['1,2', '3,2']);
+assert.deepEqual(placement.buttons, []);
+assert.deepEqual(unitOccupiedCells(actor), [{x: 2, y: 2}]);
+assert.deepEqual(actor.occupied_cells, [{x: 1, y: 2}]);
+prompt.kind = 'required_option_selection';
+prompt.options = ['0,1', '1,0'];
+prompt.choice_context = {};
+assert.equal(boardChoice(prompt), null);
+assert.equal(displayActions().length, 2);
+prompt.options.push('finish');
+prompt.choice_context = {board_cells: true, option_labels: {finish: '完成身体'}};
+assert.deepEqual(boardChoice(prompt).buttons, [{name: '完成身体', value: 'finish'}]);
+assert.deepEqual(unitOccupiedCells(actor), [{x: 1, y: 2}]);
 """
         result = subprocess.run(
             [NODE, "--input-type=module", "-e", script], cwd=ROOT,

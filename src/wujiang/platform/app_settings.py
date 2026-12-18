@@ -1,13 +1,9 @@
-"""Process-wide settings that are not part of any one room or campaign.
-
-Replay recording used to be unconditional: every battle step stored three full
-board snapshots, and there was no way to stop. The setting lives in a small
-JSON file so it survives a restart without becoming another database.
-"""
+"""Operator defaults and the immutable settings captured for each new room."""
 from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from wujiang.platform.http.runtime import PROJECT_ROOT
@@ -57,21 +53,24 @@ def _store(payload: dict) -> None:
     _CACHE_PATH = str(path)
 
 
-def replay_recording() -> str:
+def replay_recording(preferences: dict | None = None) -> str:
     override = os.environ.get("WUJIANG_REPLAY_RECORDING", "").strip().lower()
     if override in REPLAY_MODES:
         return override
-    value = str(_load().get("replay_recording") or DEFAULT_REPLAY).strip().lower()
+    preferred = (preferences or {}).get("replay_recording")
+    value = str(preferred or _load().get("replay_recording") or DEFAULT_REPLAY).strip().lower()
     return value if value in REPLAY_MODES else DEFAULT_REPLAY
 
 
-def autochess_replay_enabled() -> bool:
+def autochess_replay_enabled(preferences: dict | None = None) -> bool:
     """Autochess fights stay unrecorded unless this is turned on."""
     override = os.environ.get("WUJIANG_AUTOCHESS_REPLAY", "").strip().lower()
     if override in {"1", "true", "yes", "on"}:
         return True
     if override in {"0", "false", "no", "off"}:
         return False
+    if preferences and preferences.get("autochess_replay") is not None:
+        return _as_bool_or_default(preferences["autochess_replay"], False)
     return _as_bool_or_default(_load().get("autochess_replay", False), False)
 
 
@@ -100,25 +99,48 @@ AI_MODEL = "model"
 AI_MODES = (AI_FULL, AI_SIMPLE, AI_TENDENCY, AI_MODEL)
 
 
-def ai_decision_mode() -> str:
+def ai_decision_mode(preferences: dict | None = None) -> str:
     """full keeps the old scorer, simple is the fixed list, tendency picks an intent."""
     override = os.environ.get("WUJIANG_AI_MODE", "").strip().lower()
     if override in AI_MODES:
         return override
     stored = str(_load().get("ai_mode") or "").strip().lower()
+    # Keep the existing precedence of a configured mode over the legacy
+    # simple-AI switch. A personal preference cannot bypass an active switch.
+    if _as_bool_or_default(os.environ.get("WUJIANG_SIMPLE_AI"), None) is None:
+        preferred = (preferences or {}).get("ai_mode")
+        if preferred in AI_MODES:
+            return preferred
     if stored in AI_MODES:
         return stored
     return AI_SIMPLE if simple_ai_enabled() else AI_FULL
 
 
+@dataclass(frozen=True, slots=True)
+class RoomSettings:
+    ai_mode: str
+    replay_recording: str
+    autochess_replay: bool
+
+    @classmethod
+    def resolve(cls, preferences: dict | None = None) -> RoomSettings:
+        return cls(
+            ai_mode=ai_decision_mode(preferences),
+            replay_recording=replay_recording(preferences),
+            autochess_replay=autochess_replay_enabled(preferences),
+        )
+
+    def to_public_dict(self) -> dict:
+        return {
+            "replay_recording": self.replay_recording,
+            "autochess_replay": self.autochess_replay,
+            "simple_ai": self.ai_mode == AI_SIMPLE,
+            "ai_mode": self.ai_mode,
+        }
+
+
 def public_settings() -> dict:
-    mode = ai_decision_mode()
-    return {
-        "replay_recording": replay_recording(),
-        "autochess_replay": autochess_replay_enabled(),
-        "simple_ai": mode == AI_SIMPLE,
-        "ai_mode": mode,
-    }
+    return RoomSettings.resolve().to_public_dict()
 
 
 def _as_bool_or_default(value, default: bool | None) -> bool | None:
@@ -143,36 +165,36 @@ def _as_bool(value) -> bool:
     raise ValueError("简化 AI 只能打开或关闭。")
 
 
-def update_settings(patch: dict) -> dict:
+def validated_settings_patch(patch: dict) -> dict:
     if not isinstance(patch, dict):
         raise ValueError("设置内容无效。")
-    payload = dict(_load())
-    touched = False
+    payload = {}
     if "replay_recording" in patch:
         value = str(patch.get("replay_recording") or "").strip().lower()
         if value not in REPLAY_MODES:
             raise ValueError("对战记录只能是 off、actions 或 full。")
         payload["replay_recording"] = value
-        touched = True
     if "autochess_replay" in patch:
         enabled = _as_bool_or_default(patch.get("autochess_replay"), None)
         if enabled is None:
             raise ValueError("自走棋录像只能打开或关闭。")
         payload["autochess_replay"] = enabled
-        touched = True
     if "ai_mode" in patch:
         mode = str(patch.get("ai_mode") or "").strip().lower()
         if mode not in AI_MODES:
             raise ValueError("AI 决策只能是 full、simple、tendency 或 model。")
         payload["ai_mode"] = mode
         payload["simple_ai"] = mode == AI_SIMPLE
-        touched = True
     elif "simple_ai" in patch:
         enabled = _as_bool(patch.get("simple_ai"))
         payload["simple_ai"] = enabled
         payload["ai_mode"] = AI_SIMPLE if enabled else AI_FULL
-        touched = True
-    if not touched:
+    if not payload:
         raise ValueError("没有可保存的设置。")
-    _store(payload)
+    return payload
+
+
+def update_settings(patch: dict) -> dict:
+    """Update operator defaults for local tools. HTTP uses account settings."""
+    _store({**_load(), **validated_settings_patch(patch)})
     return public_settings()

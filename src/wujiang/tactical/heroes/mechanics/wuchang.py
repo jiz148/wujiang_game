@@ -105,7 +105,7 @@ class WuchangMistField(BattleFieldEffect):
         elif action_type != "attack":
             return
         failed = battle.roll_chance(0.5, action_name="无常之雾动作判定",
-                                    beneficiary_player_id=3 - actor.player_id)
+                                    beneficiary_player_id=actor.player_id, good_when_true=False)
         payload["wuchang_mist_checked"] = True
         payload["action_failed_by_wuchang_mist"] = failed
         result = "失败" if failed else "成功"

@@ -100,7 +100,6 @@ export function openRoomSetup() {
     bpLevelCaps: {...(state.room.bp?.level_caps || {3: 15, 5: 25})},
     bpShowWinCount: state.room.bp?.show_win_count !== false,
     bpFormat: state.room.bp?.format === "full" ? "full" : "tier",
-    bpAllowSameHero: Boolean(state.room.bp?.allow_same_hero),
     bpTierPool: Array.isArray(state.room.bp?.tier_pool) && state.room.bp.tier_pool.length
       ? state.room.bp.tier_pool.map(Number)
       : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
@@ -232,7 +231,6 @@ export async function confirmRoomSetup() {
   const nextBpLevelCap = Math.max(1, Math.min(50, Number.parseInt(draft.bpLevelCap, 10) || nextBpTeamSize * 5));
   const nextBpShowWinCount = Boolean(draft.bpShowWinCount);
   const nextBpFormat = draft.bpFormat === "full" ? "full" : "tier";
-  const nextBpAllowSameHero = Boolean(draft.bpAllowSameHero);
   const nextBpTierPool = [...new Set((draft.bpTierPool || []).map(Number))].filter((level) => level >= 1 && level <= 10).sort((left, right) => left - right);
   const nextBpTierRounds = Math.max(1, Math.min(12, Number.parseInt(draft.bpTierRounds, 10) || 3));
   const nextBpRuleMode = draft.bpRuleMode === "fixed" ? "fixed" : "random";
@@ -244,7 +242,7 @@ export async function confirmRoomSetup() {
   state.roomSetupOpen = false;
   state.roomSetupDraft = null;
   if (nextMode && nextMode !== state.room.mode) await setRoomMode(nextMode);
-  if (["classic", "random"].includes(state.room?.mode) && nextSeatCount !== Number(state.room?.seat_count || 2)) {
+  if (["classic", "random", "bp"].includes(state.room?.mode) && nextSeatCount !== Number(state.room?.seat_count || 2)) {
     await setRoomSeatCount(nextSeatCount);
   }
   if (isRandomRoomMode() && Number(nextRosterSize) !== randomRoomRosterSize()) {
@@ -255,7 +253,6 @@ export async function confirmRoomSetup() {
     || nextBpLevelCap !== Number(state.room?.bp?.level_cap || 15)
     || nextBpShowWinCount !== Boolean(state.room?.bp?.show_win_count)
     || nextBpFormat !== (state.room?.bp?.format === "full" ? "full" : "tier")
-    || nextBpAllowSameHero !== Boolean(state.room?.bp?.allow_same_hero)
     || nextBpTierPool.join(",") !== (state.room?.bp?.tier_pool || [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).map(Number).sort((left, right) => left - right).join(",")
     || nextBpTierRounds !== Math.max(1, Math.min(12, Number(state.room?.bp?.tier_rounds) || 3))
     || nextBpRuleMode !== (state.room?.bp?.rule_mode === "fixed" ? "fixed" : "random")
@@ -267,7 +264,6 @@ export async function confirmRoomSetup() {
       levelCap: nextBpLevelCap,
       showWinCount: nextBpShowWinCount,
       format: nextBpFormat,
-      allowSameHero: nextBpAllowSameHero,
       tierPool: nextBpTierPool,
       tierRounds: nextBpTierRounds,
       ruleMode: nextBpRuleMode,
@@ -306,7 +302,10 @@ export function updateRoomSetupDraft(field, value) {
 
 function renderBpRules(draft) {
   const control = $("bp-rule-control");
-  const visible = draft.mode === "bp";
+  const ordinary = Number(draft.seatCount) > 2 ||
+    state.room?.seats?.some(seat => Number(seat.player_id) <= Number(draft.seatCount) && Number(seat.team_id) > 2);
+  $("bp-normal-field-note")?.classList.toggle("hidden", !ordinary);
+  const visible = draft.mode === "bp" && !ordinary;
   control?.classList.toggle("hidden", !visible);
   if (!visible) return;
   const mode = draft.bpRuleMode === "fixed" ? "fixed" : "random";
@@ -360,10 +359,16 @@ function renderBpTierPool(draft) {
     return;
   }
   const selected = new Set((draft.bpTierPool || []).map(Number));
-  const poolKey = [...selected].sort((left, right) => left - right).join(",");
+  const seats = Math.max(2, Math.min(4, Number.parseInt(draft.seatCount, 10) || 2));
+  const poolKey = [seats, state.heroes?.length, ...[...selected].sort((left, right) => left - right)].join(",");
   if (host.dataset.viewKey === poolKey) return;
   host.dataset.viewKey = poolKey;
   host.replaceChildren();
+  const note = $("bp-pool-size-note");
+  if (note) {
+    const share = {2: "三分之一", 3: "一半", 4: "三分之二"}[seats];
+    note.textContent = `${seats} 人局抽取约${share}的武将。所选等级优先保留每人至少一名，人数不足的等级跳过。`;
+  }
   const counts = {};
   for (let level = 1; level <= 10; level += 1) counts[level] = 0;
   (state.heroes || []).forEach((hero) => {
@@ -379,7 +384,7 @@ function renderBpTierPool(draft) {
     const title = document.createElement("strong");
     title.textContent = `${level} 点`;
     const count = document.createElement("small");
-    count.textContent = `${counts[level]} 人`;
+    count.textContent = counts[level] < seats ? `${counts[level]} 名 · 跳过` : `${counts[level]} 名`;
     chip.append(title, count);
     host.append(chip);
   }
@@ -415,8 +420,9 @@ export function renderRoomSetupDialog() {
   modeField?.classList.toggle("hidden", !["classic", "random"].includes(draft.mode));
   const seatCountInput = $("room-seat-count-input");
   if (seatCountInput) {
+    seatCountInput.closest("label")?.classList.toggle("hidden", draft.mode === "autochess");
     seatCountInput.min = draft.mode === "autochess" ? "4" : "2";
-    seatCountInput.max = draft.mode === "autochess" ? "8" : "6";
+    seatCountInput.max = draft.mode === "autochess" ? "8" : "4";
     seatCountInput.step = draft.mode === "autochess" ? "4" : "1";
     if (document.activeElement !== seatCountInput) seatCountInput.value = draft.mode === "autochess" && Number(draft.seatCount) !== 8 ? "4" : draft.seatCount;
   }
@@ -436,9 +442,6 @@ export function renderRoomSetupDialog() {
   $("bp-format-control")?.classList.toggle("hidden", draft.mode !== "bp");
   const bpFormatSelect = $("bp-format-select");
   if (bpFormatSelect && document.activeElement !== bpFormatSelect) bpFormatSelect.value = bpFormat;
-  $("bp-same-hero-control")?.classList.toggle("hidden", draft.mode !== "bp");
-  const bpSameHero = $("bp-allow-same-hero");
-  if (bpSameHero) bpSameHero.checked = Boolean(draft.bpAllowSameHero);
   const tierPoolControl = $("bp-tier-pool-control");
   const tierMode = draft.mode === "bp" && bpFormat === "tier";
   tierPoolControl?.classList.toggle("hidden", !tierMode);
@@ -459,6 +462,7 @@ export function renderRoomSetupDialog() {
   const bpShowWins = $("bp-show-win-count");
   if (bpShowWins) bpShowWins.checked = Boolean(draft.bpShowWinCount);
   if (randomInput && document.activeElement !== randomInput) {
+    randomInput.max = String(state.room?.max_random_roster_size || "");
     randomInput.value = draft.randomRosterSize;
   }
   const limitEnabled = $("room-hero-limit-enabled");

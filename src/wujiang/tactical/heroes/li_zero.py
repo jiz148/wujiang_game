@@ -1,4 +1,4 @@
-"""R087 李〇: escalating fixed strikes, rounded YUAN4, and 嘻哈手势."""
+"""R087 李〇: escalating power-one strikes, rounded YUAN4, and 嘻哈手势."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ class LiZeroFixedStrike(Skill):
                  ignore_magic_immunity: bool = False) -> None:
         self._cannot_evade = cannot_evade
         self._ignore_magic_immunity = ignore_magic_immunity
-        details = "固定1伤、破魔"
+        details = "按攻1结算伤害、破魔"
         if cannot_evade:
             details += "、不可回避"
         if ignore_magic_immunity:
@@ -85,8 +85,11 @@ class LiZeroFixedStrike(Skill):
                                            payload: dict[str, Any]) -> bool:
         return self._ignore_magic_immunity
 
-    def ai_raw_damage_for_impact(self, target: Unit) -> tuple[float, bool]:
-        return 1.0, True
+    def ai_attack_power(self, battle, actor, payload, target, cells) -> float:
+        return 1.0
+
+    def queued_payload_metadata(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"attack_power": 1}
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         targets = [unit for unit in battle.enemy_units(actor.player_id)
@@ -121,12 +124,15 @@ class LiZeroFixedStrike(Skill):
             return -1000.0
         if not battle.unit_target_in_range_and_line(actor, target, actor.targeting_range()):
             return -1000.0
-        threat = 50.0 if target.current_hp <= 1 else 0.0
+        amount = battle.damage_rule.calculate_damage(1, target.stat("defense"))
+        damage = target.damage_fraction_after_limits(amount)
+        threat = 50.0 if damage >= target.current_hp else 0.0
         evasion = any(skill.code == "evasion" for skill in target.skills)
         if evasion and not self._cannot_evade:
             return -15.0
-        return 110.0 + threat - (18.0 if self._cannot_evade else 0.0) - (
+        value = 110.0 - (18.0 if self._cannot_evade else 0.0) - (
             25.0 if self._ignore_magic_immunity and not target.magic_immunity else 0.0)
+        return value * min(target.current_hp, damage) + threat
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -144,7 +150,7 @@ class LiZeroFixedStrike(Skill):
         if checked.cancelled:
             return
         battle.resolve_damage(DamageContext(
-            source=actor, target=checked.target, attack_power=0, raw_damage=1,
+            source=actor, target=checked.target, attack_power=1,
             is_skill=True, action_name=self.name, ignore_shield=True,
             ignore_magic_immunity=self._ignore_magic_immunity,
             cannot_evade=self._cannot_evade, tags={"skill", self.code},

@@ -712,6 +712,10 @@ class HeroAIPolicy:
                                      role: str, profile: Any, builder: Any) -> list:
         return []
 
+    def mounted_move_destinations(self, battle: Battle, actor: Unit) -> set[Position]:
+        """Riders move through their mount unless a policy proposes a transfer."""
+        return set()
+
     def preparatory_move(self, battle: Battle, actor: Unit, candidates: list,
                          moves: list, profile: Any) -> tuple[object, float] | None:
         """Value an existing legal move by the same-turn action it enables."""

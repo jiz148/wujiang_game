@@ -608,7 +608,7 @@ class AIWeatherAndThreatScoring:
             if target.unit_id not in queued_action.target_unit_ids:
                 return 0.0
             payload = queued_action.payload or {}
-            power = payload.get("declared_source_attack", payload.get("attack_power"))
+            power = payload.get("attack_power", payload.get("declared_source_attack"))
             if power is not None:
                 return self.services.estimate_damage(battle, target, float(power),
                     ignore_shield=bool(payload.get("ignore_shield")),

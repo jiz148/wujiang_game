@@ -59,7 +59,7 @@ class WispFullHealthSurvivalTrait(Trait):
 
     def lethal_damage_remaining_hp(self, battle: Battle, ctx: DamageContext) -> float | None:
         owner = self.owner
-        if ctx.target is owner and owner is not None and abs(owner.current_hp - owner.max_health) < 1e-9:
+        if ctx.target is owner and owner is not None and abs(ctx.health_at_hit - owner.max_health) < 1e-9:
             ctx.modifier_receipts.add("wisp_full_health_survival")
             return owner.max_health / 4
         return None
@@ -165,7 +165,7 @@ class PoltergeistStatus(StatusEffect):
         if ctx.unit is not self.owner or ctx.cancelled or getattr(battle, "_ai_probe_active", False):
             return
         failed = battle.roll_chance(0.5, action_name="骚灵移动判定",
-                                    beneficiary_player_id=3 - ctx.unit.player_id)
+                                    beneficiary_player_id=ctx.unit.player_id, good_when_true=False)
         battle.log_public_event(f"{ctx.unit.name} 的骚灵移动判定：{'失败' if failed else '成功'}。", source=ctx.unit)
         if failed:
             ctx.cancelled = True

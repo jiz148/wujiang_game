@@ -1,5 +1,10 @@
 // Battle screen rendering: board, units, action panel and log.
 import { $ } from '../core/dom.js';
+import { battleSeatLabel, battleTeamLabel, roomTeamIds } from './teams.js';
+import { boardChoice, boardChoiceHint, isBoardChoice } from './board-choices.js';
+import { allocationHint, promptAllocation, showAllocation } from './stat-allocation.js';
+import { setStagedPatternChoice } from './targeting.js';
+import { attackCostText, describeAttack, paintAttackPreview, placeAttackPreview } from './attack-preview.js';
 import { cellDirectionOptions, directionOnlySelection, skillPaymentOnly, skillPaymentOptions, skillPaymentPending, stagedCellDirectionCode, stagedDirectionOnly, stagedSkillPaymentCode } from '../tactical/targeting.js';
 import { applyBoardCamera, boardBasePixels, clampBoardZoom } from '../core/events.js';
 import { activeBundles, activeOccupantAt, allUnits, backstepFollowUpTargetIds, boardPieceZIndex, boardUnits, bundleFor, canInteract, currentRespawnPrompt, hasBattle, hasRoom, hoveredUnit, inspectBoardUnit, inspectedUnit, isAiTakeover, isChainMode, isDamageChoiceMode, isGameOver, isReplayMode, isRespawnMode, selectedUnit, stagedBackstepRetreatCell, stagedTarget, unitById, unitFootprintBounds, unitHasLargeFootprint, unitOccupiedCells, unitsAtCell, viewerPlayerId, viewerTeamId, visibleUnitAt } from '../core/net.js';
@@ -8,7 +13,7 @@ import { applyScreen } from '../core/router.js';
 import { state, ui } from '../core/state.js';
 import { effectiveProfileName } from '../platform/auth.js';
 import { currentBattleLaunch, isCampaignBattleLaunch } from '../bridge/battle-launch.js';
-import { isRandomRoomMode, loadReplayStep, onActionClick, roomModeMeta, setArmyOrder, shouldShowLobbyPanel } from '../tactical/room-api.js';
+import { isRandomRoomMode, loadReplayStep, onActionClick, performAction, roomModeMeta, setArmyOrder, shouldShowLobbyPanel } from '../tactical/room-api.js';
 import { clearActionSelection } from '../tactical/session.js';
 import { actionLabel, actionLimitLabel, actionManaLabel, actionNeedsTarget, actionTierLabel, actionTimingLabel, actionTitle, bodyDirectionSelection, canCompleteTargetSelection, cellDirectionSelection, choicePatternSelection, crowFormationSelection, currentPreview, fieldEffectMarker, fieldEffectsByCell, hasCancelableTargetSelection, movePathSelection, multiUnitSelection, unitPathSelection, normalizedPatternCells, optionSelection, patternSelection, patternSelectionCanComplete, randomRoomFallbackSummary, randomRoomRosterSize, reviveUnitCellSelection, stagedAttackVariantCode, stagedBodyCells, stagedBodyDirection, stagedCellDirection, stagedCellDirectionCell, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiDirection, stagedMultiTargetIds, stagedOptionCode, stagedOptionTargetId, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedStatCells, stagedStatName, stagedUnitCellsPlacements, stagedUnitCellsTargetId, stagedUnitDirection, stagedUnitDirectionTargetId, stagedUnitPath, stagedUnitPathTargetId, statCellRequired, statCellSelection, unitCellsSelection, unitDirectionSelection, unitIsSelectableTarget } from '../tactical/targeting.js';
 import { skillPathSelection, stagedSkillPath } from '../tactical/targeting.js';
@@ -51,12 +56,74 @@ function attackVariantButtons(action) {
   ].join("");
 }
 
+function showPlacementHint(prompt, placement) {
+  const node = $("board-alert");
+  if (!node) return;
+  const tied = placement.cells.get(state.stagedPayload?.choiceCell) || [];
+  node.className = "board-alert board-placement";
+  // Keep the prompt away from the part of the board where choices are clustered.
+  const middle = state.battle.board.height / 2;
+  let balance = 0;
+  for (const key of placement.cells.keys()) balance += Number(key.split(",")[1]) < middle ? 1 : -1;
+  if (balance > 0) node.classList.add("is-bottom");
+  node.innerHTML = "";
+  const heading = document.createElement("strong");
+  heading.textContent = placement.title;
+  const help = document.createElement("span");
+  help.textContent = tied.length ? "该格可供多个单位使用，请选择单位。" : boardChoiceHint(prompt);
+  node.append(heading, help);
+  const addChoice = (name, value) => {
+    const button = document.createElement("button");
+    button.className = "board-alert-choice";
+    button.type = "button";
+    button.textContent = name;
+    button.addEventListener("click", () => {
+      if (state.battle?.pending_damage_choice !== prompt) return;
+      onActionClick({ kind: "damage_choice", target_unit_id: value });
+    });
+    node.append(button);
+  };
+  for (const entry of tied) {
+    const unit = unitById(entry.unitId);
+    const at = unit?.position;
+    const suffix = at ? `（${at.x + 1},${at.y + 1}）` : "";
+    addChoice(entry.label || `${unit?.name || entry.unitId}${suffix}`, entry.value);
+  }
+  for (const entry of placement.buttons) addChoice(entry.name, entry.value);
+}
+
 function renderBoardAlert() {
   if (!state.battle || isGameOver() || state.screen !== "battle") {
     hideBoardHint();
     return;
   }
 
+  const prompt = state.battle.pending_damage_choice;
+  const allocation = promptAllocation(prompt);
+  if (allocation) {
+    if (!canInteract() && !state.battleSubmitting) {
+      hideBoardHint();
+      return;
+    }
+    showAllocation($("board-alert"), allocation, {
+      key: JSON.stringify([state.room?.room_id, prompt.unit_id, prompt.prompt_id]),
+      title: unitById(prompt.unit_id)?.name || "当前单位",
+      codes: prompt.options,
+      busy: state.battleSubmitting,
+      confirm(values) {
+        if (!canInteract() || state.battle?.pending_damage_choice?.prompt_id !== prompt.prompt_id) return;
+        performAction({ type: "damage_choice", unit_id: prompt.unit_id,
+          prompt_id: prompt.prompt_id, allocation: values });
+      },
+    });
+    return;
+  }
+  const placement = boardChoice(prompt);
+  if (placement) {
+    if (canInteract()) showPlacementHint(prompt, placement);
+    else hideBoardHint();
+    return;
+  }
   const action = selectedAction();
   const paymentOptions = skillPaymentOptions(action);
   const paymentCode = stagedSkillPaymentCode(action);
@@ -336,6 +403,34 @@ function renderBoardAlert() {
     const choiceLabel = (choicePatternSelection(action).choices || []).find(
       (entry) => String(entry.code) === choiceCode,
     )?.label || choiceCode;
+    const selection = choicePatternSelection(action);
+    if (selection.allocation) {
+      if (!canInteract()) {
+        hideBoardHint();
+        return;
+      }
+      if (choiceCode) {
+        showBoardHint(actionTitle(action), canComplete ? "点击完成选择，确认落点。" : selection.cell_prompt,
+          `<button type="button" class="board-alert-choice" data-edit-allocation>${escapeStatusMarkup(choiceLabel)} · 重分配</button>`);
+        $("board-alert")?.querySelector("[data-edit-allocation]")?.addEventListener("click", () => {
+          setStagedPatternChoice("");
+          state.stagedPayload = { ...state.stagedPayload, allocationDraft: choiceCode.split(",").map(Number) };
+          render();
+        });
+        return;
+      }
+      showAllocation($("board-alert"), selection.allocation, {
+        key: JSON.stringify([state.room?.room_id, state.battle.turn_number, state.selectedUnitId, action.code]),
+        title: action.name, next: true, initial: state.stagedPayload?.allocationDraft,
+        codes: selection.choices.map(entry => String(entry.code)),
+        confirm(values) {
+          if (!canInteract() || selectedAction()?.code !== action.code) return;
+          setStagedPatternChoice(values.join(","));
+          render();
+        },
+      });
+      return;
+    }
     const choiceButtons = (choicePatternSelection(action).choices || []).map((entry) => `
       <button type="button" class="board-alert-choice ${choiceCode === String(entry.code) ? "is-selected" : ""}" data-pattern-choice="${entry.code}">${entry.label}</button>
     `).join("");
@@ -434,6 +529,9 @@ function renderBoardAlert() {
 
   if (action && actionNeedsTarget(action)) {
     showBoardHint(actionTitle(action), "请点击棋盘上蓝色高亮的可选目标或范围。");
+    if (action.kind === "attack" && !action.preview?.cell_targeted_attack) {
+      $("board-alert")?.classList.add("has-attack-tip");
+    }
     return;
   }
 
@@ -669,6 +767,7 @@ function playArmyMarchIfNeeded() {
 
 function sideTone(playerId) {
   const viewer = viewerTeamId();
+  if (viewer == null && state.room?.team_ids?.length) return "is-neutral";
   if (viewer == null) return Number(playerId) === 1 ? "is-friendly" : "is-hostile";
   return Number(playerId) === Number(viewer) ? "is-friendly" : "is-hostile";
 }
@@ -676,6 +775,9 @@ function sideTone(playerId) {
 export function renderBoard() {
   const board = $("board");
   const piecesLayer = $("board-pieces");
+  const focused = document.activeElement;
+  const restoreCell = focused?.matches?.(".cell:focus-visible") && board.contains(focused)
+    && selectedAction()?.kind === "attack" ? focused.dataset : null;
   board.innerHTML = "";
   if (piecesLayer) piecesLayer.innerHTML = "";
   const preview = currentPreview();
@@ -715,7 +817,8 @@ export function renderBoard() {
   const chainReactor = unitById(chain?.current_unit_id || "");
   const fieldCellMap = fieldEffectsByCell();
   const activeAction = hoveredAction();
-  const bodySelectionActive = Boolean(bodyDirectionSelection(activeAction));
+  const bodySelectionActive = Boolean(preview.placement || bodyDirectionSelection(activeAction));
+  const routeSteps = new Map(preview.placement?.path.map((pos, index) => [positionKey(pos), index + 1]));
   const aiPreviewCells = Array.isArray(state.aiPreview?.cells)
     ? state.aiPreview.cells.slice(0, Math.max(0, Number(state.aiPreview.visibleCount || 0)))
     : [];
@@ -763,8 +866,26 @@ export function renderBoard() {
       if (aiCurrentKey && aiCurrentKey === key) cell.classList.add("is-ai-current");
       if (cellEffects.length) cell.classList.add("has-field-effect");
       const cellLabels = [`第 ${y + 1} 行，第 ${x + 1} 列`];
-      cellLabels.push(occupant ? `${occupant.name}，队伍 ${occupant.player_id}` : "空格");
+      if (occupant) {
+        const label = state.room ? battleSeatLabel(occupant.player_id, occupant) : `队伍 ${occupant.player_id}`;
+        cellLabels.push(`${occupant.name}，${label}`);
+      } else cellLabels.push("空格");
       if (preview.cellKeys.has(key)) cellLabels.push("可选范围");
+      if (preview.placement) {
+        const entries = preview.placement.cells.get(key);
+        if (entries) {
+          cell.classList.add("is-placement-option");
+          const labels = entries.map(entry => entry.label || (entry.unitId && unitById(entry.unitId)?.name)).filter(Boolean);
+          if (labels.length) {
+            cell.title = labels.join("、");
+            cellLabels.push(cell.title);
+          }
+        }
+        if (routeSteps.has(key)) {
+          cell.dataset.routeStep = String(routeSteps.get(key));
+          cellLabels.push(`已选第${routeSteps.get(key)}格`);
+        }
+      }
       if ((placementWidth > 1 || placementHeight > 1) && preview.cellKeys.has(key)) {
         cellLabels.push(`落点将占用 ${placementWidth}×${placementHeight} 格`);
       }
@@ -882,6 +1003,12 @@ export function renderBoard() {
         kind === "cannon" && siegeReloadState(unit) === "ready" ? "is-loaded" : "",
       ].filter(Boolean).join(" ");
       piece.dataset.unitId = unit.id;
+      if (state.room?.team_ids?.length) {
+        piece.classList.add(`team-${unit.player_id}`);
+        if (state.room.seat_count > 2 || unit.player_id > 2) {
+          piece.dataset.teamMark = battleTeamLabel(unit.player_id)[0];
+        }
+      }
       if (mountedRider || standingOnTerrain) {
         piece.title = `${mountedRider ? "骑手：" : ""}${unit.name}（点击选择）`;
         piece.setAttribute?.("role", "button");
@@ -932,22 +1059,40 @@ export function renderBoard() {
         const percent = Math.round(hpRatio(unit) * 100);
         const badge = document.createElement("div");
         badge.className = "mount-health-badge";
+        badge.dataset.unitId = unit.id;
         badge.textContent = `坐骑 ${percent}%`;
         badge.title = `${unit.name}：生命 ${trimNumber(unit.hp)} / ${trimNumber(unit.max_hp)}`;
         badge.setAttribute("aria-label", badge.title);
-        badge.style.gridColumn = `${placeX + 1}`;
-        badge.style.gridRow = `${placeY + 1}`;
+        // 骑手占上方，血量放在坐骑实际占用的最下排左侧，避开骑手的名字。
+        const corner = occupied.reduce((best, cell) =>
+          cell.y > best.y || (cell.y === best.y && cell.x < best.x) ? cell : best, occupied[0] || unit.position);
+        badge.style.gridColumn = `${placeX + 1 + (corner.x - bounds.minX)}`;
+        badge.style.gridRow = `${placeY + 1 + (corner.y - bounds.minY)}`;
         badge.style.setProperty("--mount-health-ratio", `${percent}%`);
         (piecesLayer || board).append(badge);
       }
     });
   applyBoardCamera();
+  if (restoreCell && canInteract()) {
+    cellAt[Number(restoreCell.y) * boardWidth + Number(restoreCell.x)]?.focus({preventScroll: true});
+  }
   restoreHoverFromPointer();
 }
 
 export function renderActionPanel() {
   const panel = $("action-panel");
   if (!panel) return;
+  const allocation = promptAllocation(state.battle?.pending_damage_choice);
+  if (allocation) {
+    panel.dataset.viewKey = "";
+    panel.textContent = canInteract() ? allocationHint(allocation) : "等待分配能力点数";
+    return;
+  }
+  if (isBoardChoice(state.battle?.pending_damage_choice)) {
+    panel.dataset.viewKey = "";
+    panel.textContent = state.battle.pending_damage_choice.action_name || "选择格子";
+    return;
+  }
   const actions = displayActions();
   const signature = `${canInteract()}|${state.selectedActionCode || ""}|${state.effectSourceChoiceId || ""}|${actions.map((action) => `${action.code}|${action.available}|${action.description || ""}|${JSON.stringify(action.effect_source_options || [])}`).join("\n")}`;
   if (panel.dataset.viewKey === signature && panel.childElementCount) return;
@@ -1011,55 +1156,93 @@ export function renderActionPanel() {
   panel.scrollTop = scroll;
 }
 
-function estimatedSummaryDamage(attackPower, defense) {
-  const attack = Number(attackPower || 0);
-  const guard = Number(defense || 0);
-  if (attack > guard) return 1;
-  return 1 / (2 ** Math.max(guard - attack + 1, 1));
+function previewAffectedUnits(action) {
+  const preview = action.preview || {};
+  const visible = unit => unit?.position && unit.alive !== false && !unit.destroyed && unitIsSelectableTarget(unit);
+  const names = units => units.map(unit => unit.name).join("、");
+  if (action.kind === "move") return { legal: "选择移动路径", affected: "移动自身" };
+
+  // 蓝格可能是所有可选位置的并集。只有固定范围或已选定的格子才可统计覆盖单位。
+  const pattern = patternSelection(action) && !(action.kind === "attack" && choicePatternSelection(action));
+  const fixed = !actionNeedsTarget(action) || skillPaymentOnly(action);
+  if (fixed && action.target_mode === "self") return { legal: "无需选择", affected: "自身" };
+  if (pattern || fixed) {
+    const legal = pattern ? "选择高亮范围" : "无需选择";
+    const cells = pattern ? stagedPatternCells(action) : preview.cells || [];
+    if (pattern && !patternSelectionCanComplete(action, cells)) return { legal, affected: "选定范围后显示" };
+    const keys = positionsToSet(cells);
+    const ids = new Set(preview.target_unit_ids || []);
+    if (!keys.size && !ids.size) return { legal, affected: "不指定单位" };
+    const covered = allUnits().filter(unit => visible(unit)
+      && (!ids.size || ids.has(unit.id))
+      && (!keys.size || unitOccupiedCells(unit).some(cell => keys.has(positionKey(cell)))));
+    return { legal, affected: covered.length ? `范围内可见 ${covered.length} 个 · ${names(covered)}` : "范围内暂无可见单位" };
+  }
+  if (action.target_mode === "cell" || preview.cell_targeted_attack || skillPathSelection(action)) {
+    return { legal: "选择高亮格", affected: "按落点结算" };
+  }
+
+  // 单体攻击的候选不是一次命中的名单。沿用棋盘当前阶段的合法目标和已选状态。
+  const { targetIds, cellKeys } = currentPreview();
+  const candidates = [...targetIds].map(unitById).filter(visible);
+  const multi = multiUnitSelection(action);
+  const legal = candidates.length
+    ? `${multi ? "可多选" : "选一"} · ${names(candidates)}` : "暂无可见目标";
+  const staged = multi ? stagedMultiTargetIds(action) : [
+    stagedTarget()?.id || stagedUnitPathTargetId(action) || stagedUnitDirectionTargetId(action)
+      || stagedOptionTargetId(action) || stagedCrowFormationTargetId(action),
+  ];
+  const chosen = candidates.filter(unit => staged.includes(unit.id));
+  if (chosen.length) return { legal, affected: `已选 ${chosen.length} 个 · ${names(chosen)}`, target: chosen[0] };
+  const target = !multi && candidates.find(unit => unit.id === state.hoveredUnitId &&
+    (!cellKeys.size || unitOccupiedCells(unit).some(cell => cellKeys.has(positionKey(cell)))));
+  return { legal, affected: target ? `当前指向 · ${target.name}` : "尚未选定", target };
 }
 
-function previewAffectedUnits(action) {
-  if (!action) return [];
-  const ids = new Set(action.preview?.target_unit_ids || []);
-  (action.preview?.cells || []).forEach((cell) => {
-    unitsAtCell(Number(cell.x), Number(cell.y)).forEach((unit) => ids.add(unit.id));
-  });
-  return [...ids].map((id) => unitById(id)).filter(Boolean);
-}
+let forecastHoverId = "";
 
 export function renderActionForecast() {
+  forecastHoverId = state.hoveredUnitId;
   const panel = $("action-forecast");
   if (!panel) return;
   const action = selectedAction();
   if (!action) {
+    paintAttackPreview(null);
     panel.className = "action-forecast is-empty hidden";
     panel.replaceChildren();
     return;
   }
   panel.className = "action-forecast";
   const actor = selectedUnit();
-  const targets = previewAffectedUnits(action);
-  const targetNames = targets.length ? targets.map((unit) => unit.name).join("、") : "选择目标后确认";
-  const mana = actionManaLabel(action) || "不消耗魔力";
+  const { legal, affected, target } = previewAffectedUnits(action);
+  const variant = action.attackVariants?.find(entry => entry.code === stagedAttackVariantCode(action));
+  const attack = action.kind === "attack" ? variant || action : null;
+  const info = attack && describeAttack(attack, actor, target, state.battle?.damage_rule);
+  paintAttackPreview(info, target);
+  const mana = attack ? attackCostText(attack, actor) : actionManaLabel(action) || "不消耗魔力";
   let effect = action.description || "按行动说明结算";
-  if (action.kind === "attack" && actor && targets.length) {
-    const estimates = targets.map((target) => `${target.name} 约 ${trimNumber(estimatedSummaryDamage(actor.stats.attack, target.stats.defense))} 血`);
-    effect = `${estimates.join("；")}（护盾、连锁、免疫和多格命中会改变实际结果）`;
+  if (info) {
+    effect = info.amount ? `${info.name} 约 ${info.amount} 血（面板估算，实际伤害受连锁与特性影响）`
+      : `${info.name} · ${info.result} · ${info.note}`;
+  } else if (variant) {
+    effect = variant.description || variant.name;
   } else if (action.kind === "move") {
     effect = "移动本身不造成伤害；路径上的进入/穿过效果仍会正常触发。";
   }
   const path = stagedMovePath(action);
   const destination = path[path.length - 1];
+  const position = actor?.position;
   const finalPosition = action.kind === "move"
     ? (destination ? `(${destination.x + 1}, ${destination.y + 1})` : "选择路径后显示")
-    : (actor ? `保持在 (${actor.x + 1}, ${actor.y + 1})` : "不改变站位");
+    : (Number.isFinite(position?.x) && Number.isFinite(position?.y)
+      ? `保持在 (${position.x + 1}, ${position.y + 1})` : "不改变站位");
   panel.innerHTML = `
     <strong>${actionLabel(action)}</strong>
     <div class="action-forecast-row"><span>资源消耗</span><span>${mana} · ${actionLimitLabel(action)}</span></div>
-    <div class="action-forecast-row"><span>合法目标</span><span>${targetNames}</span></div>
-    <div class="action-forecast-row"><span>预计效果</span><span>${effect}</span></div>
+    <div class="action-forecast-row"><span>合法目标</span><span>${legal}</span></div>
+    <div class="action-forecast-row"><span>预计效果</span><span>${escapeStatusMarkup(effect)}</span></div>
     <div class="action-forecast-row"><span>最终站位</span><span>${finalPosition}</span></div>
-    <div class="action-forecast-row"><span>影响单位</span><span>${targets.length ? `${targets.length} 个：${targetNames}` : "随当前高亮范围更新"}</span></div>
+    <div class="action-forecast-row"><span>影响单位</span><span>${affected}</span></div>
   `;
 }
 
@@ -1189,6 +1372,7 @@ export function renderBoardOverlays() {
   renderBattleVfx();
   renderBoardAlert();
   renderActionWheel();
+  placeAttackPreview();
 }
 
 export function scheduleBoardOverlayRender() {
@@ -1227,7 +1411,7 @@ function renderUnitHoverCard(unit) {
     `(${cell.x},${cell.y}) ${trimNumber(cell.hp)}/${trimNumber(cell.max_hp)}`).join(" · ");
   return `
     <strong>${unit.name}</strong>
-    <p>${unit.role} · ${unit.attribute} / ${unit.race} · 玩家 ${unit.player_id}</p>
+    <p>${unit.role} · ${unit.attribute} / ${unit.race} · ${battleSeatLabel(unit.player_id, unit)}</p>
     <p>血 ${trimNumber(unit.hp)} / ${trimNumber(unit.max_hp)} · 魔 ${trimNumber(unit.mana)} / ${unit.unbounded_mana ? "∞" : trimNumber(unit.max_mana || unit.base_stats?.mana || unit.stats?.max_mana || unit.stats?.mana || unit.mana)} · 魔力点 ${trimNumber(unit.mana_points || unit.stats?.mana_points || 0)}</p>
     ${cellHealth ? `<p>逐格生命：${cellHealth}</p>` : ""}
     <p>盾 ${unit.total_shields} · 闪 ${unit.dodge_charges} · 攻 ${trimNumber(unit.stats.attack)} / 守 ${trimNumber(unit.stats.defense)}</p>
@@ -1271,6 +1455,7 @@ function restoreHoverFromPointer() {
 }
 
 export function renderHoverCard() {
+  if (state.selectedActionCode && state.hoveredUnitId !== forecastHoverId) renderActionForecast();
   const card = $("hover-card");
   const unit = hoveredUnit();
   const action = !unit ? actionByCode(state.hoveredActionCode) : null;
@@ -1343,9 +1528,23 @@ export function syncAiPreview(previousBattle, nextBattle) {
 export function renderSidebarPanels() {
   const dock = $("battle-right-rail");
   if (!dock) return;
+  const legend = $("battle-team-legend");
+  if (legend) {
+    legend.replaceChildren();
+    for (const team of roomTeamIds(state.room)) {
+      const row = document.createElement("span");
+      const dot = document.createElement("i");
+      dot.className = `dot team-${team}`;
+      const names = (state.room.seats || []).filter(seat => Number(seat.team_id) === team)
+        .map(seat => `${seat.player_id} · ${seat.name || "未命名"}`).join("、");
+      const eliminated = state.battle?.living_teams && !state.battle.living_teams.includes(team);
+      row.append(dot, `${battleTeamLabel(team)}${eliminated ? "（已出局）" : ""}　${names}`);
+      legend.append(row);
+    }
+  }
   const open = !state.rightRailCollapsed;
   const army = state.battle?.army;
-  const hasAnyArmy = Boolean(army?.has_army?.[1] || army?.has_army?.[2]);
+  const hasAnyArmy = Object.values(army?.has_army || {}).some(Boolean);
   const armyTab = dock.querySelector('[data-battle-tab="army"]');
   if (armyTab) {
     armyTab.classList.toggle("hidden", !hasAnyArmy);
@@ -1422,7 +1621,7 @@ export function renderSelectedCard() {
   if (!unit) {
     panel.className = "selected-card is-empty";
     panel.textContent = isGameOver()
-      ? `玩家 ${state.battle?.winner || ""} 已获胜。`
+      ? `${battleWinnerLabel(state.battle, state.room)} 已获胜。`
       : "";
     return;
   }
@@ -1438,22 +1637,21 @@ export function renderSelectedCard() {
   const hpPercent = Math.round(resourceRatio(unit.hp, unit.max_hp) * 100);
   const manaPercent = Math.round(resourceRatio(unit.mana, maxMana) * 100);
   const viewer = viewerTeamId();
-  const sideLabel = viewer == null
-    ? `玩家 ${unit.player_id}`
-    : (unit.player_id === viewer ? "己方" : "对方");
+  const sideLabel = viewer == null ? "" : (unit.player_id === viewer ? "己方 · " : "敌方 · ");
   panel.className = `${unit.id !== state.selectedUnitId ? "selected-card is-inspecting" : "selected-card"} ${sideTone(unit.player_id)}`;
+  panel.dataset.unitId = unit.id;
   panel.innerHTML = `
     <div class="selected-card__head">
       <div class="selected-card__who">
         <strong>${unit.name}</strong>
-        <span>${sideLabel} · 玩家 ${unit.player_id} · ${unit.role} / ${unit.attribute} / ${unit.race}</span>
+        <span>${sideLabel}${battleSeatLabel(unit.player_id, unit)} · ${unit.role} / ${unit.attribute} / ${unit.race}</span>
       </div>
       <span class="hero-level-tag">Lv ${trimNumber(unit.level || 1)}</span>
     </div>
     <div class="selected-card__section">
       <div class="selected-card__meter">
         <span>血</span>
-        <div class="selected-card__bar" aria-hidden="true"><i style="width: ${hpPercent}%"></i></div>
+        <div class="selected-card__bar" aria-hidden="true"><i style="width: var(--hp-live, ${hpPercent}%)"></i></div>
         <b>${trimNumber(unit.hp)} / ${trimNumber(unit.max_hp)}</b>
       </div>
       <div class="selected-card__meter is-mana">
@@ -1502,9 +1700,9 @@ function armyKindGroups(army, teamId) {
     return [{ teamId, kinds: own, own: true }];
   }
   const groups = [];
-  for (const playerId of [1, 2]) {
+  for (const playerId of Object.keys(army?.has_army || {}).map(Number)) {
     const kinds = army?.present_kinds?.[playerId] || [];
-    if (kinds.length) {
+    if (kinds.length || army?.structures?.[playerId]?.length) {
       groups.push({ teamId: playerId, kinds, own: false });
     }
   }
@@ -1525,7 +1723,7 @@ function currentTurnPlayerId(battle) {
   const raw = armyTurn
     ? (battle?.army?.army_turn_player_id ?? battle?.active_player)
     : (battle?.active_player ?? unit?.player_id);
-  return Number(raw) === 2 ? 2 : 1;
+  return Number(raw) || 1;
 }
 
 function currentTurnSubject(battle) {
@@ -1559,8 +1757,9 @@ export function renderBattleTurnBanner() {
   }
   round.textContent = limit > 0 ? `第 ${turnIndex}/${limit} 回合` : `第 ${turnIndex} 回合`;
   const tag = document.createElement("span");
-  tag.className = `battle-turn-banner__player is-player-${playerId}`;
-  tag.textContent = `玩家 ${playerId}`;
+  tag.className = `battle-turn-banner__player team-${playerId}`;
+  const unit = unitById(battle.control_handoff_unit_id || battle.active_turn_unit_id);
+  tag.textContent = battleSeatLabel(playerId, unit);
   const subject = document.createElement("span");
   subject.className = "battle-turn-banner__subject";
   subject.textContent = `的${currentTurnSubject(battle)}回合`;
@@ -1572,7 +1771,7 @@ export function renderArmyOrderBar() {
   if (!panel) return;
   const army = state.battle?.army;
   const teamId = viewerTeamId();
-  const hasAnyArmy = Boolean(army?.has_army?.[1] || army?.has_army?.[2]);
+  const hasAnyArmy = Object.values(army?.has_army || {}).some(Boolean);
   if (!hasAnyArmy) {
     panel.replaceChildren();
     return;
@@ -1612,7 +1811,7 @@ export function renderArmyOrderBar() {
     if (groups.length > 1 || !group.own) {
       const heading = document.createElement("div");
       heading.className = "army-order-panel__side";
-      heading.textContent = `玩家 ${group.teamId}`;
+      heading.textContent = battleTeamLabel(group.teamId);
       panel.append(heading);
     }
     group.kinds.forEach((item) => {
@@ -1787,7 +1986,11 @@ export function renderChainPanel() {
   }
   if (isDamageChoiceMode()) {
     const prompt = state.battle.pending_damage_choice;
-    if (caption) caption.textContent = prompt.kind === "probability_reroll"
+    if (caption) caption.textContent = promptAllocation(prompt)
+      ? allocationHint(promptAllocation(prompt))
+      : isBoardChoice(prompt)
+      ? `${prompt.action_name} · ${boardChoiceHint(prompt)}`
+      : prompt.kind === "probability_reroll"
       ? `${prompt.action_name} 的概率结果是 ${prompt.choice_context?.outcome ?? "?"}。绝境赌徒可接受或重判。`
       : prompt.kind === "hell_dragon_first"
       ? "古龙阵亡：选择第一名己方地狱单位，或放弃献祭。"
@@ -1805,12 +2008,6 @@ export function renderChainPanel() {
       ? "猎人临死可在原格救回一名已破坏的地狱友军，或放弃；猎人仍将延迟回场。"
       : prompt.kind === "attack_swap"
       ? "亚历山大的普攻已完成，请选择一名有合法落点的友军交换位置。"
-      : prompt.kind === "electronic_teleport"
-        ? "电子龙可在本武将回合结束前瞬移到己方单位周围的合法位置，或保持原位。"
-      : prompt.kind === "end_dash"
-        ? "军神轮末可选一条合法六格穿行路线，或原地结束回合。"
-      : prompt.kind === "formation"
-        ? `塞克托鲁的${prompt.action_name}：选择一个在场单位及其相邻合法落点。`
       : prompt.kind === "optional_heal_target"
         ? `${prompt.action_name}：选择一名己方单位回复 ${prompt.damage} 点生命，或放弃。`
       : prompt.kind === "optional_unit_selection"
@@ -1819,10 +2016,6 @@ export function renderChainPanel() {
         ? `${prompt.action_name}：先选择一名合法单位。`
       : prompt.kind === "optional_swap"
         ? "斯巴达克斯受到技能影响；可选一名友军换位，或保持位置。"
-      : prompt.kind === "optional_placement"
-        ? "天崩地裂已结算；可选一名友军搬到斯巴达克斯身边，或放弃。"
-      : prompt.kind === "required_placement"
-        ? `${prompt.action_name}：选择一个合法落点。`
       : prompt.kind === "required_direction"
         ? `${prompt.action_name}：选择一个方向。`
       : prompt.kind === "required_option_selection"
@@ -1980,6 +2173,9 @@ export function renderPostgameSummary() {
 function bpSidePlayerName(teamId, room) {
   const source = state.holdBattleView && state.settlementSeats?.length ? state.settlementSeats : (room?.seats || []);
   const seats = source.filter((seat) => Number(seat.team_id) === Number(teamId) && (seat.occupied || seat.name));
+  if (room?.bp?.individual && seats.length > 1) {
+    return `${battleTeamLabel(teamId)}（${seats.map(seat => seat.name || `席位 ${seat.player_id}`).join("、")}）`;
+  }
   const humans = seats.filter((seat) => !seat.is_ai && seat.name);
   if (humans.length) return humans.map((seat) => seat.name).join("、");
   return seats.find((seat) => seat.name)?.name || "";
@@ -1994,10 +2190,7 @@ export function battleWinnerLabel(battle, room) {
   const source = state.holdBattleView && state.settlementSeats?.length ? state.settlementSeats : (room?.seats || []);
   const seats = source.filter((seat) => Number(seat.team_id) === winner && (seat.occupied || seat.name));
   if (seats.length === 1) return seats[0].name || (seats[0].is_ai ? `AI ${seats[0].player_id}` : seats[0].team_name || "获胜方");
-  if (seats.length > 1) return seats[0].team_name || "获胜方";
-  if (winner === 1) return "红队";
-  if (winner === 2) return "蓝队";
-  return "获胜方";
+  return seats[0]?.team_name || (winner ? battleTeamLabel(winner) : "获胜方");
 }
 
 export function renderGameOverOverlay() {
@@ -2053,10 +2246,11 @@ export function renderRoomActionButtons() {
       && !isGameOver()
       && !isReplayMode()
       && viewerPlayerId() !== null
+      && state.room?.can_surrender !== false
       && state.screen === "battle",
   );
   surrenderBtn.classList.toggle("hidden", !canSurrender);
-  surrenderBtn.disabled = !canSurrender;
+  surrenderBtn.disabled = !canSurrender || Boolean(state.connectionLostAt || state.battleSubmitting);
 }
 
 export function renderTargetCancelButton() {

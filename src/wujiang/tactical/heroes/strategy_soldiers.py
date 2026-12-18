@@ -114,9 +114,7 @@ class ArrowTowerBastionTrait(Trait):
             return
         if source_can_damage_siege_structure(ctx.source, self.owner):
             if ctx.is_skill and not bool(getattr(ctx, "ignore_magic_immunity", False)):
-                ctx.attack_power = max(0.0, float(ctx.attack_power) - 1)
-                if ctx.raw_damage is not None:
-                    ctx.raw_damage = max(0.0, float(ctx.raw_damage) - 1)
+                ctx.adjust_damage_power(-1)
             return
         ctx.cancelled = True
         ctx.reason = f"{self.owner.name} 不受普通攻击破坏，需要火炮一类攻城火力才能摧毁。"

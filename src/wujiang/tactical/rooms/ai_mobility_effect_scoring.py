@@ -181,7 +181,8 @@ class AIMobilityEffectScoring:
             return -30.0
         from wujiang.tactical.heroes.mechanics.fuma import FumaTrapEffect
         effect = FumaTrapEffect(actor.unit_id, actor.player_id, center)
-        score = self.services.reviewed_r16_damage_result(battle, actor, lambda: effect.on_any_turn_end(battle, 3 - actor.player_id))
+        enemy_team = next(team for team in battle.team_ids if team != actor.player_id)
+        score = self.services.reviewed_r16_damage_result(battle, actor, lambda: effect.on_any_turn_end(battle, enemy_team))
         return score - 12.0
 
 

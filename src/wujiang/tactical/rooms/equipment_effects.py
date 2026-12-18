@@ -279,9 +279,14 @@ class EquipmentStatus(StatusEffect):
     def lethal_damage_remaining_hp(self, battle: Battle, ctx: DamageContext) -> float | None:
         if self.owner is None or self.survival_used:
             return None
-        if self.code == "气息之刃" and self.owner.current_hp >= self.owner.max_health:
-            self.survival_used = self.no_more_healing = True
+        if self.code == "气息之刃" and ctx.health_at_hit >= self.owner.max_health:
+            if not ctx.preview_lethal:
+                self.survival_used = self.no_more_healing = True
             return 0.0625
+        if ctx.preview_lethal:
+            if self.code == "命运纽带":
+                ctx.forecast_kill_probability *= 5 / 6
+            return None
         if self.code == "命运纽带" and direct_scoring():
             self.survival_used = self.no_more_healing = True
             ctx.forecast_kill_probability *= 5 / 6

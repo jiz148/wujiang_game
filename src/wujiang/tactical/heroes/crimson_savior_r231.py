@@ -185,7 +185,7 @@ class TrueRedEyeSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("crimson_true_eye", "真红魔眼",
-                         "每本人轮一次，范10单敌；破魔、不可回避，造成目标当前龙火点数的伤害。",
+                         "每本人轮一次，范10单敌；破魔、不可回避，按目标当前龙火点数作为攻结算伤害。",
                          max_uses_per_turn=1, target_mode="enemy")
 
     def direct_unit_target_range(self, battle: Battle, actor: Unit,
@@ -245,8 +245,9 @@ class TrueRedEyeSkill(Skill):
         if target.magic_immunity and not self.ignores_magic_immunity_for_payload(battle, actor, payload):
             return -1000.0
         points = dragon_fire_points(target)
-        return (min(points, target.current_hp) * 115.0 + (55.0 if points >= target.current_hp else 0.0)
-                if points else -1000.0)
+        damage = battle.damage_rule.calculate_damage(points, target.stat("defense"))
+        return (min(damage, target.current_hp) * 115.0 + (55.0 if damage >= target.current_hp else 0.0)
+                if damage > 0 else -1000.0)
 
     def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,
                                   payload: dict[str, Any], targets: list[Unit] | None = None,
@@ -262,8 +263,7 @@ class TrueRedEyeSkill(Skill):
             raise ActionError("真红魔眼目标已离开范围。")
         target = targets[0]
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=0,
-            raw_damage=dragon_fire_points(target), is_skill=True,
+            source=actor, target=target, attack_power=dragon_fire_points(target), is_skill=True,
             ignore_shield=True,
             ignore_magic_immunity=self.ignores_magic_immunity_for_payload(battle, actor, payload),
             cannot_evade=True, action_name=self.name, tags={"skill", self.code, "pierce"},
@@ -614,7 +614,7 @@ class CrimsonReturnField(BattleFieldEffect):
             return None, []
         allies = [unit for unit in battle.player_units(self.source_player_id)
                   if _present(unit)]
-        enemies = [unit for unit in battle.player_units(3 - self.source_player_id)
+        enemies = [unit for unit in battle.enemy_units(self.source_player_id)
                    if _present(unit)]
         if not allies or len(allies) >= len(enemies):
             return None, []

@@ -242,9 +242,9 @@ def _devour_target_cells(battle: Battle, actor: Unit, anchor: Position) -> list[
 
 
 def _devour_cell_value(battle: Battle, actor: Unit, cell: Position) -> float:
-    new_player = 2 if actor.player_id == 1 else 1
+    # The original controller chooses this cell before the transfer resolves.
     victims = battle.effect_units_at_cells([cell])
-    return sum((1.0 if unit.player_id == new_player else -1.3)
+    return sum((1.0 if unit.player_id != actor.player_id else -1.3)
                * min(unit.current_hp, battle.damage_rule.calculate_damage(5, unit.stat("defense"))) * 100
                for unit in victims if unit is not actor and not unit.magic_immunity)
 
@@ -360,7 +360,7 @@ class BeastDeathTrait(Trait):
         selected_cell = battle.optional_position_choice(owner, blast_options,
             action_name="吞噬：选择范内破魔伤害格", kind="required_placement",
             choice_context={"phase": "blast", "target_unit_id": target.unit_id,
-                            "x": x, "y": y})
+                            "x": x, "y": y, "selected_cells": [{"x": x, "y": y}]})
         if selected_cell not in blast_options:
             return
         blast_x, blast_y = (int(part) for part in selected_cell.split(",", 1))

@@ -125,7 +125,7 @@ def _collision_damage(battle: Battle, actor: Unit, queued: QueuedAction) -> None
         if not _present(actor) or not _present(target) or target is actor:
             continue
         battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=0, raw_damage=actor.stat("defense"),
+            source=actor, target=target, attack_power=actor.stat("defense"),
             is_skill=True, action_name="山岗穿人", tags={"skill", "hill_crossing"},
         ))
 
@@ -140,9 +140,12 @@ def _crossing_ai_value(battle: Battle, actor: Unit,
         seen.add(target.unit_id)
         if target.player_id != actor.player_id and target.is_stealthed():
             continue
-        if target.total_shields() > 0 or target.magic_immunity:
+        shielded = target.total_shields() > 0
+        if target.magic_immunity or (shielded and not actor.has_status("巨型飞跃半破魔")):
             continue
-        amount = min(target.current_hp, actor.stat("defense"))
+        power = actor.stat("defense") - int(shielded)
+        damage = battle.damage_rule.calculate_damage(power, target.stat("defense"))
+        amount = min(target.current_hp, target.damage_fraction_after_limits(damage))
         value += amount * (95.0 if target.player_id != actor.player_id else -115.0)
     return value
 
@@ -180,6 +183,8 @@ class HillCrossingTrait(Trait):
             battle.queue_skill_effect_action(
                 actor=owner, display_name="山岗穿人", effect_code="hill_crossing",
                 effect_resolver=_collision_damage, target_units=[target],
+                payload={"attack_power": owner.stat("defense"),
+                         "half_ignore_shield": owner.has_status("巨型飞跃半破魔")},
                 target_cells=[cell], include_cell_units=False,
                 hostile=target.player_id != owner.player_id,
             )

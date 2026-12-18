@@ -198,7 +198,7 @@ class MeteorSwallowSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("meteor_swallow", "秘剑。燕反",
-                         "伤2、单目标破魔且无法回避；费1魔，或每本人轮舍弃一次普通攻击机会免费额外使用一次。",
+                         "按攻2结算，单目标破魔且无法回避；费1魔，或每本人轮舍弃一次普通攻击机会免费额外使用一次。",
                          mana_cost=1, target_mode="enemy")
         self.free_used_turn_number = -1
 
@@ -291,7 +291,7 @@ class MeteorSwallowSkill(Skill):
             return -1000.0
         if target.physical_immunity:
             return -1000.0
-        damage = min(target.current_hp, 2.0)
+        damage = min(target.current_hp, battle.damage_rule.calculate_damage(2, target.stat("defense")))
         free_cost = 75.0 if self.is_free(payload) else 0.0
         return damage * 100.0 + 18.0 * min(1, target.total_shields()) - free_cost - (
             22.0 if not self.is_free(payload) else 0.0)
@@ -321,7 +321,6 @@ class MeteorSwallowSkill(Skill):
             return
         ctx = battle.resolve_damage(DamageContext(
             source=actor, target=target, attack_power=2.0,
-            raw_damage=2.0, raw_damage_was_explicit=True,
             is_skill=False, action_name=self.name, ignore_shield=True,
             cannot_evade=True, tags={"attack", "basic_attack", self.code},
         ))

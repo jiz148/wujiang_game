@@ -21,24 +21,40 @@ const AI_OPTIONS = [
   ["model", "模型"],
 ];
 
+// Requests may complete after logout or a second user signs in on this tab.
+let settingsOwner = null;
+
 export function renderSettings() {
   const panel = $("settings-panel");
   if (!panel) return;
+  const owner = state.authUser;
+  if (settingsOwner !== owner) {
+    settingsOwner = owner;
+    state.settings = null;
+    state.settingsBusy = false;
+    state.settingsError = "";
+    panel.querySelectorAll(".is-busy").forEach((button) => button.classList.remove("is-busy"));
+  }
   const active = state.homeFlow === "settings" && state.screen === "draft" && !state.room;
   panel.classList.toggle("hidden", !active);
-  if (!active) return;
-  if (!state.settings && !state.settingsBusy) {
+  if (!active || !owner) {
+    if (!state.settings) state.settingsError = "";
+    return;
+  }
+  if (!state.settings && !state.settingsBusy && !state.settingsError) {
     state.settingsBusy = true;
-    fetchJson("/api/settings")
+    fetchJson("/api/settings", { timeoutMs: 8000 })
       .then((payload) => {
+        if (owner !== state.authUser) return;
         state.settings = payload;
         state.settingsError = "";
       })
       .catch((error) => {
+        if (owner !== state.authUser) return;
         state.settingsError = error.error || "读取设置失败。";
-        state.settings = state.settings || { replay_recording: "", simple_ai: false };
       })
       .finally(() => {
+        if (owner !== state.authUser) return;
         state.settingsBusy = false;
         render();
       });
@@ -63,10 +79,10 @@ export function renderSettings() {
 
 function paintSegment(selector, current) {
   for (const button of document.querySelectorAll(selector)) {
-    const selected = button.dataset.value === current;
+    const selected = Boolean(state.settings) && button.dataset.value === current;
     button.classList.toggle("primary", selected);
     button.classList.toggle("ghost", !selected);
-    button.disabled = Boolean(state.settingsBusy);
+    button.disabled = !state.settings || Boolean(state.settingsBusy);
   }
 }
 
@@ -119,28 +135,35 @@ function paintAi() {
 }
 
 async function saveSetting(button, unchanged, body) {
-  if (state.settingsBusy || unchanged) return;
+  const owner = state.authUser;
+  if (!owner || owner !== settingsOwner || !state.settings || state.settingsBusy || unchanged) return;
   state.settingsBusy = true;
   button.classList.add("is-busy");
   paintReplay();
   paintChessReplay();
   paintAi();
   try {
-    state.settings = await fetchJson("/api/settings", {
+    const saved = await fetchJson("/api/settings", {
       method: "POST",
       body: JSON.stringify(body),
+      timeoutMs: 8000,
     });
-    state.settingsError = "";
+    if (owner !== state.authUser) return;
+    state.settings = saved;
+    state.settingsError = Object.keys(body).some((key) => saved[key] !== body[key])
+      ? "已保存个人偏好，当前由服务器统一指定该项设置。" : "";
   } catch (error) {
-    state.settingsError = error.error || "保存设置失败。";
+    if (owner === state.authUser) state.settingsError = error.error || "保存设置失败。";
   } finally {
-    state.settingsBusy = false;
-    button.classList.remove("is-busy");
-    paintReplay();
-    paintChessReplay();
-    paintAi();
-    const message = $("settings-message");
-    if (message) message.textContent = state.settingsError || "";
+    if (owner === state.authUser) {
+      state.settingsBusy = false;
+      button.classList.remove("is-busy");
+      paintReplay();
+      paintChessReplay();
+      paintAi();
+      const message = $("settings-message");
+      if (message) message.textContent = state.settingsError || "";
+    }
   }
 }
 

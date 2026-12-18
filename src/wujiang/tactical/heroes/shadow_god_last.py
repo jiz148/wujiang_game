@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, BattleFieldEffect, DamageContext, Position,
+    ActionError, Battle, BattleComponent, BattleFieldEffect, DamageContext, Position,
     QueuedAction, Skill, StatusEffect, Trait, Unit,
 )
 from wujiang.tactical.heroes.common import StatModifierStatus, positions_to_dict
@@ -131,9 +131,11 @@ class ShadowAttackUpSkill(Skill):
 
 class ShadowProbabilitySkill(Skill):
     reacts_to_confirmed_damage = True
+    ai_owned_reaction_only = True
+
     def __init__(self) -> None:
         super().__init__("shadow_probability", "影。终极概率",
-                         "敌方单位实际受伤后随时使用；该次伤害+1；每实际回合首用免费。",
+                         "敌方单位实际受伤后，将该次伤害值提高1，按受击时的守重算并补扣差额。每实际回合首用免费。",
                          timing="instant", mana_cost=1, target_mode="unit")
 
     def mana_cost_for_payload(self, battle: Battle, actor: Unit,
@@ -146,15 +148,16 @@ class ShadowProbabilitySkill(Skill):
 
     def on_battle_damage(self, battle: Battle, ctx: DamageContext) -> None:
         target = ctx.target
-        if (ctx.actual_damage <= 0 or not _present(target)
+        if (ctx.actual_damage <= 0 or ctx.raw_damage_was_explicit or not _present(target)
                 or "shadow_probability_bonus" in ctx.tags
                 or "shadow_probability_event_queued" in ctx.modifier_receipts):
             return
-        reactors = [unit for unit in battle.player_units(3 - target.player_id)
+        reactors = [unit for unit in battle.enemy_units(target.player_id)
                     if _present(unit) and any(getattr(skill, "reacts_to_confirmed_damage", False)
                                               for skill in unit.action_skills())]
         if not reactors:
             return
+        defense = ctx.resolved_defense if ctx.resolved_defense is not None else ctx.defense_override
         ctx.modifier_receipts.add("shadow_probability_event_queued")
         battle.queue_followup_action(QueuedAction(
             action_type="skill_effect", actor_id=target.unit_id,
@@ -163,6 +166,13 @@ class ShadowProbabilitySkill(Skill):
                      "damaged_unit_id": target.unit_id,
                      "damage_source_unit_id": ctx.source.unit_id if ctx.source else None,
                      "original_action_name": ctx.action_name,
+                     "original_is_skill": ctx.is_skill,
+                     "original_from_field": ctx.from_field_effect,
+                     "original_target_cell": ctx.target_cell.to_dict() if ctx.target_cell else None,
+                     "original_hp": ctx.health_at_hit,
+                     "field_hp_loss_multiplier": ctx.field_hp_loss_multiplier,
+                     "damage_power": ctx.attack_power,
+                     "damage_defense": defense if defense is not None else target.stat("defense"),
                      "original_damage": ctx.actual_damage},
             target_unit_ids=[unit.unit_id for unit in reactors],
             source_player_id=target.player_id, hostile=True,
@@ -172,6 +182,8 @@ class ShadowProbabilitySkill(Skill):
                  queued_action: QueuedAction) -> list[Unit]:
         target = battle.units.get(str(queued_action.payload.get("damaged_unit_id") or ""))
         return ([target] if queued_action.payload.get("confirmed_damage_event")
+                and queued_action.payload.get("damage_power") is not None
+                and queued_action.payload.get("damage_defense") is not None
                 and target is not None and _present(target)
                 and target.player_id != actor.player_id
                 and float(queued_action.payload.get("original_damage") or 0) > 0 else [])
@@ -193,30 +205,66 @@ class ShadowProbabilitySkill(Skill):
             return ok, reason
         if payload and payload.get("target_unit_id") not in {unit.unit_id for unit in self.eligible(
                 battle, actor, queued_action)}:
-            return False, "请选择将受伤的敌方单位。"
+            return False, "请选择刚受伤的敌方单位。"
         return True, ""
+
+    @staticmethod
+    def _prepare_increase(battle: Battle, target: Unit, event: dict[str, Any], *,
+                          preview: bool) -> tuple[DamageContext, float, list[BattleComponent]]:
+        # Both amounts belong to one hit, including any per-hit health loss cap.
+        power, defense = event["damage_power"], event["damage_defense"]
+        calculate = battle.damage_rule.calculate_damage
+        before = target.damage_fraction_after_limits(calculate(power, defense))
+        after = target.damage_fraction_after_limits(calculate(power + 1, defense))
+        multiplier = event.get("field_hp_loss_multiplier", 1.0)
+        if multiplier != 1:
+            before = target.damage_fraction_after_limits(before * multiplier)
+            after = target.damage_fraction_after_limits(after * multiplier)
+        cell = event["original_target_cell"]
+        bonus = DamageContext(source=battle.units.get(event["damage_source_unit_id"]),
+                              target=target, attack_power=power + 1, raw_damage=round(max(0.0, after - before), 4),
+                              is_skill=event["original_is_skill"], action_name=event["original_action_name"],
+                              from_field_effect=event["original_from_field"],
+                              target_cell=Position(cell["x"], cell["y"]) if cell else None,
+                              original_hp=event["original_hp"], preview_lethal=preview,
+                              tags={"shadow_probability_bonus"})
+        hp = target.current_hp
+        protectors = []
+        if bonus.raw_damage >= hp > 0:
+            bonus.forecast_kill_probability = 1.0
+            hp, protectors = battle.prepare_lethal_loss(bonus, hp)
+        return bonus, hp, protectors
 
     def react(self, battle: Battle, actor: Unit, payload: dict[str, Any],
               queued_action: QueuedAction) -> None:
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
         if target is None or target not in self.eligible(battle, actor, queued_action):
             return
-        before = target.current_hp
-        target.take_damage_fraction(1.0)
-        extra = round(max(0.0, before - target.current_hp), 4)
+        # Reactions are reconstructed from copies. Multiple reactors amplify the same hit.
+        live = getattr(battle, "_reaction_trait_suppression_action", None)
+        event = queued_action.payload
+        if (live is not None and live.payload.get("confirmed_damage_event")
+                and live.actor_id == target.unit_id
+                and live.payload.get("declaration_id") == event.get("declaration_id")):
+            event = live.payload
+        bonus, hp, protectors = self._prepare_increase(battle, target, event, preview=False)
+        power = event["damage_power"]
+        event["damage_power"] = power + 1
+        target = bonus.target
+        extra = battle.apply_resolved_hp_loss(bonus, hp) if bonus.raw_damage > 0 else 0.0
+        # Complete only the newly activated survival effects, never all on-hit effects.
+        for protector in protectors:
+            protector.on_after_damage(battle, bonus)
         if extra <= 0:
             return
-        original_source = battle.units.get(str(queued_action.payload.get("damage_source_unit_id") or ""))
-        bonus = DamageContext(source=original_source or actor, target=target, attack_power=0,
-                              is_skill=False, action_name=str(queued_action.payload.get("original_action_name") or "受伤"),
-                              raw_damage=extra, actual_damage=extra,
-                              tags={"shadow_probability_bonus"})
         battle.record_damage_summary(bonus, extra)
-        battle.log_public_event(f"{actor.name} 的【影。终极概率】使 {target.name} 本次伤害增加 {extra:g}。",
+        battle.log_public_event(f"{actor.name} 的【影。终极概率】使本次伤害值从 {power:g} 提高到 {power + 1:g}，"
+                                f"{target.name} 额外失去 {extra:g} 点生命。",
                                 source=actor, target=target)
         if not target.alive:
-            target._destroying_source_unit_id = (original_source or actor).unit_id
-            battle.record_defeat_summary(original_source or actor, target, bonus.action_name)
+            target._hell_death_from_damage = bool(bonus.is_skill and not bonus.from_field_effect)
+            battle.record_defeat_summary(bonus.source, target, bonus.action_name)
+            battle.notify_confirmed_destruction(bonus)
             battle.cleanup_dead_units()
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
@@ -229,15 +277,25 @@ class ShadowProbabilitySkill(Skill):
                 "target_unit_ids": [unit.unit_id for unit in targets],
                 "secondary_cells": [], "requires_target": True}
 
-    def ai_reaction_payloads(self, battle: Battle, actor: Unit,
-                             queued_action: QueuedAction,
-                             option: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "chain_react", "unit_id": actor.unit_id, "action_code": self.code,
-                 "target_unit_id": unit.unit_id} for unit in self.eligible(battle, actor, queued_action)]
+    def ai_reaction_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
+        return [{"type": "chain_react", "unit_id": context.actor.unit_id, "action_code": self.code,
+                 "target_unit_id": unit.unit_id}
+                for unit in self.eligible(context.battle, context.actor, context.queued_action)]
+
+    def ai_lightweight_reaction_score(self, battle: Battle, actor: Unit,
+                                      queued_action: QueuedAction, payload: dict[str, Any]) -> float:
+        target = battle.units.get(payload.get("target_unit_id"))
+        if target is None or target not in self.eligible(battle, actor, queued_action):
+            return 0.0
+        bonus, hp, _ = self._prepare_increase(battle, target, queued_action.payload, preview=True)
+        extra = bonus.raw_damage
+        if extra <= 0:
+            return 0.0
+        return 65.0 + (90.0 * bonus.forecast_kill_probability if hp <= extra else 0.0)
 
     def ai_reaction_score(self, context: Any) -> float:
-        target = context.battle.units.get(str(context.payload.get("target_unit_id") or ""))
-        return 65.0 + (90.0 if target and target.current_hp <= 1 else 0.0)
+        return self.ai_lightweight_reaction_score(context.battle, context.actor,
+                                                  context.queued_action, context.payload)
 
 
 class ShadowUltimateOrderStatus(StatusEffect):
@@ -293,7 +351,7 @@ class ShadowUltimateOrderSkill(Skill):
 
 class ShadowChainedAttackTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("被连锁反击", "本人的攻击每被连锁一次，对受击者另排攻减守的破魔伤。")
+        super().__init__("被连锁反击", "本人的攻击每被连锁一次，另对受击者造成破魔伤害，按本人攻减去对方守所得的攻击力结算。")
 
     def on_action_chained(self, battle: Battle, declared_action: QueuedAction,
                           reaction: QueuedAction) -> None:
@@ -318,10 +376,10 @@ class ShadowChainedAttackTrait(Trait):
             target = battle.units.get(unit_id)
             if not _present(target):
                 continue
-            raw = max(0.0, actor.stat("attack") - target.stat("defense"))
-            if raw > 0:
+            power = max(0.0, actor.stat("attack") - target.stat("defense"))
+            if power > 0:
                 battle.resolve_damage(DamageContext(
-                    source=actor, target=target, attack_power=0, raw_damage=raw,
+                    source=actor, target=target, attack_power=power,
                     is_skill=True, ignore_shield=True, action_name="影神连锁反击",
                     tags={"skill", "shadow_chained_attack"},
                 ))

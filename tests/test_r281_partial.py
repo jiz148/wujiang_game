@@ -415,6 +415,9 @@ class R281ConfirmedRules(unittest.TestCase):
         self.assertTrue(skill.can_use(battle, actor)[0])
         self.assertTrue(skill.preview(battle, actor)["choice_after_cast"])
         old_ids = {actor.unit_id, *(unit.unit_id for unit in extra)}
+        for unit in (ally, enemy):
+            unit.max_health = unit.current_hp = 20
+        enemy.base_stats.defense = 5
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": skill.code})
         for _ in range(40):
@@ -431,6 +434,8 @@ class R281ConfirmedRules(unittest.TestCase):
             else:
                 break
         self.assertIsNone(battle.pending_damage_choice)
+        for unit in (ally, enemy):
+            self.assertEqual(unit.current_hp, 20 - battle.damage_rule.calculate_damage(4, unit.stat("defense")))
         remaining = [unit for unit in battle.player_units(1)
                      if unit.hero_code == "excel_r281"]
         self.assertEqual(len(remaining), 1)

@@ -36,6 +36,8 @@ class RoomViewsMixin:
         if action_type == "hell_dragon_return":
             return "古龙满状态复活"
         if action_type == "damage_choice":
+            if "allocation" in payload:
+                return "分配能力"
             if payload.get("target_unit_id"):
                 if "@" in str(payload.get("target_unit_id") or ""):
                     return "剑斗布阵"
@@ -94,20 +96,14 @@ class RoomViewsMixin:
     def _visible_last_action_for_viewer(self, viewer: Optional[PlayerSeat]) -> Optional[dict[str, Any]]:
         if self.last_action_meta is None or self.battle is None:
             return None
-        payload = dict(self.last_action_meta)
-        actor_id = str(payload.get("actor_id") or "")
-        if actor_id:
-            try:
-                actor = self.battle.get_unit(actor_id)
-            except Exception:
-                actor = None
-            if actor is not None and actor.has_status("隐身") and (viewer is None or viewer.team_id != actor.player_id):
-                return None
-        hidden_unit_ids = {
-            unit.unit_id
-            for unit in self.battle.all_units()
-            if unit.has_status("隐身") and (viewer is None or viewer.team_id != unit.player_id)
-        }
+        return self._visible_action_meta(dict(self.last_action_meta), viewer)
+
+
+    def _visible_action_meta(self, payload: dict[str, Any], viewer: Optional[PlayerSeat]) -> Optional[dict[str, Any]]:
+        from wujiang.tactical.rooms.multiplayer import hidden_unit_ids_for_viewer
+        hidden_unit_ids = hidden_unit_ids_for_viewer(self.battle, viewer.team_id if viewer else None)
+        if payload.get("actor_id") in hidden_unit_ids:
+            return None
         payload["target_unit_ids"] = [
             str(unit_id)
             for unit_id in payload.get("target_unit_ids", [])
@@ -172,25 +168,8 @@ class RoomViewsMixin:
             for key, value in self.pending_simulation_action.items()
             if key not in {"payload", "next_due_at"}
         }
-        actor_id = str(payload.get("actor_id") or "")
-        if actor_id:
-            try:
-                actor = self.battle.get_unit(actor_id)
-            except Exception:
-                actor = None
-            if actor is not None and actor.has_status("éšèº«") and (viewer is None or viewer.team_id != actor.player_id):
-                return None
-        hidden_unit_ids = {
-            unit.unit_id
-            for unit in self.battle.all_units()
-            if unit.has_status("éšèº«") and (viewer is None or viewer.team_id != unit.player_id)
-        }
-        payload["target_unit_ids"] = [
-            str(unit_id)
-            for unit_id in payload.get("target_unit_ids", [])
-            if str(unit_id) not in hidden_unit_ids
-        ]
-        return payload
+        return self._visible_action_meta(payload, viewer)
+
 
 
     def _bind_replay_checkpoint(self) -> None:
@@ -204,9 +183,7 @@ class RoomViewsMixin:
         forced = getattr(self, "replay_forced", None)
         if forced in {"off", "actions", "full"}:
             return str(forced)
-        from wujiang.platform.app_settings import replay_recording
-
-        return replay_recording()
+        return self.room_settings.replay_recording
 
 
     def _record_replay_step(self, reason: str) -> None:
@@ -341,6 +318,7 @@ class RoomViewsMixin:
                 "invite_url": self.invite_url(base_url),
                 "host_player_id": self.host_player_id,
                 "owner_user_id": getattr(self, "owner_user_id", None),
+                "team_ids": list(self._team_ids()),
                 "random_roster_size": self.random_roster_size,
                 "bp": self._bp_public_state() if self.mode == "bp" else None,
                 "hero_limit": self.hero_limit,
@@ -349,7 +327,7 @@ class RoomViewsMixin:
                 "board_height": int(getattr(self, "board_height", DEFAULT_BOARD_HEIGHT) or DEFAULT_BOARD_HEIGHT),
                 "turn_timeout_seconds": int(getattr(self, "turn_timeout_seconds", DEFAULT_TURN_TIMEOUT_SECONDS) or 0),
                 "hero_turn_limit": int(getattr(self, "hero_turn_limit", 0) or SKIRMISH_HERO_TURN_LIMIT),
-                "turn_limit_winner": int(getattr(self, "turn_limit_winner", 2) or 2),
+                "turn_limit_winner": self._effective_turn_limit_winner(),
                 "default_ai_difficulty": self.default_ai_difficulty,
                 "occupied_seat_count": occupied_count,
                 "human_seat_count": self.human_seat_count(),
@@ -467,7 +445,6 @@ class RoomViewsMixin:
             battle_state_for_viewer,
             build_postgame_summary,
             copy,
-            default_army_orders,
             hero_lookup,
             heroes_catalog,
             public_launch_context,
@@ -530,8 +507,11 @@ class RoomViewsMixin:
             viewer_name = viewer.name if viewer else None
             heroes_by_code = hero_lookup()
             mode_meta = room_mode_payload(self.mode)
+            teams = self._team_ids()
+            prompt_seat = self._current_prompt_seat() if self.status == "battle" else None
             room_state = {
                 "room_id": self.room_id,
+                "room_settings": self.room_settings.to_public_dict(),
                 "match_id": self.current_match_id,
                 "status": self.status,
                 "mode": mode_meta["code"],
@@ -547,7 +527,11 @@ class RoomViewsMixin:
                 "invite_path": self.invite_path(),
                 "invite_url": self.invite_url(base_url),
                 "host_player_id": self.host_player_id,
+                "team_ids": list(teams),
+                "active_seat_id": prompt_seat.player_id if prompt_seat is not None else None,
+                "can_surrender": self._can_surrender(viewer),
                 "random_roster_size": self.random_roster_size,
+                "max_random_roster_size": len(heroes_by_code) // max(2, len(teams)),
                 "bp": self._bp_public_state(with_rates=True, viewer=viewer) if self.mode == "bp" else None,
                 "hero_limit": self.hero_limit,
                 "army_enabled": bool(getattr(self, "army_enabled", False)),
@@ -555,7 +539,7 @@ class RoomViewsMixin:
                 "board_height": int(getattr(self, "board_height", DEFAULT_BOARD_HEIGHT) or DEFAULT_BOARD_HEIGHT),
                 "turn_timeout_seconds": int(getattr(self, "turn_timeout_seconds", DEFAULT_TURN_TIMEOUT_SECONDS) or 0),
                 "hero_turn_limit": int(getattr(self, "hero_turn_limit", 0) or SKIRMISH_HERO_TURN_LIMIT),
-                "turn_limit_winner": int(getattr(self, "turn_limit_winner", 2) or 2),
+                "turn_limit_winner": self._effective_turn_limit_winner(),
                 "default_ai_difficulty": self.default_ai_difficulty,
                 "seat_count": len(self.seats),
                 "seat_count_min": MIN_ROOM_SEAT_COUNT,
@@ -582,8 +566,7 @@ class RoomViewsMixin:
                 ),
                 "seats": [seat.to_public_dict(heroes_by_code, self.host_player_id) for seat in self.seats.values()],
                 "army_orders": {
-                    1: dict(self.army_orders_by_team.get(1) or default_army_orders()[1]),
-                    2: dict(self.army_orders_by_team.get(2) or default_army_orders()[2]),
+                    team: dict(self.army_orders_by_team.get(team) or {}) for team in teams
                 },
                 "army_kinds": [
                     {"kind": kind, "name": ARMY_KIND_LABELS[kind]}
@@ -641,6 +624,7 @@ class RoomViewsMixin:
         waiting = [seat.name or f"席位 {seat.player_id}" for seat in self.seats.values() if seat.is_human and not seat.ready]
         room_state = {
             "room_id": self.room_id, "match_id": self.current_match_id,
+            "room_settings": self.room_settings.to_public_dict(),
             "status": self.status, "mode": "autochess", "mode_name": "自走棋",
             "mode_description": ROOM_MODES["autochess"]["description"],
             "experience_kind": "autochess", "launch_context": public_launch_context(self),

@@ -199,7 +199,7 @@ class ElectronicFusionShotSkill(Skill):
     def __init__(self, wing_id: str) -> None:
         self.wing_id = wing_id
         super().__init__(f"fusion_piercing_shot__{wing_id}", "电子翼破魔射击",
-                         "永久降低宿主一项能力1，对范3一个实际受体造成固定4破魔伤害。",
+                         "永久降低宿主一项能力1，对范3内一个实际受体按攻4造成破魔伤害。",
                          max_uses_per_turn=1, target_mode="cell")
 
     def available_stats(self, actor: Unit) -> list[str]:
@@ -275,7 +275,7 @@ class ElectronicFusionShotSkill(Skill):
                 "secondary_cells": [], "requires_target": True,
                 "selection": {"mode": "choice_pattern",
                               "choice_prompt": "先选择永久降低的能力，再点击范3内的一名目标。",
-                              "cell_prompt": "点击要承受固定4点破魔伤害的目标格。",
+                              "cell_prompt": "点击要承受破魔伤害的目标格，按攻4结算。",
                               "choices": [
                     {"code": stat, "label": f"{labels[stat]}-1", "patterns": [positions_to_dict([cell]) for cell in cells]}
                     for stat in self.available_stats(actor)]}}

@@ -5,6 +5,7 @@
   const defaults = {sound: false, colorblind: false, motion: "system", combatFeed: true};
   let preferences = {...defaults};
   let audioContext = null;
+  let nextImpactAt = 0;
   let feedbackMatchKey = "";
 
   function readPreferences() {
@@ -69,6 +70,12 @@
       motion.textContent = `动态：${label}`;
       motion.setAttribute("aria-pressed", String(reducedMotion()));
     }
+    for (const [id, source] of [["settings-sound", sound], ["settings-motion", motion], ["settings-contrast", colorblind]]) {
+      const control = byId(id);
+      if (!control || !source) continue;
+      control.textContent = source.textContent;
+      if (source !== motion) control.setAttribute("aria-pressed", String(source === sound ? preferences.sound : preferences.colorblind));
+    }
   }
 
   function initialize() {
@@ -93,7 +100,7 @@
     return {...preferences};
   }
 
-  function playBufferedNoise(ctx, start, duration, peak) {
+  function playBufferedNoise(ctx, start, duration, peak, cutoff = 480, attack = 0.018) {
     const sampleRate = ctx.sampleRate || 44100;
     const count = Math.max(1, Math.floor(sampleRate * duration));
     const buffer = ctx.createBuffer(1, count, sampleRate);
@@ -106,9 +113,9 @@
     const gain = ctx.createGain();
     source.buffer = buffer;
     filter.type = "lowpass";
-    filter.frequency.setValueAtTime(480, start);
+    filter.frequency.setValueAtTime(cutoff, start);
     gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(peak, start + 0.018);
+    gain.gain.exponentialRampToValueAtTime(peak, start + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
     source.connect(filter);
     filter.connect(gain);
@@ -147,20 +154,53 @@
     playBufferedNoise(ctx, boomAt, 0.3, 0.055);
   }
 
-  function playCue(kind) {
-    if (!preferences.sound) return;
+  function impact(strength) {
+    if (!Number.isFinite(strength) || strength <= 0 || global.document?.hidden) return;
+    playCue("impact", Math.sqrt(Math.min(1, strength)));
+  }
+
+  function playImpactCue(ctx, now, weight) {
+    // 同一批范围伤害共用一次落点声。音频时钟暂停期间不积压命中。
+    if (ctx.state === "suspended" || now < nextImpactAt) return;
+    nextImpactAt = now + 0.09;
+    const body = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const peak = 0.043 + 0.045 * weight;
+    const end = now + 0.085 + 0.06 * weight;
+    body.type = "triangle";
+    body.frequency.setValueAtTime(245 - 72 * weight, now);
+    body.frequency.exponentialRampToValueAtTime(108 - 48 * weight, now + 0.04 + 0.025 * weight);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(peak, now + 0.003);
+    gain.gain.exponentialRampToValueAtTime(peak * 0.36, now + 0.018 + 0.012 * weight);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
+    body.connect(gain);
+    gain.connect(ctx.destination);
+    body.start(now);
+    body.stop(end + 0.005);
+    // 高频只保留在起音，重击稍低沉、衰减稍慢。
+    playBufferedNoise(ctx, now, 0.035 + 0.025 * weight, 0.04 + 0.04 * weight, 3300 - 1300 * weight, 0.002);
+  }
+
+  function playCue(kind, weight = 0) {
+    // 普通攻击的文字在出招时显示，声音等确认命中后由 impact 触发。
+    if (!preferences.sound || kind === "attack") return;
     const AudioCtor = global.AudioContext || global.webkitAudioContext;
     if (!AudioCtor) return;
     try {
       audioContext = audioContext || new AudioCtor();
-      if (audioContext.state === "suspended") audioContext.resume?.();
-      const oscillator = audioContext.createOscillator();
-      const gain = audioContext.createGain();
+      if (audioContext.state === "suspended") audioContext.resume?.()?.catch?.(() => {});
       const now = audioContext.currentTime;
+      if (kind === "impact") {
+        playImpactCue(audioContext, now, weight);
+        return;
+      }
       if (kind === "cannon") {
         playCannonCue(audioContext, now);
         return;
       }
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
       if (kind === "tower") {
         oscillator.type = "triangle";
         oscillator.frequency.setValueAtTime(640, now);
@@ -175,14 +215,17 @@
         return;
       }
       const tones = {
-        ready: [520, 0.08], attack: [180, 0.07], defense: [740, 0.1], chain: [420, 0.12], death: [120, 0.18], victory: [660, 0.28], defeat: [150, 0.28], skill: [520, 0.1],
+        tap: [680, 0.045], confirm: [380, 0.105],
+        ready: [520, 0.08], defense: [740, 0.1], chain: [420, 0.12], death: [120, 0.18], victory: [660, 0.28], defeat: [150, 0.28], skill: [520, 0.1],
       };
       const [frequency, duration] = tones[kind] || tones.skill;
       oscillator.type = kind === "death" || kind === "defeat" ? "sawtooth" : "sine";
       oscillator.frequency.setValueAtTime(frequency, now);
+      const uiSound = kind === "tap" || kind === "confirm";
+      if (uiSound) oscillator.frequency.exponentialRampToValueAtTime(kind === "tap" ? 405 : 570, now + duration);
       if (kind === "victory") oscillator.frequency.exponentialRampToValueAtTime(990, now + duration);
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.055, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(uiSound ? 0.024 : 0.055, now + (uiSound ? 0.004 : 0.015));
       gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
       oscillator.connect(gain);
       gain.connect(audioContext.destination);
@@ -222,7 +265,12 @@
       const item = global.document.createElement("div");
       item.className = `combat-feedback-item is-${kind}`;
       item.dataset.feedbackKind = kind;
-      item.innerHTML = `<span class="combat-feedback-icon" aria-hidden="true"></span><strong>${text}</strong>`;
+      const icon = global.document.createElement("span");
+      icon.className = "combat-feedback-icon";
+      icon.setAttribute("aria-hidden", "true");
+      const label = global.document.createElement("strong");
+      label.textContent = text;
+      item.append(icon, label);
       feed.prepend(item);
       while (feed.children.length > 3) feed.lastElementChild?.remove();
     }
@@ -245,13 +293,15 @@
     if (replayMode) return;
     events.forEach((event) => {
       if (event.kind === "defense") {
-        pushFeedback("defense", defenseLabel(event.defense_reason), "defense");
+        pushFeedback("defense", event.caption || defenseLabel(event.defense_reason), "defense");
       } else if (event.kind === "attack") {
         const sound = event.metadata?.sound || "attack";
         const actionName = event.display_name || "攻击";
-        pushFeedback("attack", `${unitName(battle, event.actor_id)} 发动${actionName}`, sound);
+        pushFeedback("attack", event.caption || `${unitName(battle, event.actor_id)} 发动${actionName}`, sound);
       } else if (event.kind === "skill") {
-        pushFeedback("skill", `${unitName(battle, event.actor_id)} 使用 ${event.display_name || "技能"}`, "skill");
+        pushFeedback("skill", event.caption || `${unitName(battle, event.actor_id)} 使用 ${event.display_name || "技能"}`, "skill");
+      } else if (event.kind === "move" && event.caption) {
+        pushFeedback("move", event.caption, "tap");
       }
     });
     if (!previousBattle) return;
@@ -279,8 +329,10 @@
   global.WujiangBattleFeedback = Object.freeze({
     clear: clearFeedback,
     consume,
+    impact,
     initialize,
     preferences: () => ({...preferences}),
+    tap: (confirm = false) => playCue(confirm ? "confirm" : "tap"),
     reducedMotion,
     renderPreferences,
     toggle,

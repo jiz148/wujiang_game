@@ -16,7 +16,10 @@ const DEFAULT_SCREEN = "draft";
 // 重开时无从还原是哪一个——地址栏因此必须写玩家实际所在的去处，而不是容器名。
 // 这也是先前那个 bug 的根源：旧的 screenHash() 把 menu 也写成 `#draft`，
 // 于是主菜单会在地址栏留下 `#draft`，下次打开就直接跳进内层，退不回菜单。
-export const FLOWS = ["campaign", "skirmish", "library", "settings"];
+// 只控制前端入口与旧书签。战役存档、房间和服务端接口保持不变。
+export const CAMPAIGN_ENABLED = false;
+export const FLOWS = ["campaign", "skirmish", "library", "settings"]
+  .filter(name => name !== "campaign" || CAMPAIGN_ENABLED);
 
 // 左上角写的是"你在哪"。此前它恒为「武将」，于是战役和遭遇战顶着同一个标题，
 // 而这两条路线除了共用一个外壳之外没有任何关系。
@@ -30,6 +33,7 @@ const ROUTE_TITLES = {
 export function routeTitle(screen = state.screen, flow = state.homeFlow) {
   if (screen === "battle") return "战场";
   if (screen === "autochess") return "自走棋战场";
+  if (screen === "draft" && flow === "skirmish" && state.room?.status === "bp") return "BP 禁选";
   if (screen === "draft") return ROUTE_TITLES[flow] || "武将";
   return "武将";
 }

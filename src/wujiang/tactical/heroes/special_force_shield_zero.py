@@ -64,19 +64,23 @@ class ShieldZeroEnergyField(BattleFieldEffect):
             ctx.cancelled = True
             ctx.reason = f"{ctx.target.name} 的能源盾无效化了单体指向技能。"
 
-    def _single_target_blocked(self, battle: Battle, target: Unit,
-                               source: Unit | None) -> bool:
+    @staticmethod
+    def _enemy_single_target_skill(battle: Battle, target: Unit, source: Unit | None) -> bool:
         queued = battle.resolving_action
-        if (not self.protects(battle, target) or source is None
-                or source.player_id == target.player_id or queued is None
+        if (source is None or source.player_id == target.player_id or queued is None
                 or queued.action_type != "skill" or len(queued.target_unit_ids) != 1
                 or queued.payload.get("target_unit_id") != target.unit_id):
             return False
         skill = source.skill_map().get(str(queued.payload.get("skill_code") or ""))
-        if skill is None or skill.target_mode not in {"unit", "enemy", "ally"}:
+        return skill is not None and skill.target_mode in {"unit", "enemy", "ally"}
+
+    def _single_target_blocked(self, battle: Battle, target: Unit,
+                               source: Unit | None) -> bool:
+        if not self._enemy_single_target_skill(battle, target, source) or not self.protects(battle, target):
             return False
         if direct_scoring() or getattr(battle, "_ai_probe_active", False):
             return False
+        queued = battle.resolving_action
         key = (str(queued.payload.get("declaration_id") or ""), target.unit_id)
         if key not in self.single_skill_outcomes:
             self.single_skill_outcomes[key] = battle.roll_chance(
@@ -90,13 +94,21 @@ class ShieldZeroEnergyField(BattleFieldEffect):
             ctx.cancelled = True
             ctx.reason = f"{ctx.target.name} 的能源盾无效化了单体指向技能。"
 
+    def on_after_damage_modifiers(self, battle: Battle, ctx: DamageContext) -> None:
+        if self.protects(battle, ctx.target):
+            ctx.adjust_damage_power(-1)
+
     def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
-        if not self.protects(battle, ctx.target) or ctx.raw_damage is None:
+        if not ctx.raw_damage or not self.protects(battle, ctx.target):
             return
-        ctx.raw_damage = max(0.0, ctx.raw_damage - 1.0)
-        if ctx.raw_damage > 0:
-            ctx.complete_block_chance = 1 - (1 - ctx.complete_block_chance) * 0.5
-            ctx.complete_block_label = "能源盾伤害无效判定"
+        # Live single-target cancellation already rolled at declaration. A probe
+        # skips that roll, so only the surviving two thirds reach the damage coin.
+        survival = 0.5
+        if ((direct_scoring() or getattr(battle, "_ai_probe_active", False))
+                and self._enemy_single_target_skill(battle, ctx.target, ctx.source)):
+            survival *= 2 / 3
+        ctx.complete_block_chance = 1 - (1 - ctx.complete_block_chance) * survival
+        ctx.complete_block_label = "能源盾伤害无效判定"
 
 
 class ShieldZeroEnergyShield(Skill):

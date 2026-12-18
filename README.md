@@ -39,7 +39,7 @@ The two game domains must not import each other. See [docs/架构分层说明.md
 ## Windows Helpers
 
 - [scripts/start_windows_server.ps1](/C:/Users/jiz14/TeamGH/wujiang_game/scripts/start_windows_server.ps1)
-  - Defaults to a temporary public Cloudflare Quick Tunnel for internet testing, automatically downloads `cloudflared` into `tools/cloudflared/` when needed, and opens the public homepage link in your browser.
+  - Defaults to a temporary Cloudflare Quick Tunnel and downloads `cloudflared` into `tools/cloudflared/` when needed. The host plays at `http://127.0.0.1:8000/`. Wait for `Public link verified` before sending the copied public URL or a room invitation. Keep the launcher window open.
   - You can force LAN/manual mode with `-LanOnly`.
 - [scripts/open_firewall_port.ps1](/C:/Users/jiz14/TeamGH/wujiang_game/scripts/open_firewall_port.ps1)
   - Opens or removes an inbound TCP firewall rule for the selected port.

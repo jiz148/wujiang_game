@@ -35,10 +35,11 @@ class ManaGuardAudit(ManaMessengerAudit):
         battle.perform_action(drain)
         self.settle(battle)
         self.assertEqual(actor.current_mana, 3)
-        damage = dict(type='skill', unit_id=enemy.unit_id, skill_code='raider_dust_claw', target_unit_id=actor.unit_id)
+        damage = dict(type='skill', unit_id=enemy.unit_id, skill_code='raider_dust_claw',
+                      cells=[{'x': 5, 'y': 5}, {'x': 4, 'y': 5}])
         battle.perform_action(damage)
         self.settle(battle)
-        self.assertEqual(actor.current_hp, 10)
+        self.assertEqual(actor.current_hp, 11)
         battle.perform_action({'type': 'end_turn'})
         self.settle(battle)
         battle.perform_action(dict(type='skill', unit_id=ally.unit_id, skill_code='defend_twice',
@@ -136,7 +137,7 @@ class ManaGuardAudit(ManaMessengerAudit):
         self.assertEqual(actor.stat('defense'), base + 2)
         free_before = free.current_mana
         battle.perform_action(dict(type='skill', unit_id=free.unit_id, skill_code='raider_dust_claw',
-                                   target_unit_id=actor.unit_id))
+                                   cells=[{'x': 5, 'y': 5}, {'x': 4, 'y': 5}]))
         self.settle(battle)
         self.assertEqual((free.current_mana, actor.stat('defense')), (free_before, base + 2))
         battle.perform_action({'type': 'end_turn'})

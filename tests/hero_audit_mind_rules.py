@@ -52,7 +52,7 @@ class MindRules(MindSuppressionAudit):
         self.assertFalse(witness.has_status('精神压制'))
         battle.perform_action({'type': 'skill', 'unit_id': actor.unit_id, 'skill_code': 'mental_burst'})
         self.settle(battle)
-        self.assertEqual((friend.current_hp, victim.current_hp, witness.current_hp), (4, 4, 8))
+        self.assertEqual((friend.current_hp, victim.current_hp, witness.current_hp), (7.5, 7.5, 8))
         battle.perform_action({'type': 'end_turn'})
         self.settle(battle)
         self.assertIs(battle.current_turn_unit(), witness)

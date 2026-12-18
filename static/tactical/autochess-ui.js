@@ -1,12 +1,17 @@
 // Auto chess preparation, standings and read-only battle observation.
+import { bindDeploymentDrag } from './deployment-drag.js';
+import { confirmDialog } from '../core/dialog.js';
 import { $ } from '../core/dom.js';
+import { applyBoardCamera, resetBoardZoom, setBoardZoom } from '../core/events.js';
 import { fetchJson } from '../core/net.js';
 import { render } from '../core/render.js';
 import { state } from '../core/state.js';
 import { setScreen } from '../core/ui.js';
-import { bindHeroHover, hideHeroHover, renderHeroDetails } from './hero-hover.js';
+import { bindHeroHover, hideHeroHover, renderHeroDetails, showHeroHover } from './hero-hover.js';
 import { applyRoomPayload, setRoomChessBattleSpeed } from './room-api.js';
 import { chessEffectTiming } from './spectator-timing.js';
+import { clearCombatCues, combatLosses, describeCombatAction, showCombatAction, showCombatLosses } from './combat-cues.js';
+import { attackWindup, chessHealth } from './combat-impact.js';
 import { manaDisplayClass, manaPipsMarkup, trimNumber } from './vfx.js';
 
 let selectedPieceId = '';
@@ -19,6 +24,31 @@ let messageRound = 0;
 let serverClockOffset = 0;
 let lastServerTimestamp = 0;
 let lastChessPanelKey = '';
+let chessViewerKey = '';
+let lastPhase = '';
+let pendingAction = null;
+let chessDock = 'pack';
+let logMatchKey = '';
+let leftDockOpen = true;
+let rightDockOpen = true;
+let pieceView = 'card';
+const compactLayout = globalThis.matchMedia?.('(max-width: 980px)');
+const touchLayout = globalThis.matchMedia?.('(hover: none) and (pointer: coarse)');
+const splitShop = () => Boolean(compactLayout?.matches || touchLayout?.matches);
+let shopPreview = null;
+// 窄屏只覆盖一边，回到桌面后恢复此前的双栏开合状态。
+let compactDock = '';
+
+function dockOpen(side) {
+  if (compactLayout?.matches) return compactDock === side;
+  return side === 'left' ? leftDockOpen : rightDockOpen;
+}
+
+function setDockOpen(side, open) {
+  if (compactLayout?.matches) compactDock = open ? side : '';
+  else if (side === 'left') leftDockOpen = open;
+  else rightDockOpen = open;
+}
 
 function chessPanelRenderKey(chess) {
   // Receiving another board's action should not rebuild the watched board.
@@ -31,7 +61,7 @@ function chessPanelRenderKey(chess) {
     const matches = chess.matches || [];
     const watched = matches.find((match) => match.left === focus?.seat_id || match.right === focus?.seat_id) || matches[0];
     const mine = matches.find((match) => match.left === me?.seat_id || match.right === me?.seat_id);
-    const record = chessDock === 'log' && rightDockOpen
+    const record = chessDock === 'log' && dockOpen('right')
       ? matches.find((match) => `${match.left}:${match.right}:${match.index ?? 0}` === logMatchKey) || mine || matches[0]
       : null;
     visible = {...chess, version: 0,
@@ -40,8 +70,8 @@ function chessPanelRenderKey(chess) {
   return JSON.stringify([
     {...state.room, autochess: {...visible, server_time: 0}},
     selectedPieceId, selectedHeroCode, selectedMatchIndex, watchSeatId,
-    actionMessage, actionError, messageRound, chessDock, logMatchKey,
-    leftDockOpen, rightDockOpen, pieceView,
+    actionMessage, actionError, messageRound, chessDock, logMatchKey, splitShop(), shopPreview,
+    dockOpen('left'), dockOpen('right'), pieceView, Boolean(state.connectionLostAt || state.reconcilingAction),
   ]);
 }
 
@@ -92,6 +122,7 @@ function battleUnitHover(unit, preview) {
 }
 
 function chessActionText(event) {
+  if (event.kind === 'move' || event.kind === 'defense') return describeCombatAction(event).text;
   const actor = event.actor_name || '战场效果';
   const targets = [...new Set(event.target_names || [])].join('、');
   const cells = event.target_cells || [];
@@ -280,6 +311,7 @@ function renderStatus(chess, me) {
   const rowB = node('div', 'chess-status__row');
   const phase = node('span', `chess-phase${preparing ? ' is-prep' : ''}${fighting ? ' is-battle' : ''}${chess.phase === 'finished' ? ' is-done' : ''}`,
     preparing ? '准备阶段' : fighting ? '交战阶段' : chess.phase === 'finished' ? '结束' : '等待');
+  if (chess.round) rowA.append(node('span', 'chess-status__round', `第 ${chess.round} 回合`));
   rowA.append(phase);
   if (me && chess.phase !== 'lobby') {
     const gold = statPill('gold', me.gold);
@@ -290,9 +322,12 @@ function renderStatus(chess, me) {
     rowA.append(gold);
     rowA.append(statPill('health', me.health));
     const field = node('span', 'chess-status__field');
-    field.innerHTML = `当前上场 <b>${me.budget_used}</b><span>/</span><b>${me.budget}</b>`;
+    field.innerHTML = `等级预算 <b>${me.budget_used}</b><span>/</span><b>${me.budget}</b>`;
+    field.title = '已上场武将的等级总和 / 当前等级预算上限';
     rowB.append(field);
-    rowB.append(node('span', 'chess-status__field', `${me.level}级 · 现有阵容按预算可上 ${me.roster_capacity ?? 0} 人${me.next_roster_capacity == null ? '' : ` · 下一级 ${me.next_roster_capacity} 人`}`));
+    const capacity = node('span', 'chess-status__field', `${me.level}级 · 可上 ${me.roster_capacity ?? 0} 人${me.next_roster_capacity == null ? '' : ` · 下级 ${me.next_roster_capacity} 人`}`);
+    capacity.title = '按已拥有武将的等级从低到高，计算预算内能上场的人数';
+    rowB.append(capacity);
   }
   if (chess.phase === 'preparation' || chess.phase === 'battle') rowB.append(battleSpeedControl());
   facts.append(rowA);
@@ -348,28 +383,150 @@ function renderStandings(chess) {
   return section;
 }
 
+function shopOffer(chess, me, entry) {
+  const pieces = me.pieces || [];
+  const matching = pieces.filter((piece) => piece.code === entry.code);
+  const target = matching.find((piece) => piece.id === selectedPieceId)
+    || matching.sort((a, b) => Number(a.x === null) - Number(b.x === null) || b.star - a.star)[0];
+  const benchFull = !target && pieces.filter((piece) => piece.x === null).length >= (chess.config.bench_capacity ?? 8);
+  const reason = chess.phase === 'preparation' && me.ready ? '已确认备战'
+    : state.connectionLostAt || state.reconcilingAction ? '等待重连'
+    : benchFull ? '后备席已满' : me.gold < entry.cost ? `还差${entry.cost - me.gold}金` : '';
+  const hero = chess.hero_previews?.[entry.code];
+  const fielded = target?.x != null;
+  const action = target ? '强化' : '购买';
+  const star = Number(target?.star || 1);
+  const change = target
+    ? `${fielded ? '场上' : '后备席'} ★${star}${star < 3 ? ' → ★' + (star + 1) : ''} · ${chess.phase === 'battle' ? '下回合' : ''}可选一项能力 +1`
+    : '买入后进入后备席';
+  // 预算和羁绊只计上阵武将。即使后备席已满，强化也不会新增棋子。
+  const used = Number(me.budget_used);
+  const projected = used + Number(entry.level);
+  const budget = fielded ? `强化后预算不变 · ${used}/${me.budget}`
+    : `${chess.phase === 'battle' ? '下回合' : ''}上阵预算 ${used} → ${projected}/${me.budget}`
+      + (projected > me.budget ? ` · 还差 ${projected - me.budget} 点` : '');
+  const links = (hero?.synergies || []).map((synergy) => {
+    const {count} = currentSynergy(synergy, me.synergies);
+    const after = count + (fielded ? 0 : 1);
+    const threshold = count < 3 ? 3 : 6;
+    const tier = after >= 6 ? 2 : after >= 3 ? 1 : 0;
+    const progress = `${count}${fielded ? '' : '→' + after}${count < 6 ? '/' + threshold : '人'}`;
+    return {...synergy, progress, tier, unlock: count < threshold && after >= threshold};
+  });
+  return {entry, hero, target, action, reason, change, budget, fielded, links,
+    round: chess.round, short: !fielded && projected > me.budget};
+}
+
+function shopPurchaseButton({entry, action, target, reason, round}) {
+  const buy = button('', 'buy', {slot: entry.slot, offer: entry.code, round, ...(target ? {pieceId: target.id} : {})}, Boolean(reason));
+  buy.className = 'chess-block__buy';
+  buy.setAttribute('aria-label', [action + entry.name, `${entry.cost}金`, reason].filter(Boolean).join('，'));
+  if (splitShop()) {
+    buy.append(node('strong', '', `${entry.cost}金`), node('small', reason ? 'chess-buy-reason' : '', reason || action));
+    if (target) buy.classList.add('is-upgrade');
+  } else {
+    buy.append(node('strong', '', entry.name), node('small', '', `${entry.level}级 · ${entry.cost}金`));
+  }
+  return buy;
+}
+
+function shopHover(offer) {
+  const {hero, entry, target, action, change, budget, links, fielded} = offer;
+  const progress = links.map((link) => `${link.name} ${link.progress}${link.unlock ? ' 激活' : ''}`).join(' · ');
+  return {...withPieceGrowth(hero, target),
+    current_state: `${action} ${entry.cost}金 · ${change}。${budget}`,
+    active_synergies: [progress && `${fielded ? '当前' : '上阵后'} ${progress}`,
+      ...links.filter((link) => link.tier).map((link) => link.tier === 2 ? link.second : link.first)]};
+}
+
+function renderShopPreview(offer, available) {
+  const {entry, hero, target, change, budget, fielded, links} = offer;
+  const sheet = node('section', 'chess-shop-preview');
+  sheet.setAttribute('aria-label', entry.name + '购买预览');
+  const scroll = node('div', 'chess-shop-preview__scroll');
+  scroll.dataset.slot = String(entry.slot);
+  scroll.tabIndex = 0;
+  const header = node('div', 'chess-shop-preview__head');
+  header.id = 'chess-preview-title';
+  scroll.setAttribute('aria-labelledby', header.id);
+  const position = available.indexOf(entry);
+  header.append(node('strong', '', entry.name), node('span', '', `${entry.level}级 · ${position + 1}/${available.length}`));
+  header.setAttribute('role', 'status');
+  const cost = node('div', 'chess-shop-impact');
+  cost.append(node('strong', '', change), node('span', '', budget));
+  if (offer.short) cost.classList.add('is-short');
+  scroll.append(cost);
+  if (links.length) {
+    scroll.append(node('div', 'chess-shop-caption', fielded ? '当前场上羁绊' : '上阵后羁绊'));
+    const row = node('div', 'chess-shop-links');
+    for (const link of links) {
+      const chip = node('div', link.tier ? 'is-on' : '');
+      chip.append(node('span', '', link.name), node('b', '', link.progress));
+      if (link.unlock) chip.append(node('em', '', '激活'));
+      row.append(chip);
+    }
+    scroll.append(row);
+  }
+  const profile = node('div', 'chess-shop-profile');
+  if (hero) {
+    renderHeroDetails(profile, {...hero, upgrades: target?.upgrades});
+    scroll.append(profile);
+  } else {
+    scroll.append(node('p', 'meta-note', '暂无武将资料。'));
+  }
+  for (const link of links) {
+    const effect = node('div', 'chess-shop-effect');
+    effect.append(node('strong', '', link.name + ' · ' + link.category_name),
+      node('span', link.tier === 1 ? 'is-on' : '', `3人　${link.first}`),
+      node('span', link.tier === 2 ? 'is-on' : '', `6人　${link.second}`));
+    scroll.append(effect);
+  }
+  const bar = node('div', 'chess-shop-preview__bar');
+  bar.append(button('返回商店', 'shop-back'));
+  for (const delta of [-1, 1]) {
+    const next = available[(position + delta + available.length) % available.length];
+    const nav = button(delta < 0 ? '‹' : '›', 'shop-preview', {slot: next.slot, offer: next.code, delta}, available.length < 2);
+    nav.setAttribute('aria-label', delta < 0 ? '上一名武将' : '下一名武将');
+    bar.append(nav);
+  }
+  bar.append(shopPurchaseButton(offer));
+  sheet.append(header, scroll, bar);
+  return sheet;
+}
+
 function renderShop(chess, me, locked) {
+  if (shopPreview) {
+    const available = me.shop.filter((entry) => entry.code);
+    const entry = available.find((entry) => entry.slot === shopPreview.slot);
+    return renderShopPreview(shopOffer(chess, me, entry), available);
+  }
   const section = node('section', 'autochess-shop');
   const rules = node('details', 'chess-shop-rules');
   rules.append(node('summary', '', '商店抽取规则'),
     node('p', 'meta-note', `武将价格随原生等级加速上涨（1/2/3/5/7…30金）；五个商店格抽到已拥有武将的机会依次为 ${(me.owned_shop_slot_chances || []).map(chance => `${Math.round(Number(chance) * 100)}%`).join('、')}`));
+  rules.append(node('p', 'meta-note', '红莲魔。盖泽尔暂时不会出现在自走棋商店。'));
   section.append(rules);
-  section.append(node('p', 'meta-note', '特殊说明：红莲魔。盖泽尔暂时不会出现在自走棋商店。'));
   const list = node('div', 'chess-shop-list');
   (me.shop || []).forEach((entry) => {
     if (!entry.code) {
       list.append(node('div', 'chess-block is-empty', '已售出'));
       return;
     }
-    const hero = chess.hero_previews?.[entry.code];
-    const matching = (me.pieces || []).filter((piece) => piece.code === entry.code);
-    const selected = matching.find((piece) => piece.id === selectedPieceId);
-    const target = selected || matching.sort((left, right) => Number(left.x === null) - Number(right.x === null) || right.star - left.star)[0];
-    const benchFull = !target && (me.pieces || []).filter((piece) => piece.x === null).length >= (chess.config.bench_capacity || 8);
+    const offer = shopOffer(chess, me, entry);
+    const {hero, target, reason} = offer;
     const item = node('div', 'chess-block');
-    const buy = button('', 'buy', {slot: entry.slot, ...(target ? {pieceId: target.id} : {})}, locked || me.gold < entry.cost || benchFull);
-    buy.className = 'chess-block__buy';
-    buy.append(node('strong', '', entry.name), node('small', '', `${entry.level}级 · ${entry.cost}金`));
+    const buy = shopPurchaseButton(offer);
+    if (splitShop()) {
+      item.classList.add('is-split');
+      const info = button('', 'shop-preview', {slot: entry.slot, offer: entry.code});
+      info.className = 'chess-block__info';
+      info.setAttribute('aria-label', `查看${entry.name}详情，${entry.level}级`);
+      const tags = [hero?.role, hero?.attribute, hero?.race].filter(Boolean);
+      info.append(node('strong', '', entry.name), node('small', '', [`${entry.level}级`, ...tags].join(' · ')));
+      item.append(info, buy);
+      list.append(item);
+      return;
+    }
     item.append(buy);
     const categories = node('div', 'chess-shop-categories');
     for (const [index, category] of ['role', 'attribute', 'race'].entries()) {
@@ -383,8 +540,20 @@ function renderShop(chess, me, locked) {
       categories.append(label);
     }
     item.append(categories);
-    if (matching.length) item.append(node('em', 'chess-upgrade-tag', '可升级'));
-    if (hero) bindHeroHover(item, withPieceGrowth(hero, target, me.synergies));
+    if (reason) categories.append(node('span', 'chess-buy-reason', reason));
+    else if (target) item.append(node('em', 'chess-upgrade-tag', '可强化'));
+    if (hero) {
+      const preview = shopHover(offer);
+      bindHeroHover(item, preview);
+      if (buy.disabled) {
+        item.tabIndex = 0;
+        item.setAttribute('role', 'group');
+        item.setAttribute('aria-label', `${entry.name}，${entry.cost}金，${reason}`);
+      } else {
+        buy.addEventListener('focus', () => showHeroHover(preview, item));
+        buy.addEventListener('blur', () => hideHeroHover(item));
+      }
+    }
     list.append(item);
   });
   section.append(list);
@@ -484,7 +653,8 @@ function renderPieces(chess, me, locked) {
       const item = equipment.get(code);
       const entry = node('span', 'chess-equipment-entry');
       const gear = button(item?.name || code,
-        'equip', {code}, locked || !selected || (selected.equipment?.length || 0) >= chess.config.equipment_slots);
+        'equip', {code}, locked || !selected || (chess.phase === 'battle' && selected.x !== null)
+          || (selected.equipment?.length || 0) >= chess.config.equipment_slots);
       entry.tabIndex = gear.disabled ? 0 : -1;
       gear.setAttribute('aria-label', `${[item?.name || code, item?.attributes, item?.effect].filter(Boolean).join('，')}，穿戴给所选武将`);
       bindEquipmentHover(entry, item || {code});
@@ -665,6 +835,7 @@ function renderBodies(layer, bodies) {
     if (body.unit && body.hideRing) {
       const percent = Math.round(Math.max(0, Math.min(1, body.hpRatio ?? 0)) * 100);
       const badge = node('div', 'mount-health-badge', `坐骑 ${percent}%`);
+      badge.dataset.unitId = body.unit.id;
       badge.style.gridColumn = String(minX + 1);
       badge.style.gridRow = String(minY + 1);
       badge.style.setProperty('--mount-health-ratio', `${percent}%`);
@@ -714,6 +885,7 @@ function boardSize(chess) {
 
 function renderDeployment(chess, me, locked) {
   const section = node('section', 'autochess-deployment');
+  if (!locked && me.seat_id === chess.viewer_id) section.classList.add('can-drag');
   const occupied = new Map();
   for (const piece of me.fielded || []) {
     for (const [dx, dy] of piece.footprint || [[0, 0]]) {
@@ -766,7 +938,7 @@ function renderDeployment(chess, me, locked) {
     }
   }
   const ownBodies = (me.fielded || []).map((piece) => ({
-    side: 1, pieceId: piece.id, name: piece.name, star: piece.star,
+    side: 1, pieceId: me.seat_id === chess.viewer_id ? piece.id : null, name: piece.name, star: piece.star,
     extra: piece.entry_companion ? `+ ${companionName(piece.entry_companion)}（坐骑）` : '',
     hero: withPieceGrowth(chess.hero_previews?.[piece.code], piece, me.synergies),
     cells: (piece.footprint || [[0, 0]]).map(([dx, dy]) => ({x: visualX(piece.x + dx), y: piece.y + dy})),
@@ -959,16 +1131,96 @@ function renderChessRecord(chess, me) {
   return wrap;
 }
 
+function roundFinishScope(chess) {
+  const open = (chess.matches || []).filter((match) => match.result == null);
+  const rules = '场上存活单位多的一方获胜，败方按数量差扣血。数量相同则随机判胜，败方扣 1 血。'
+    + (open.some((match) => match.mirror) ? '镜像落败时，本体不扣血。' : '');
+  const blocked = chess.phase !== 'battle' ? '本轮战斗已结束，本次未提交。'
+    : !open.length ? '全部棋盘已结束，正在结算。'
+    : !state.room?.viewer_is_host ? '只有房主可以强制结算。'
+    : state.connectionLostAt || state.reconcilingAction ? '连接中断，重新同步后可操作。' : '';
+  // 每次战斗动作都会推进版本。确认只对同一房间、同一轮、同一组未结束的棋盘有效。
+  const key = JSON.stringify([
+    state.room?.room_id, state.room?.match_id, state.playerToken, state.reconnectedAt,
+    chess.viewer_id, chess.phase, chess.round, open.map((m) => [m.index, m.left, m.right, m.mirror]),
+  ]);
+  return {count: open.length, rules, blocked, key};
+}
+
 function renderChessMore(chess) {
   const page = node('div', 'chess-more');
-  const host = Boolean(state.room?.viewer_is_host);
-  const fighting = chess.phase === 'battle' && (chess.matches || []).some((match) => !match.result);
-  const end = button('强行结束本轮战斗', 'force_finish_round', {}, !host || !fighting);
+  page.append(returnToRoomButton());
+  if (chess.phase !== 'battle') return page;
+  const {count, rules, blocked} = roundFinishScope(chess);
+  const scope = node('strong', 'chess-finish-scope', `第 ${chess.round} 回合 · ${count} 个棋盘未结束`);
+  scope.id = 'chess-finish-scope';
+  const note = node('p', 'chess-finish-rules', rules);
+  note.id = 'chess-finish-rules';
+  const end = button('强制结算本轮', 'force_finish_round', {}, Boolean(blocked));
   end.classList.add('chess-force-end');
-  page.append(end);
-  page.append(node('p', 'meta-note', '结束本轮还没打完的战斗。扣血按现在卡局时的算法：存活人数的差；人数相同再比血量、伤害，最后扣 1。'));
-  if (!host) page.append(node('p', 'meta-note', '只有房主可以操作。'));
+  end.setAttribute('aria-haspopup', 'dialog');
+  end.setAttribute('aria-describedby', `${scope.id} ${note.id}`);
+  page.append(scope, note, end);
+  if (blocked) page.append(node('p', 'chess-finish-blocked', blocked));
   return page;
+}
+
+function returnToRoomButton() {
+  const back = button('返回房间', 'lobby');
+  back.classList.add('chess-return-lobby');
+  return back;
+}
+
+function renderMatchup(chess, me, focus) {
+  if (chess.phase === 'finished') {
+    const result = node('div', 'chess-result');
+    const winner = chess.players.find((player) => player.seat_id === chess.champion);
+    result.setAttribute('role', 'status');
+    result.append(node('strong', '', winner ? `冠军 · ${winner.name || `席位 ${winner.seat_id}`}` : '全员淘汰，本局无冠军'));
+    if (winner) result.classList.add('has-winner');
+    if (me && me.wins != null && me.losses != null) {
+      result.append(node('span', 'chess-result__record', `共 ${chess.round} 回合　我的战绩　${me.wins} 胜 ${me.losses} 负`));
+    }
+    result.append(returnToRoomButton());
+    return result;
+  }
+  const matchup = node('div', 'chess-matchup');
+  const watching = focus.seat_id !== me?.seat_id;
+  const foe = chessOpponentLabel(chess, focus.seat_id);
+  const name = focus.name || `席位 ${focus.seat_id}`;
+  const title = watching ? `观战 · ${name}${foe ? ` 对 ${foe}` : ''}` : foe ? `对手 · ${foe}` : '己方阵容';
+  const label = node('span', '', title);
+  label.title = title;
+  matchup.append(label);
+  if (watching && me && !me.eliminated) {
+    const back = button('回到己方', 'watch-seat', {seatId: me.seat_id});
+    back.classList.add('chess-return-self');
+    matchup.append(back);
+  }
+  return matchup;
+}
+
+let feedbackTimer = null;
+
+function showChessFeedback(message, failed = false) {
+  actionError = failed ? message : '';
+  actionMessage = failed ? '' : message;
+  messageRound = state.room?.autochess?.round || 0;
+  // 连续两次相同的失败也要把提交中的按钮还原。
+  lastChessPanelKey = '';
+  window.clearTimeout(feedbackTimer);
+  feedbackTimer = window.setTimeout(() => {
+    actionMessage = actionError = '';
+    $('autochess-panel')?.querySelector('.chess-toast')?.remove();
+  }, failed ? 6000 : 3500);
+}
+
+function deploymentHint(chess, piece) {
+  const me = chess.players.find((player) => player.seat_id === chess.viewer_id);
+  if (!piece || !me || me.ready || chess.phase !== 'preparation') return '';
+  const gap = Number(me.budget_used) + Number(piece.level) - Number(me.budget);
+  if (piece.x === null && gap > 0) return `等级预算还差 ${gap} 点，可升级或撤回场上武将。`;
+  return `已选中${piece.name}，点击高亮格${piece.x === null ? '布阵' : '或拖动换位'}。`;
 }
 
 export function renderAutoChessPanel() {
@@ -976,13 +1228,41 @@ export function renderAutoChessPanel() {
   if (!panel) return;
   const chess = state.room?.mode === 'autochess' ? state.room.autochess : null;
   const focused = document.activeElement;
-  if (chess && focused && panel.contains(focused) && (focused.classList.contains('chess-speed__select') || focused.classList.contains('chess-log__select'))) return;
+  if (chess && chess.phase !== 'finished' && focused && panel.contains(focused) && (focused.classList.contains('chess-speed__select') || focused.classList.contains('chess-log__select'))) return;
   panel.classList.toggle('hidden', !chess);
+  const viewerKey = chess ? `${state.room.room_id}:${chess.viewer_id ?? 'guest'}` : '';
+  if (!chess || chessViewerKey !== viewerKey || chess.phase === 'lobby') {
+    if (pendingAction) {
+      pendingAction = null;
+      panel.removeAttribute('aria-busy');
+    }
+    chessViewerKey = viewerKey;
+    shopPreview = null;
+    selectedPieceId = selectedHeroCode = compactDock = logMatchKey = '';
+    watchSeatId = 0;
+    chessDock = 'pack';
+    actionMessage = actionError = '';
+  }
   if (!chess) {
+    if (chessVfxKey) resetChessEffects();
+    lastPhase = '';
     lastChessPanelKey = '';
     hideHeroHover();
     hideEquipmentTip();
     return;
+  }
+  if (chess.phase !== lastPhase) {
+    compactDock = '';
+    shopPreview = null;
+    // 交战时底栏交给实时动作，先前的备战提示不再盖在上面。
+    if (chess.phase === 'battle') actionMessage = '';
+    if (chess.phase === 'finished') chessDock = 'pack';
+    lastPhase = chess.phase;
+  }
+  const me = chess.players.find((player) => player.seat_id === chess.viewer_id);
+  if (shopPreview && (!splitShop() || !dockOpen('left') || me?.eliminated || shopPreview.round !== chess.round
+      || !me?.shop?.some((entry) => entry.slot === shopPreview.slot && entry.code === shopPreview.code))) {
+    shopPreview = null;
   }
   if (Number(chess.server_time) && Number(chess.server_time) !== lastServerTimestamp) {
     lastServerTimestamp = Number(chess.server_time);
@@ -1000,24 +1280,32 @@ export function renderAutoChessPanel() {
   hideSynergyTip();
   hideActionTip();
   hideEquipmentTip();
+  const focusData = focused?.dataset?.chessAction && panel.contains(focused) ? Object.entries(focused.dataset) : null;
+  const oldShop = panel.querySelector('.chess-dock--left .chess-dock__body');
+  const shopScroll = oldShop?.scrollTop || 0;
+  const oldPreview = oldShop?.querySelector('.chess-shop-preview__scroll');
+  const previewScroll = shopPreview && oldPreview?.dataset.slot === String(shopPreview.slot) ? oldPreview.scrollTop : null;
+  const rulesOpen = Boolean(oldShop?.querySelector('.chess-shop-rules[open]'));
   const dockScroll = panel.querySelector(".chess-dock--right .chess-dock__scroll");
   const keptScroll = dockScroll ? {
     top: dockScroll.scrollTop,
     height: dockScroll.scrollHeight,
-    dock: chessDock,
+    dock: panel.querySelector('.chess-side-tab.is-on')?.dataset.tab,
   } : null;
   panel.replaceChildren();
   const living = chess.players.filter((player) => !player.eliminated);
   const readyCount = living.filter((player) => player.ready).length;
-  const me = chess.players.find((player) => player.seat_id === chess.viewer_id);
-  if (!watchSeatId) watchSeatId = me?.seat_id || chess.players[0]?.seat_id || 0;
-  const focus = chess.players.find((player) => player.seat_id === watchSeatId) || me;
+  const playing = me && !me.eliminated && (chess.phase === 'preparation' || chess.phase === 'battle');
+  const inputLocked = Boolean(state.connectionLostAt || state.reconcilingAction || (chess.phase === 'preparation' && me?.ready));
+  const focus = living.find((player) => player.seat_id === watchSeatId) || (playing ? me : living[0] || me);
+  // 大厅预览默认取第一席。不能把这个临时值当成受邀玩家主动选择的观战对象。
+  watchSeatId = chess.phase === 'lobby' ? 0 : (focus?.seat_id || 0);
   const shell = node('div', 'chess-shell');
   shell.append(renderStatus(chess, me));
   const stageHost = node('div', 'chess-stage');
   if (me && chess.phase === 'preparation' && focus && !focus.eliminated) {
     if (selectedPieceId && !(me.pieces || []).some((piece) => piece.id === selectedPieceId)) selectedPieceId = '';
-    const locked = Boolean(me.ready) || focus.seat_id !== me.seat_id;
+    const locked = inputLocked || focus.seat_id !== me.seat_id;
     stageHost.append(renderDeployment(chess, focus, locked));
   } else if (chess.phase !== 'lobby') {
     const match = (chess.matches || []).find((item) => item.left === focus?.seat_id || item.right === focus?.seat_id) || chess.matches?.[0];
@@ -1030,27 +1318,50 @@ export function renderAutoChessPanel() {
         stageHost.append(counter);
       }
       const latest = (match.battle.actions || []).at(-1);
-      if (latest) stageHost.append(node('div', 'chess-live-action', chessActionText(latest)));
+      if (latest) {
+        const side = match.right === focus?.seat_id ? 2 : 1;
+        stageHost.append(node('div', 'chess-live-action', describeCombatAction(latest, match.battle, side).text));
+      }
     }
     else if (match) stageHost.append(renderMatchPreview(chess, match, match.right === focus?.seat_id ? 2 : 1));
   }
   shell.append(stageHost);
-  const left = node('aside', `chess-dock chess-dock--left${leftDockOpen ? '' : ' is-collapsed'}`);
-  left.append(button('商店', 'toggle-dock', {side: 'left'}));
-  const leftBody = node('div', 'chess-dock__body');
-  if (me && !me.eliminated) leftBody.append(renderShop(chess, me, chess.phase === 'preparation' && me.ready));
-  else leftBody.append(node('p', 'meta-note', '淘汰后不能再购买。'));
-  left.append(leftBody);
-  shell.append(left);
-  const right = node('aside', `chess-dock chess-dock--right${rightDockOpen ? '' : ' is-collapsed'}`);
+  if (chess.phase === 'preparation' || chess.phase === 'battle') {
+    const camera = node('div', 'chess-camera');
+    for (const [label, name, delta] of [['−', '缩小棋盘', -0.18], ['复位', '棋盘复位', 0], ['＋', '放大棋盘', 0.18]]) {
+      const control = button(label, 'camera', {delta});
+      control.setAttribute('aria-label', name);
+      camera.append(control);
+    }
+    shell.append(camera);
+  }
+  if (chess.phase === 'finished' || (focus && chess.phase !== 'lobby')) shell.append(renderMatchup(chess, me, focus));
+  if ((actionMessage || actionError) && chess.round === messageRound && chess.phase !== 'finished') {
+    const toast = node('p', `chess-toast${actionError ? ' is-error' : ''}`, actionError || actionMessage);
+    toast.setAttribute('role', actionError ? 'alert' : 'status');
+    shell.append(toast);
+  }
+  if (playing) {
+    const left = node('aside', `chess-dock chess-dock--left${dockOpen('left') ? '' : ' is-collapsed'}`);
+    const shopToggle = button('商店', 'toggle-dock', {side: 'left'});
+    shopToggle.setAttribute('aria-expanded', String(dockOpen('left')));
+    const leftBody = node('div', 'chess-dock__body');
+    leftBody.append(renderShop(chess, me, inputLocked));
+    if (rulesOpen && !shopPreview) leftBody.querySelector('.chess-shop-rules').open = true;
+    left.append(shopToggle, leftBody);
+    shell.append(left);
+  }
+  const right = node('aside', `chess-dock chess-dock--right${dockOpen('right') ? '' : ' is-collapsed'}`);
   const tabs = node('div', 'chess-side-tabs');
-  const packTab = button('背包', 'dock', {tab: 'pack'});
+  const packTab = button(playing ? '背包' : '战绩', 'dock', {tab: 'pack'});
   const foeTab = button('对手', 'dock', {tab: 'players'});
   const logTab = button('记录', 'dock', {tab: 'log'});
   const moreTab = button('更多', 'dock', {tab: 'more'});
   for (const [tab, name] of [[packTab, 'pack'], [foeTab, 'players'], [logTab, 'log'], [moreTab, 'more']]) {
     tab.className = 'chess-side-tab';
-    if (rightDockOpen && chessDock === name) tab.classList.add('is-on');
+    const expanded = dockOpen('right') && chessDock === name;
+    tab.setAttribute('aria-expanded', String(expanded));
+    if (expanded) tab.classList.add('is-on');
   }
   tabs.append(packTab, foeTab, logTab, moreTab);
   const rightBody = node('div', 'chess-dock__body chess-dock__body--split');
@@ -1059,7 +1370,7 @@ export function renderAutoChessPanel() {
     const page = node('div', 'chess-players');
     if (chess.phase === 'preparation') page.append(node('p', 'chess-ready-note', `已确认 ${readyCount}/${living.length}`));
     chess.players.forEach((player, index) => {
-      const item = button('', 'watch-seat', {seatId: player.seat_id});
+      const item = button('', 'watch-seat', {seatId: player.seat_id}, player.eliminated);
       item.className = `chess-player${player.seat_id === focus?.seat_id ? ' is-on' : ''}${player.eliminated ? ' is-out' : ''}`;
       const mark = node('i', `chess-player__mark is-${index % 2 === 0 ? 'red' : 'blue'}`);
       item.append(mark, node('span', 'chess-player__name', player.name || `席位 ${player.seat_id}`));
@@ -1073,7 +1384,8 @@ export function renderAutoChessPanel() {
       tail.append(statPill('health', player.health));
       if (player.gold != null) tail.append(statPill('gold', player.gold));
       item.append(tail);
-      if (chess.phase === 'preparation' && player.ready) item.append(node('em', 'chess-player__ready', '已确认'));
+      if (player.eliminated) item.append(node('em', 'chess-player__ready', '已淘汰'));
+      else if (chess.phase === 'preparation' && player.ready) item.append(node('em', 'chess-player__ready', '已确认'));
       page.append(item);
     });
     scroll.append(page);
@@ -1081,32 +1393,40 @@ export function renderAutoChessPanel() {
     scroll.append(renderChessRecord(chess, me));
   } else if (chessDock === 'more') {
     scroll.append(renderChessMore(chess));
-  } else if (me && !me.eliminated) {
-    scroll.append(renderPieces(chess, me, chess.phase === 'preparation' && me.ready));
+  } else if (playing) {
+    scroll.append(renderPieces(chess, me, inputLocked));
     scroll.append(renderSynergies(me));
-  } else if (chess.phase === 'finished') {
-    const winner = chess.players.find((player) => player.seat_id === chess.champion);
-    scroll.append(node('p', '', winner ? `冠军：${winner.name}` : '全员淘汰，本局无冠军'));
-    scroll.append(renderStandings(chess));
   } else {
     scroll.append(renderStandings(chess));
   }
   rightBody.append(scroll);
   if (me && !me.eliminated && chess.phase === 'preparation') {
-    const pending = me.pieces?.some((piece) => piece.pending_upgrades);
-    const confirm = button(me.ready ? '已确认' : '确认备战', 'ready', {}, me.ready || pending);
+    const pending = (me.pieces || []).reduce((total, piece) => total + Number(piece.pending_upgrades || 0), 0);
+    const confirm = button(me.ready ? '已确认' : '确认备战', 'ready', {}, inputLocked || pending > 0);
     confirm.classList.add('autochess-confirm');
     const foot = node('div', 'chess-dock__foot');
-    foot.append(confirm);
+    const hint = pending ? `请先在背包选择 ${pending} 次强化` : `已确认 ${readyCount}/${living.length}`;
+    foot.append(node('div', 'chess-ready-hint', hint), confirm);
     rightBody.append(foot);
   }
   right.append(tabs, rightBody);
   shell.append(right);
   panel.append(shell);
+  if (playing && shopScroll && !shopPreview) panel.querySelector('.chess-dock--left .chess-dock__body').scrollTop = shopScroll;
+  if (previewScroll !== null) {
+    const nextPreview = panel.querySelector('.chess-shop-preview__scroll');
+    nextPreview.scrollTop = previewScroll;
+    if (focused === oldPreview) nextPreview.focus({preventScroll: true});
+  }
   const nextScroll = panel.querySelector(".chess-dock--right .chess-dock__scroll");
   if (keptScroll && nextScroll && keptScroll.dock === chessDock && keptScroll.top > 4) {
     const growth = nextScroll.scrollHeight - keptScroll.height;
     nextScroll.scrollTop = keptScroll.top + Math.max(0, growth);
+  }
+  if (focusData) {
+    const replacement = [...panel.querySelectorAll('[data-chess-action]:enabled')]
+      .find((item) => focusData.every(([key, value]) => item.dataset[key] === value));
+    replacement?.focus({preventScroll: true});
   }
   updateCountdown();
   paintChessCamera();
@@ -1122,25 +1442,27 @@ function paintChessBattleEffects(chess) {
   const stage = panel.querySelector('.autochess-board-stage');
   if (chess.phase === 'battle' && stage && watched?.battle) {
     const viewerSide = watched.right === focus?.seat_id ? 2 : 1;
-    playChessEffects(stage, watched.battle, `${state.room?.room_id || ''}:${chess.round}:${watched.index}:${viewerSide}`, viewerSide);
+    playChessEffects(stage, watched.battle, `${state.room?.room_id || ''}:${chess.round}:${watched.index}:${watched.left}:${watched.right}:${viewerSide}`, viewerSide);
   } else {
-    chessVfxKey = '';
-    chessVfxSeen = 0;
-    chessVfxTimers.forEach(window.clearTimeout);
-    chessVfxTimers.clear();
-    document.getElementById('chess-battle-vfx')?.replaceChildren();
+    resetChessEffects();
   }
 }
 
-let chessDock = 'pack';
-let logMatchKey = '';
-let leftDockOpen = true;
-let rightDockOpen = true;
-let pieceView = 'card';
-
 let chessVfxKey = '';
 let chessVfxSeen = 0;
+let previousChessBattle = null;
 const chessVfxTimers = new Set();
+
+function resetChessEffects() {
+  chessVfxKey = '';
+  chessVfxSeen = 0;
+  previousChessBattle = null;
+  chessHealth.reset();
+  chessVfxTimers.forEach(window.clearTimeout);
+  chessVfxTimers.clear();
+  document.getElementById('chess-battle-vfx')?.replaceChildren();
+  clearCombatCues('chess-readouts');
+}
 
 function scheduleChessVfx(callback, delay) {
   const timer = window.setTimeout(() => {
@@ -1168,41 +1490,7 @@ function chessEventTile(stage, battle, cell, viewerSide) {
   return stage.querySelector(`.cell[data-x="${x}"][data-y="${Number(cell.y)}"]`);
 }
 
-function showChessActionCue(stage, battle, event, viewerSide, duration) {
-  const layer = document.getElementById('chess-battle-vfx');
-  if (!layer || !stage?.isConnected || !event) return;
-  const units = new Map((battle.units || []).map((unit) => [unit.id, unit]));
-  const actorId = event.kind === 'defense' ? event.target_unit_ids?.[0] : event.actor_id;
-  const piece = [...stage.querySelectorAll('.autochess-board-piece[data-unit-id]')]
-    .find((item) => item.dataset.unitId === String(actorId));
-  const cell = event.kind === 'defense'
-    ? (units.get(actorId)?.position || event.target_cells?.[0] || event.source_cell)
-    : (units.get(actorId)?.position || event.source_cell);
-  const tile = piece ? null : chessEventTile(stage, battle, cell, viewerSide);
-  if (!piece && !tile) return;
-  const rect = (piece || tile).getBoundingClientRect();
-  const host = layer.getBoundingClientRect();
-  if (rect.right < host.left || rect.left > host.right || rect.bottom < host.top || rect.top > host.bottom) return;
-  const cue = node('div', `battle-action-cue is-${event.kind || 'skill'}`);
-  const cueX = rect.left - host.left + rect.width / 2;
-  const cueY = rect.top - host.top;
-  const below = cueY < 64;
-  cue.style.top = `${below ? rect.bottom - host.top : cueY}px`;
-  cue.classList.toggle('is-below', below);
-  cue.style.setProperty('--cue-duration', `${duration}ms`);
-  const type = event.kind === 'move' ? '位移'
-    : event.kind === 'attack' ? '攻击' : event.kind === 'defense' ? '应对' : '技能';
-  cue.append(node('span', 'battle-action-cue__type', type),
-    node('span', 'battle-action-cue__name', event.display_name || type));
-  layer.append(cue);
-  const halfWidth = cue.offsetWidth / 2;
-  const cueCenter = Math.max(halfWidth + 8, Math.min(host.width - halfWidth - 8, cueX));
-  cue.style.left = `${cueCenter}px`;
-  cue.style.setProperty('--cue-anchor-offset', `${cueX - cueCenter}px`);
-  scheduleChessVfx(() => cue.remove(), duration);
-}
-
-function drawChessEffect(stage, screen, battle, event, viewerSide, timing) {
+function drawChessEffect(stage, screen, battle, event, viewerSide, timing, flight = 0) {
   if (!stage?.isConnected || !screen?.isConnected) return;
   const layer = document.getElementById('chess-battle-vfx');
   if (!layer) return;
@@ -1236,6 +1524,7 @@ function drawChessEffect(stage, screen, battle, event, viewerSide, timing) {
     layer.append(effect);
     scheduleChessVfx(() => effect.remove(), duration + delay + linger);
   };
+  if (flight) attackWindup(stage, event, flight, Number(viewerSide) === 1);
   spawn('battle-vfx-source', source);
   targets.forEach((cell, index) => {
     const target = point(cell);
@@ -1249,21 +1538,23 @@ function drawChessEffect(stage, screen, battle, event, viewerSide, timing) {
       trail.style.top = `${source.y}px`;
       trail.style.width = `${Math.hypot(dx, dy)}px`;
       trail.style.rotate = `${Math.atan2(dy, dx)}rad`;
+      if (flight) {
+        trail.classList.add('is-attack');
+        trail.style.setProperty('--flight', flight + 'ms');
+      }
       layer.append(trail);
       scheduleChessVfx(() => trail.remove(), duration + linger);
     }
     const kind = event.kind === 'defense' ? 'battle-vfx-shield'
       : event.kind === 'attack' ? 'battle-vfx-impact' : 'battle-vfx-burst';
-    spawn(kind, target, delay);
+    spawn(kind, target, delay + flight);
   });
 }
 
 function playChessEffects(stage, battle, key, viewerSide) {
   const screen = document.getElementById('autochess-screen');
   if (!screen || !screen.getBoundingClientRect().width || document.visibilityState === 'hidden') {
-    chessVfxTimers.forEach(window.clearTimeout);
-    chessVfxTimers.clear();
-    document.getElementById('chess-battle-vfx')?.replaceChildren();
+    resetChessEffects();
     return;
   }
   let layer = document.getElementById('chess-battle-vfx');
@@ -1276,52 +1567,85 @@ function playChessEffects(stage, battle, key, viewerSide) {
   const events = battle.visual_events || [];
   const newest = events.reduce((max, event) => Math.max(max, Number(event.id || 0)), 0);
   if (key !== chessVfxKey || newest < chessVfxSeen) {
-    chessVfxTimers.forEach(window.clearTimeout);
-    chessVfxTimers.clear();
-    layer.replaceChildren();
+    resetChessEffects();
     chessVfxKey = key;
-    chessVfxSeen = Math.max(0, Number(events[events.length - 3]?.id || events[0]?.id || 1) - 1);
+    // A newly watched board is a baseline, including its historical attacks.
+    chessVfxSeen = newest;
   }
   const fresh = events.filter((event) => Number(event.id || 0) > chessVfxSeen).slice(-6);
+  const losses = combatLosses(previousChessBattle, battle);
   chessVfxSeen = Math.max(chessVfxSeen, newest);
+  const timing = chessEffectTiming(state.room?.chess_battle_speed,
+    Boolean(globalThis.WujiangBattleFeedback?.reducedMotion()));
+  const mirror = viewerSide === 1 ? battle.board?.width || 10 : false;
+  const spacing = Math.min(timing.spacing, 520 / Math.max(0.5, Number(state.room?.chess_battle_speed) || 1)
+    / Math.max(1, fresh.length - 1));
+  const beats = fresh.map((event, index) => ({event, delay:index * spacing + timing.impact}));
+  const cues = chessHealth.update(previousChessBattle, battle, losses, beats, {mirror, silent:state.replayMode});
+  previousChessBattle = battle;
+  chessHealth.bind(stage);
+  if (cues.length) showCombatLosses('chess-readouts', cues, timing.cue, mirror);
   if (!fresh.length) return;
   // New committed actions supersede old cues. Never keep delayed effects
   // from an older frame attached to a newer board, even at high speed.
   chessVfxTimers.forEach(window.clearTimeout);
   chessVfxTimers.clear();
   layer.replaceChildren();
-  const timing = chessEffectTiming(state.room?.chess_battle_speed,
-    Boolean(globalThis.WujiangBattleFeedback?.reducedMotion()));
   fresh.forEach((event, index) => {
     scheduleChessVfx(() => {
       if (key !== chessVfxKey) return;
       const currentStage = screen.querySelector('.autochess-board-stage');
       const reduced = Boolean(globalThis.WujiangBattleFeedback?.reducedMotion());
-      showChessActionCue(currentStage, battle, event, viewerSide,
-        reduced ? 180 : Math.max(360, 600 / Math.max(1, Number(state.room?.chess_battle_speed) || 1)));
+      if (currentStage?.isConnected) showCombatAction('chess-readouts', event, battle, timing.cue, mirror, viewerSide);
       if (reduced) {
         drawChessEffect(currentStage, screen, battle, event, viewerSide, timing);
       } else {
+        const flight = event.kind === 'attack' ? Math.min(140, timing.impact * .6) : 0;
         scheduleChessVfx(() => {
-          if (key === chessVfxKey) drawChessEffect(screen.querySelector('.autochess-board-stage'), screen, battle, event, viewerSide, timing);
-        }, Math.max(140, 270 / Math.max(1, Number(state.room?.chess_battle_speed) || 1)));
+          if (key === chessVfxKey) drawChessEffect(screen.querySelector('.autochess-board-stage'), screen, battle, event, viewerSide, timing, flight);
+        }, timing.impact - flight);
       }
-    }, index * timing.spacing);
+    }, index * spacing);
   });
 }
 
 function paintChessCamera() {
-  const world = document.querySelector('.autochess-board-world');
-  if (!world) return;
-  const zoom = Math.max(0.45, Math.min(1.85, Number(state.boardZoom || 1)));
-  world.style.transform = `translate3d(${Number(state.boardPanX || 0)}px, ${Number(state.boardPanY || 0)}px, 0) scale(${zoom})`;
+  if (state.screen === 'autochess') applyBoardCamera();
 }
 
 export function bindAutoChessEvents() {
   let drag = null;
-  let dragUntil = 0;
+  let suppressPanClick = false;
   window.setInterval(updateCountdown, 250);
   const panel = $('autochess-panel');
+  bindDeploymentDrag(panel);
+  compactLayout?.addEventListener?.('change', () => {
+    compactDock = '';
+    if (state.screen === 'autochess') renderAutoChessPanel();
+  });
+  touchLayout?.addEventListener?.('change', () => {
+    if (state.screen === 'autochess') renderAutoChessPanel();
+  });
+  function backToShop() {
+    const previous = shopPreview;
+    if (!previous) return;
+    shopPreview = null;
+    renderAutoChessPanel();
+    const list = panel.querySelector('.chess-dock--left .chess-dock__body');
+    if (!list) return;
+    if (previous.rules) list.querySelector('.chess-shop-rules').open = true;
+    list.scrollTop = previous.top;
+    const active = list.querySelector(`.chess-block__info[data-slot="${previous.slot}"]`);
+    active?.focus({preventScroll: true});
+    active?.scrollIntoView({block: 'nearest'});
+  }
+  panel?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !shopPreview) return;
+    event.preventDefault();
+    event.stopPropagation();
+    backToShop();
+  });
+  panel?.addEventListener('pointerdown', () => { suppressPanClick = false; }, true);
   panel?.addEventListener('pointerdown', (event) => {
     const stage = event.target.closest?.('.autochess-board-stage');
     if (!stage || event.button !== 0) return;
@@ -1340,6 +1664,7 @@ export function bindAutoChessEvents() {
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
     if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+    if (!drag.moved) panel.setPointerCapture(event.pointerId);
     drag.moved = true;
     state.boardPanX = drag.panX + dx;
     state.boardPanY = drag.panY + dy;
@@ -1347,28 +1672,63 @@ export function bindAutoChessEvents() {
   });
   const endDrag = (event) => {
     if (!drag || (event && drag.pointerId !== event.pointerId)) return;
-    if (drag.moved) dragUntil = Date.now() + 180;
+    suppressPanClick = drag.moved;
     drag = null;
   };
   panel?.addEventListener('pointerup', endDrag);
   panel?.addEventListener('pointercancel', endDrag);
+  panel?.addEventListener('lostpointercapture', (event) => {
+    if (event.target === panel) endDrag(event);
+  });
   document.getElementById('autochess-screen')?.addEventListener('wheel', (event) => {
     if (!event.target?.closest?.('.autochess-board-stage')) return;
     event.preventDefault();
     const delta = Number(event.deltaY || 0);
     if (Math.abs(delta) < 0.5) return;
-    state.boardZoom = Math.max(0.45, Math.min(1.85, Number(state.boardZoom || 1) + (delta < 0 ? 0.12 : -0.12)));
-    paintChessCamera();
+    setBoardZoom(Number(state.boardZoom || 1) + (delta < 0 ? 0.12 : -0.12), event);
   }, { passive: false });
   panel?.addEventListener('click', async (event) => {
-    const target = event.target.closest('[data-chess-action]');
-    if (!target || Date.now() < dragUntil) return;
+    let target = event.target.closest('[data-chess-action]');
+    if (!target || target.disabled || (suppressPanClick && event.detail > 0)) return;
     const action = target.dataset.chessAction;
+    if (action === 'shop-back') {
+      backToShop();
+      return;
+    }
+    if (action === 'shop-preview') {
+      const slot = Number(target.dataset.slot);
+      const chess = state.room?.autochess;
+      if (!splitShop() || !chess || !dockOpen('left')) return;
+      actionMessage = '';
+      const list = panel.querySelector('.chess-dock--left .chess-dock__body');
+      shopPreview = {slot, code: target.dataset.offer, round: chess.round,
+        top: shopPreview?.top ?? list?.scrollTop ?? 0,
+        rules: shopPreview?.rules ?? Boolean(list?.querySelector('.chess-shop-rules[open]'))};
+      renderAutoChessPanel();
+      const focus = target.dataset.delta ? `.chess-shop-preview [data-delta="${target.dataset.delta}"]` : '.chess-shop-preview__scroll';
+      panel.querySelector(focus)?.focus({preventScroll: true});
+      return;
+    }
+    if (action === 'camera') {
+      const delta = Number(target.dataset.delta);
+      if (delta) setBoardZoom(Number(state.boardZoom || 1) + delta);
+      else resetBoardZoom();
+      return;
+    }
     if (action === 'select') {
       selectedPieceId = target.dataset.pieceId;
       selectedHeroCode = '';
       actionMessage = '';
       actionError = '';
+      const chess = state.room.autochess;
+      const me = chess.players.find((player) => player.seat_id === chess.viewer_id);
+      const piece = me?.pieces?.find((entry) => entry.id === selectedPieceId);
+      const hint = deploymentHint(chess, piece);
+      if (hint) {
+        watchSeatId = me.seat_id;
+        compactDock = '';
+        showChessFeedback(hint);
+      }
       renderAutoChessPanel();
       return;
     }
@@ -1387,17 +1747,15 @@ export function bindAutoChessEvents() {
     }
     if (action === 'watch-seat') {
       watchSeatId = Number(target.dataset.seatId) || 0;
-      chessDock = 'players';
+      compactDock = '';
+      actionMessage = actionError = '';
       renderAutoChessPanel();
       return;
     }
     if (action === 'dock') {
       const tab = target.dataset.tab === 'players' || target.dataset.tab === 'log' || target.dataset.tab === 'more' ? target.dataset.tab : 'pack';
-      if (rightDockOpen && chessDock === tab) rightDockOpen = false;
-      else {
-        chessDock = tab;
-        rightDockOpen = true;
-      }
+      setDockOpen('right', !dockOpen('right') || chessDock !== tab);
+      chessDock = tab;
       renderAutoChessPanel();
       return;
     }
@@ -1407,14 +1765,63 @@ export function bindAutoChessEvents() {
       return;
     }
     if (action === 'toggle-dock') {
-      leftDockOpen = !leftDockOpen;
+      setDockOpen('left', !dockOpen('left'));
       renderAutoChessPanel();
       return;
     }
     if (action === 'lobby') {
+      state.homeFlow = 'skirmish';
       setScreen('draft');
       return;
     }
+    // 轮询会替换按钮。请求未返回时仍可查看棋盘和切换标签，但不能重复扣费或提交。
+    if (pendingAction || state.connectionLostAt || state.reconcilingAction) return;
+    if (action === 'buy') {
+      // 只购买屏幕上这张卡。倒计时切轮或刷新后的同一槽位可能已经换将。
+      const chess = state.room?.autochess;
+      const me = chess?.players.find((player) => player.seat_id === chess.viewer_id);
+      const entry = me?.shop?.find((item) => item.slot === Number(target.dataset.slot));
+      const latest = entry?.code && shopOffer(chess, me, entry);
+      if (!latest || me.eliminated || !['preparation', 'battle'].includes(chess.phase)
+          || latest.reason || entry.code !== target.dataset.offer || chess.round !== Number(target.dataset.round)
+          || latest.target?.id !== target.dataset.pieceId) {
+        showChessFeedback(latest?.reason || '商店已更新，请重新选择。', true);
+        renderAutoChessPanel();
+        return;
+      }
+    }
+    if (action === 'force_finish_round') {
+      const roomId = state.room?.room_id;
+      const chess = state.room?.autochess;
+      if (state.screen !== 'autochess' || chess?.phase !== 'battle') return;
+      const scope = roundFinishScope(chess);
+      if (scope.blocked) {
+        renderAutoChessPanel();
+        return;
+      }
+      const confirmed = await confirmDialog({
+        title: `强制结算第 ${chess.round} 回合？`,
+        body: `将立即结算全部 ${scope.count} 个未结束的棋盘，无法撤销。${scope.rules}`,
+        confirmLabel: '确认结算',
+        tone: 'danger',
+      });
+      if (state.screen !== 'autochess' || state.room?.room_id !== roomId || !state.room?.autochess) return;
+      const current = roundFinishScope(state.room.autochess);
+      if (!confirmed || current.blocked || scope.key !== current.key || pendingAction) {
+        if (confirmed) {
+          showChessFeedback(current.blocked || '对局状态已变化，本次未提交。请重新确认。', true);
+          renderAutoChessPanel();
+        }
+        // 弹窗期间轮询可能替换原按钮，恢复键盘焦点到最新控件。
+        if (!target.isConnected) {
+          const next = panel.querySelector('.chess-force-end:enabled') || panel.querySelector('[data-tab="more"]');
+          next?.focus({preventScroll: true});
+        }
+        return;
+      }
+      target = panel.querySelector('.chess-force-end') || target;
+    }
+    const selectionAtStart = selectedPieceId;
     const payload = {room_id: state.room?.room_id, player_token: state.playerToken, action};
     if (target.dataset.slot !== undefined) payload.slot = Number(target.dataset.slot);
     if (target.dataset.pieceId) payload.piece_id = target.dataset.pieceId;
@@ -1426,38 +1833,66 @@ export function bindAutoChessEvents() {
     const previousPieces = action === 'buy'
       ? [...(state.room?.autochess?.players?.find((player) => player.seat_id === state.room.autochess.viewer_id)?.pieces || [])]
       : [];
-    const purchaseCode = action === 'buy'
-      ? state.room?.autochess?.players?.find((player) => player.seat_id === state.room.autochess.viewer_id)?.shop?.[payload.slot]?.code
-      : '';
+    const purchaseCode = target.dataset.offer;
+    pendingAction = payload;
+    panel.setAttribute('aria-busy', 'true');
+    target.disabled = true;
+    target.setAttribute('aria-busy', 'true');
     try {
-      target.disabled = true;
-      target.textContent = '处理中…';
       const response = await fetchJson('/api/rooms/autochess/action', {method: 'POST', body: JSON.stringify(payload), timeoutMs: 15000});
+      if (pendingAction !== payload || state.room?.room_id !== payload.room_id) return;
       applyRoomPayload(response, {preserveScreen: true});
-      if (action === 'place' && target.dataset.x !== undefined) selectedPieceId = '';
+      const keepSelection = selectedPieceId !== selectionAtStart;
+      if (!keepSelection && action === 'place' && target.dataset.x !== undefined) selectedPieceId = '';
+      const chess = state.room?.autochess;
+      const preparing = chess?.phase === 'preparation';
+      let receipt = '';
+      if (action === 'reroll') shopPreview = null;
       if (action === 'buy') {
-        const own = state.room?.autochess?.players?.find((player) => player.seat_id === state.room.autochess.viewer_id);
+        const own = chess?.players?.find((player) => player.seat_id === chess.viewer_id);
         const earlierIds = new Set(previousPieces.map((piece) => piece.id));
         const upgraded = own?.pieces?.find((piece) => piece.id === payload.piece_id)
           || own?.pieces?.find((piece) => piece.code === purchaseCode && !earlierIds.has(piece.id));
-        if (upgraded) {
+        if (upgraded && !keepSelection) {
           selectedPieceId = upgraded.id;
           selectedHeroCode = '';
+          if (preparing) {
+            watchSeatId = own.seat_id;
+            if (payload.piece_id) {
+              chessDock = 'pack';
+              setDockOpen('right', true);
+            } else {
+              compactDock = '';
+            }
+          }
         }
+        receipt = payload.piece_id
+          ? preparing ? '强化成功，请在武将卡片中选择一项能力 +1。' : '强化成功，下回合备战时选择能力。'
+          : (!keepSelection && deploymentHint(chess, upgraded)) || '购买成功，武将已加入后备席。';
       }
       state.roomError = '';
-      actionError = '';
-      messageRound = state.room?.autochess?.round || 0;
-      actionMessage = action === 'ready' ? '备战已确认；其他玩家确认或倒计时结束后自动开战。'
-        : ({buy: payload.piece_id ? '强化成功，请在武将卡片中选择一项能力 +1。' : '购买成功，已选中武将，请点击战场左侧布阵。', place: '布阵已更新。', level_up: '玩家等级已提升。',
-            reroll: '商店已刷新。', draw_equipment: '装备已抽取，请在背包中查看。',
-            force_finish_round: '本轮还没结束的战斗已按场面差值结束。'}[action] || '操作已完成。');
+      if (action === 'ready' && !preparing) actionMessage = actionError = '';
+      else showChessFeedback({
+        buy: receipt,
+        ready: '备战已确认，其他玩家确认或倒计时结束后自动开战。',
+        place: '布阵已更新。', level_up: '玩家等级已提升。', reroll: '商店已刷新。',
+        sell: '武将已出售。', upgrade: '能力已强化。', equip: '装备已穿戴。', unequip: '装备已卸下。',
+        draw_equipment: '装备已抽取，请在背包中查看。',
+        force_finish_round: '本轮剩余战斗已结算。',
+      }[action] || '操作已完成。');
       render();
+      if (!keepSelection && preparing && action === 'buy' && payload.piece_id) {
+        panel.querySelector('.autochess-piece.is-selected')?.scrollIntoView({block: 'nearest'});
+      }
     } catch (error) {
-      actionError = error?.error || (error instanceof TypeError ? '网络连接失败，请检查连接后重试。' : error?.message)
-        || '操作未完成，请稍后重试。';
-      actionMessage = '';
+      if (pendingAction !== payload || state.room?.room_id !== payload.room_id) return;
+      if (!error?.transport) showChessFeedback(error?.error || error?.message || '操作未完成，请稍后重试。', true);
       render();
+    } finally {
+      if (pendingAction === payload) {
+        pendingAction = null;
+        panel.removeAttribute('aria-busy');
+      }
     }
   });
 }

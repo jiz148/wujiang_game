@@ -8,6 +8,50 @@ from typing import Any, Optional
 class BattleLifecycleMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    # Old saves and duel fixtures predate explicit teams. In room battles
+    # player_id identifies a faction, owner_seat_id identifies its operator.
+    team_ids: tuple[int, ...] = (1, 2)
+    surrendered_teams: frozenset[int] = frozenset()
+
+    def living_teams(self) -> tuple[int, ...]:
+        return tuple(team for team in self.team_ids
+                     if team not in self.surrendered_teams and self.side_still_has_a_fighter(team))
+
+    def surrender_team(self, team_id: int, name: str) -> None:
+        """Withdraw a faction without treating its units as combat kills."""
+        from wujiang.tactical.engine.core import ActionError
+
+        living = self.living_teams()
+        if self.winner is not None or team_id not in living:
+            raise ActionError("该阵营已退出战斗。")
+        if (self.pending_chain or self.pending_damage_choice or self.pending_followup_actions
+                or self.current_respawn_prompt()):
+            raise ActionError("请先完成当前连锁或选择，再投降。")
+        ending = self.active_player == team_id
+        self.surrendered_teams = self.surrendered_teams | {team_id}
+        self.log(f"{name} 投降，阵营 {team_id} 退出战斗。")
+        with self.defer_win_condition(surrendered_by=name):
+            withdrawn = [unit for unit in (*self.units.values(), *self.destroyed_units)
+                         if unit.player_id == team_id]
+            withdrawn_ids = {unit.unit_id for unit in withdrawn}
+            for unit in withdrawn:
+                if unit.unit_id in self.units:
+                    self.remove_unit(unit)
+                    unit.position = None
+                    unit.alive = False
+                self.hell_dragon_return_cells.pop(unit.unit_id, None)
+            self.destroyed_units = [unit for unit in self.destroyed_units if unit.unit_id not in withdrawn_ids]
+            self.pending_respawn_unit_ids = [uid for uid in self.pending_respawn_unit_ids if uid not in withdrawn_ids]
+            self.hell_rebirth_unit_ids.difference_update(withdrawn_ids)
+            for effect in list(self.field_effects):
+                if (getattr(effect, "source_player_id", None) == team_id
+                        or getattr(effect, "source_unit_id", None) in withdrawn_ids):
+                    self.remove_field_effect(effect)
+            # Clear linked effects and statuses that belonged to removed bodies.
+            self.cleanup_dead_units()
+        if self.winner is None and ending:
+            self.resolve_turn_end(auto_started=True)
+
     def respawn_options_for(self, unit: Unit) -> list[Position]:
         from wujiang.tactical.engine.core import (
             Position,
@@ -302,7 +346,7 @@ class BattleLifecycleMixin:
 
 
     @contextmanager
-    def defer_win_condition(self):
+    def defer_win_condition(self, *, surrendered_by: str | None = None):
         """Keep a multi-body replacement atomic for victory evaluation."""
         self._deferred_win_checks = getattr(self, "_deferred_win_checks", 0) + 1
         try:
@@ -310,7 +354,7 @@ class BattleLifecycleMixin:
         finally:
             self._deferred_win_checks -= 1
             if self._deferred_win_checks == 0:
-                self.check_win_condition()
+                self.check_win_condition(surrendered_by=surrendered_by)
 
     def erase_units_permanently(self, victims: list[Unit], *, source: Unit | None = None) -> None:
         """Finalize ordinary destruction, then keep bodies countable but untargetable."""
@@ -453,18 +497,14 @@ class BattleLifecycleMixin:
         self.log(f"{unit.name} 被召唤到战场。")
 
 
-    def check_win_condition(self) -> None:
+    def check_win_condition(self, *, surrendered_by: str | None = None) -> None:
         from wujiang.tactical.engine.core import (
             forecasting_active,
         )
         if (getattr(self, "_deferred_win_checks", 0) or self.winner is not None
                 or self.pending_followup_actions or self.pending_chain is not None):
             return
-        alive_players = {
-            player_id
-            for player_id in (1, 2)
-            if self.side_still_has_a_fighter(player_id)
-        }
+        alive_players = set(self.living_teams())
         # A hunter's death rescue resolves in the current action. Finish that
         # already-declared rescue before judging whether its team was wiped out.
         # Delayed hell rebirths and the dragon's optional return do not count.
@@ -484,12 +524,13 @@ class BattleLifecycleMixin:
                 and alive_players == {getattr(self, "_ai_view_player_id", None)}):
             return  # Unseen enemies omitted from scoring are not a public win.
         if len(alive_players) == 1:
-            eliminated = ({1, 2} - alive_players).pop()
-            if any(effect.delays_elimination(self, eliminated) for effect in self.field_effects):
+            defeated = [team for team in self.team_ids if team not in alive_players]
+            if any(effect.delays_elimination(self, team)
+                   for team in defeated if team not in self.surrendered_teams for effect in self.field_effects):
                 return
         if len(alive_players) == 1 and self.units:
             self.winner = alive_players.pop()
-            losing_player = 2 if self.winner == 1 else 1
+            losing_player = "、".join(map(str, defeated))
             waiting_returns = set(self.hell_rebirth_unit_ids)
             self.pending_respawn_unit_ids = [
                 unit_id for unit_id in self.pending_respawn_unit_ids if unit_id not in waiting_returns
@@ -497,12 +538,19 @@ class BattleLifecycleMixin:
             self.hell_rebirth_unit_ids.clear()
             self.hell_dragon_return_cells.clear()
             self.win_reason_code = "elimination"
-            has_controlled_survivor = any(
-                getattr(status, "original_control", ())[:1] == (losing_player,)
+            has_controlled_survivor = len(defeated) == 1 and any(
+                getattr(status, "original_control", ())[:1] == (defeated[0],)
                 and getattr(status, "granted_control", ()) == (unit.player_id, unit.controller_hero_id)
                 for unit in self.hero_units(self.winner) for status in unit.statuses
             )
-            if has_controlled_survivor:
+            if surrendered_by is not None:
+                self.win_reason_code = "surrender"
+                self.win_reason_text = f"{surrendered_by} 投降。"
+                action_name = "投降"
+            elif len(defeated) > 1:
+                action_name = "仅剩一个阵营"
+                self.win_reason_text = f"战场仅剩阵营 {self.winner}。"
+            elif has_controlled_survivor:
                 action_name = "已无当前所属的武将"
                 self.win_reason_text = f"玩家 {losing_player} {action_name}。"
             else:
@@ -513,7 +561,7 @@ class BattleLifecycleMixin:
                 actor_unit_id=None,
                 actor_name="系统",
                 actor_player_id=self.winner,
-                target_name=f"玩家 {losing_player}",
+                target_name=surrendered_by or f"玩家 {losing_player}",
                 action_name=action_name,
                 amount=0,
             )

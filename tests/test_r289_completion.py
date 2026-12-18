@@ -82,12 +82,13 @@ class R289Completion(unittest.TestCase):
         battle.perform_action(payload)
         self.settle(battle)
         self.assertEqual((actor.current_mana, actor.attacks_used), (2, 1))
-        self.assertEqual((enemy.current_hp, enemy.shields), (10, 0))
+        damage = battle.damage_rule.calculate_damage(2, enemy.stat("defense"))
+        self.assertEqual((enemy.current_hp, enemy.shields), (12 - damage, 0))
         self.assertFalse(actor.get_skill("meteor_swallow").can_use(battle, actor, payload)[0])
         payload["choice_code"] = "paid"
         battle.perform_action(payload)
         self.settle(battle)
-        self.assertEqual((actor.current_mana, actor.attacks_used, enemy.current_hp), (1, 1, 8))
+        self.assertEqual((actor.current_mana, actor.attacks_used, enemy.current_hp), (1, 1, 12 - 2 * damage))
 
     def test_swallow_cannot_evade_and_does_not_expand_arc_to_second_enemy(self):
         with mock.patch("wujiang.tactical.heroes.registry.opening_player_for_units", return_value=1):
@@ -105,7 +106,8 @@ class R289Completion(unittest.TestCase):
                                "target_unit_id": enemies[0].unit_id,
                                "choice_code": "paid"})
         self.settle(battle)
-        self.assertEqual((enemies[0].current_hp, enemies[0].dodge_charges), (10, 1))
+        damage = battle.damage_rule.calculate_damage(2, enemies[0].stat("defense"))
+        self.assertEqual((enemies[0].current_hp, enemies[0].dodge_charges), (12 - damage, 1))
         self.assertEqual(enemies[1].current_hp, 12)
 
     def test_pain_reset_on_direct_hp_change_and_unlock_next_owner_turn(self):

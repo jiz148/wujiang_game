@@ -1,0 +1,82 @@
+/* Independent of the board's camera transform. Neither layer captures input. */
+.battle-canvas:has(#attack-preview:not([hidden])) #hover-card { display:none; }
+#attack-preview:not([hidden]) ~ .board-hint.has-attack-tip { visibility:hidden; }
+#attack-preview, #attack-focus {
+  --target-ink:#ffad8f;
+  position:absolute;
+  z-index:23;
+  pointer-events:none;
+  user-select:none;
+}
+#attack-preview[hidden], #attack-focus[hidden] { display:none; }
+#attack-preview[data-tone="friendly"], #attack-focus[data-tone="friendly"] { --target-ink:#ffda8f; }
+#attack-preview[data-tone="heal"], #attack-focus[data-tone="heal"] { --target-ink:#80e6c1; }
+#attack-focus {
+  z-index:12;
+  --corner:linear-gradient(var(--target-ink),var(--target-ink));
+  background:
+    var(--corner) left top, var(--corner) left top,
+    var(--corner) right top, var(--corner) right top,
+    var(--corner) left bottom, var(--corner) left bottom,
+    var(--corner) right bottom, var(--corner) right bottom;
+  background-size:25% 2px, 2px 25%;
+  background-repeat:no-repeat;
+  filter:drop-shadow(0 1px 2px #000);
+}
+#attack-preview {
+  width:max-content;
+  box-sizing:border-box;
+  min-width:min(184px,90%);
+  max-width:min(252px,95%);
+  border:1px solid #a98e60;
+  border-radius:6px;
+  box-shadow:0 3px 12px #0009, inset 0 1px #fff1;
+  padding:8px 11px;
+  background:linear-gradient(115deg,#193242fa,#071522fc 75%);
+  color:#f6f3e9;
+  font-size:13px;
+  font-weight:500;
+  line-height:1.4;
+  text-shadow:none;
+  font-variant-numeric:tabular-nums;
+}
+.attack-preview__head,.attack-preview__values { display:flex; align-items:center; gap:7px; }
+.attack-preview__head span {
+  flex-shrink:0;
+  color:var(--target-ink);
+  font-size:11px;
+  font-weight:700;
+  padding:0 4px;
+  border-radius:3px;
+  background:#0003;
+  border:1px solid currentColor;
+}
+.attack-preview__head strong { font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.attack-preview__head small { font-size:12px; margin-left:auto; color:#d2e3ec; flex-shrink:0; }
+.attack-preview__values {
+  justify-content:space-between;
+  border-top:1px solid #f7ddad35;
+  margin-top:5px;
+  padding-top:5px;
+}
+.attack-preview__values b { font-size:16px; color:var(--target-ink); }
+.attack-preview__values span { color:#f3d8aa; white-space:nowrap; }
+.attack-preview__note { margin-top:3px; color:#c4d6df; font-size:12px; }
+@media (any-pointer:coarse) {
+  .board-hint.has-attack-tip::after {
+    content:"长按预览 · 轻点攻击";
+    align-self:center;
+    background:#071622e8;
+    border:1px solid #cda87487;
+    color:#ffdfaa;
+    font-size:12px;
+    padding:3px 7px;
+    border-radius:4px;
+  }
+}
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.reduce-motion) #attack-preview:not([hidden]) {
+    animation:attack-preview-in 105ms ease-out;
+  }
+}
+@keyframes attack-preview-in { from {opacity:0;transform:translateY(3px)} }

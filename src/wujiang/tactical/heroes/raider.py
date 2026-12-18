@@ -1,11 +1,18 @@
-"""R145 Raider: fixed claws and a victim-declared future-mana wager."""
+"""R145 Raider: two-cell claw strike and a victim-declared future-mana wager."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from wujiang.tactical.engine.core import Battle, DamageContext, QueuedAction, Skill, StatusEffect, Unit
-from wujiang.tactical.heroes.common import StealthSkill, positions_to_dict
+from wujiang.tactical.engine.core import (
+    ActionError, Battle, DamageContext, Position, QueuedAction, Skill, StatusEffect, Unit,
+)
+from wujiang.tactical.heroes.ai_candidate_plan import DAMAGE_DEDUPED_RANKED_CANDIDATES
+from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
+from wujiang.tactical.heroes.common import StealthSkill, pattern_signature, positions_to_dict
+from wujiang.tactical.heroes.mechanics.area_helpers import area_patterns_preview, resolve_area_damage
+from wujiang.tactical.heroes.mechanics.declared_area import DeclaredAreaSkillMixin
+from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS
 
 
 def _present(unit: Unit | None) -> bool:
@@ -60,37 +67,86 @@ class RaiderTargetSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
 
-class RaiderDustClawSkill(RaiderTargetSkill):
+class RaiderDustClawSkill(DeclaredAreaSkillMixin, Skill):
+    ai_candidate_plan = DAMAGE_DEDUPED_RANKED_CANDIDATES
+    ai_payload_value_owned = True
+    target_cells_are_geometry_only = True
+
     def __init__(self) -> None:
-        super().__init__("raider_dust_claw", "尘埃之爪", "每本人轮一次；对范内敌人造成固定2格生命伤害。",
-                         max_uses_per_turn=1, target_mode="enemy")
+        super().__init__("raider_dust_claw", "尘埃之爪",
+                         "每本人轮一次；选择至少一格在范内的连续直线两格，按当前攻造成技能伤害。出界部分忽略。",
+                         max_uses_per_turn=1, target_mode="cell")
 
-    def ai_raw_damage_for_impact(self, target: Unit) -> tuple[float, bool]:
-        return 2.0, False
+    def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
+        patterns: dict[tuple[tuple[int, int], ...], list[Position]] = {}
+        for start in battle.cells_within_distance(actor, actor.targeting_range()):
+            for dx, dy in ALL_DIRECTIONS:
+                end = start.offset(dx, dy)
+                cells = [start, end] if battle.in_bounds(end) else [start]
+                patterns.setdefault(pattern_signature(cells), cells)
+        return list(patterns.values())
 
-    def ai_effective_enemy_impact(self, battle: Battle, actor: Unit,
-                                  payload: dict[str, Any], targets: list[Unit] | None = None,
-                                  shared: Any = None, action: dict[str, Any] | None = None) -> bool:
-        target = battle.units.get(str(payload.get("target_unit_id") or ""))
-        return target in self.targets(battle, actor) and not target.magic_immunity
+    def can_use(self, battle: Battle, actor: Unit,
+                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
+        ok, reason = super().can_use(battle, actor, payload)
+        if not ok:
+            return ok, reason
+        if payload and ("cells" in payload or "target_unit_id" in payload or "x" in payload):
+            try:
+                self.chosen_cells(battle, actor, payload)
+            except (ActionError, KeyError, TypeError, ValueError):
+                return False, "请选择至少一格在范内的连续直线两格，出界部分忽略。"
+        return True, ""
+
+    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
+        return area_patterns_preview(battle, actor, self.patterns(battle, actor))
+
+    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Position]:
+        return self.chosen_cells(battle, actor, payload)
+
+    def get_target_units_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Unit]:
+        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))
+
+    def directly_damages_on_use(self) -> bool:
+        return True
+
+    def ai_payload_candidates(self, battle: Battle, actor: Unit,
+                              action: dict[str, Any]) -> list[dict[str, Any]]:
+        enemies = {cell for unit in battle.enemy_units(actor.player_id)
+                   if _present(unit) and battle.unit_can_be_selected(unit, actor=actor)[0]
+                   for cell in battle.unit_cells(unit)}
+        if not enemies:
+            return []
+        body = set(battle.unit_cells(actor))
+        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
+                 "cells": positions_to_dict(cells)} for cells in self.patterns(battle, actor)
+                if not enemies.isdisjoint(cells) and body.isdisjoint(cells)]
+
+    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
+        return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        target = battle.units.get(str(payload.get("target_unit_id") or ""))
-        if target not in self.targets(battle, actor) or target.magic_immunity:
-            return -100.0
-        if target.total_shields() > 0:
-            return 8.0
-        damage = min(target.current_hp, target.damage_fraction_after_limits(2.0))
-        return damage * 100.0 + (60.0 if damage >= target.current_hp else 0.0)
+        cells = battle.payload_positions(payload, "cells")
+        value = 0.0
+        for unit in battle.effect_units_at_cells(cells):
+            if unit.magic_immunity:
+                continue
+            hits = battle.unit_hit_count_for_cells(unit, cells)
+            power = actor.stat("attack") + max(0, hits - 1)
+            amount = battle.damage_rule.calculate_damage(power, unit.stat("defense"))
+            damage = min(unit.current_hp, unit.damage_fraction_after_limits(amount))
+            impact = 8.0 if unit.total_shields() else damage * 100.0 + (60.0 if damage >= unit.current_hp else 0.0)
+            value += impact if unit.player_id != actor.player_id else -impact * 1.35
+        return value
+
+    def ai_priority_score(self, context: AISkillScoreContext) -> float:
+        return context.area_damage_value(self, context.effect_cells(self))
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        target = battle.resolve_declared_target_unit(actor, payload)
-        if target not in self.targets(battle, actor):
-            return
-        battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=0, is_skill=True,
-            action_name=self.name, raw_damage=2, tags={"skill", self.code},
-        ))
+        resolve_area_damage(battle, actor, action_name=self.name, cells=self.chosen_cells(battle, actor, payload),
+                            attack_power=actor.stat("attack"), tags={"skill", self.code})
 
 
 def _mana_guesses(actor: Unit) -> list[str]:
@@ -104,7 +160,7 @@ def _mana_guesses(actor: Unit) -> list[str]:
 class SphinxPrediction(StatusEffect):
     def __init__(self, target_id: str, guess: float, applied_turn: int,
                  source_destructions: int) -> None:
-        super().__init__("斯芬克斯之爪预言", f"下个本人进攻回合结束魔若不为{guess:g}，标记者受5格破魔伤并失5魔。",
+        super().__init__("斯芬克斯之爪预言", f"下个本人进攻回合结束魔若不为{guess:g}，标记者受到按攻5结算的破魔伤害并失5魔。",
                          duration=None)
         self.target_id = target_id
         self.guess = guess
@@ -131,7 +187,7 @@ class SphinxPrediction(StatusEffect):
         battle.queue_skill_effect_action(
             actor=source, display_name="斯芬克斯之爪惩戒",
             effect_code="raider_sphinx_punishment", effect_resolver=_resolve_sphinx_punishment,
-            payload={"ignore_shield": True, "ignore_magic_immunity": True,
+            payload={"attack_power": 5, "ignore_shield": True, "ignore_magic_immunity": True,
                      "target_must_occupy_declared_cell": True},
             target_units=[target], target_cells=battle.unit_cells(target),
             include_cell_units=False, hostile=True,
@@ -145,8 +201,8 @@ def _resolve_sphinx_punishment(battle: Battle, source: Unit, queued: QueuedActio
         if not _present(target) or cells.isdisjoint(battle.unit_cells(target)):
             continue
         hit = battle.resolve_damage(DamageContext(
-            source=source, target=target, attack_power=0, is_skill=True,
-            action_name="斯芬克斯之爪惩戒", raw_damage=5,
+            source=source, target=target, attack_power=5, is_skill=True,
+            action_name="斯芬克斯之爪惩戒",
             ignore_shield=True, ignore_magic_immunity=True,
             tags={"skill", "raider_sphinx_punishment"},
         ))
@@ -162,7 +218,7 @@ class RaiderSphinxClawSkill(RaiderTargetSkill):
 
     def __init__(self) -> None:
         super().__init__("raider_sphinx_claw", "斯芬克斯之爪",
-                         "2轮一次；破魔且无视魔免命中后，受体猜下个本人的轮末魔，猜错受5格破魔伤并失5魔。",
+                         "2轮一次；破魔且无视魔免命中后，受体猜下个本人的轮末魔，猜错受到按攻5结算的破魔伤害并失5魔。",
                          cooldown_turns=2, target_mode="enemy")
 
     def ignores_shield_for_payload(self, battle: Battle, actor: Unit,
@@ -189,7 +245,8 @@ class RaiderSphinxClawSkill(RaiderTargetSkill):
         )
         if not can_change:
             return -25.0
-        potential = min(target.current_hp, target.damage_fraction_after_limits(5.0)) * 100.0
+        amount = battle.damage_rule.calculate_damage(5, target.stat("defense"))
+        potential = min(target.current_hp, target.damage_fraction_after_limits(amount)) * 100.0
         return potential * 0.32 + min(5.0, target.current_mana) * 9.0 - 14.0
 
     def ai_optional_choice_score(self, battle: Battle, actor: Unit,

@@ -144,7 +144,7 @@ class HeavyChargeSkill(DashMoveSkill):
     target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
-        super().__init__("heavy_charge", "重磅冲撞", "每本人轮一次；直线尽量移动2格，周围受当前守值伤害，无视魔免。",
+        super().__init__("heavy_charge", "重磅冲撞", "每本人轮一次；直线尽量移动2格，以当前守为攻对周围造成伤害，无视魔免。",
                          max_distance=2, mana_cost=0, max_uses_per_turn=1, straight_only=True)
 
     @staticmethod
@@ -197,7 +197,12 @@ class HeavyChargeSkill(DashMoveSkill):
             return -1000.0
         value = 0.0
         for unit in battle.effect_units_at_cells(self.landing_ring(battle, actor, landing), ignore=actor):
-            damage = min(unit.current_hp, actor.stat("defense"))
+            if unit.total_shields() > 0:
+                continue
+            amount = battle.damage_rule.calculate_damage(actor.stat("defense"), unit.stat("defense"))
+            damage = min(unit.current_hp, unit.damage_fraction_after_limits(amount))
+            if damage <= 0:
+                continue
             value += (25.0 + damage * 45.0) * (1.0 if unit.player_id != actor.player_id else -1.5)
         return value - 10.0
 
@@ -215,7 +220,7 @@ class HeavyChargeSkill(DashMoveSkill):
         battle.queue_skill_effect_action(
             actor=actor, display_name="重磅冲撞·震击", effect_code="heavy_charge_impact",
             target_units=targets, target_cells=cells, include_cell_units=False,
-            payload={"cells": positions_to_dict(cells), "power": actor.stat("defense"),
+            payload={"cells": positions_to_dict(cells), "attack_power": actor.stat("defense"),
                      "ignore_magic_immunity": True},
             effect_resolver=self.resolve_impact,
         )
@@ -223,9 +228,10 @@ class HeavyChargeSkill(DashMoveSkill):
     @staticmethod
     def resolve_impact(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
         cells = battle.payload_positions(queued.payload, "cells")
+        power = queued.payload["attack_power"] if "attack_power" in queued.payload else queued.payload["power"]
         for target in battle.effect_units_at_cells(cells, ignore=actor):
             battle.resolve_damage(DamageContext(
-                source=actor, target=target, attack_power=0, raw_damage=float(queued.payload["power"]),
+                source=actor, target=target, attack_power=power,
                 is_skill=True, action_name="重磅冲撞", ignore_magic_immunity=True,
                 area_cell_hits=1, tags={"skill", "heavy_charge"},
             ))
@@ -336,10 +342,7 @@ class HeraclesRangedGuard(Trait):
             return
         if battle.distance_between_units(ctx.source, owner) <= 1:
             return
-        if ctx.raw_damage is not None:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - 1.0)
-        else:
-            ctx.attack_power = max(0.0, ctx.attack_power - 1.0)
+        ctx.adjust_damage_power(-1)
 
 
 class HeraclesWrathReset(Trait):

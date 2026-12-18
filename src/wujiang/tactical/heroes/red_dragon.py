@@ -274,7 +274,7 @@ class HotWindStatus(StatusEffect):
         if getattr(battle, "_ai_probe_active", False):
             return
         failed = battle.roll_chance(0.5, action_name="红龙热风动作判定",
-                                    beneficiary_player_id=3 - owner.player_id)
+                                    beneficiary_player_id=owner.player_id, good_when_true=False)
         payload["action_effect_failure_checked"] = True
         if failed:
             payload["action_failed_by_effect"] = self.name

@@ -38,8 +38,7 @@ def _shell_crossing_damage(battle: Battle, actor: Unit, queued: QueuedAction) ->
         if (_present(target) and _present(actor)
                 and not set(queued.target_cells).isdisjoint(battle.unit_cells(target))):
             battle.resolve_damage(DamageContext(
-                source=actor, target=target, attack_power=0,
-                raw_damage=actor.stat("defense"), is_skill=True,
+                source=actor, target=target, attack_power=actor.stat("defense"), is_skill=True,
                 action_name="海螺炮弹穿人", tags={"skill", "orca_shell_crossing"},
             ))
 
@@ -48,7 +47,7 @@ class OrcaShellMovement(Trait):
     grants_pass_through = True
 
     def __init__(self) -> None:
-        super().__init__("海螺炮弹直线冲刺", "直线普通移动可额外移动3格且能穿人；该回合不能普攻，逐次穿人造成当前守的伤害。")
+        super().__init__("海螺炮弹直线冲刺", "直线普通移动可额外移动3格且能穿人；该回合不能普攻，每次穿人以当前守为攻造成伤害。")
 
     def bind(self, owner: Unit) -> "OrcaShellMovement":
         super().bind(owner)
@@ -137,7 +136,7 @@ class OrcaShellMovement(Trait):
                 effect_resolver=_shell_crossing_damage, target_units=[target],
                 target_cells=[cell], include_cell_units=False,
                 hostile=target.player_id != owner.player_id,
-                payload={"cells": [cell.to_dict()]},
+                payload={"cells": [cell.to_dict()], "attack_power": owner.stat("defense")},
                 segment_index=index, segment_count=len(crossings),
             )
 

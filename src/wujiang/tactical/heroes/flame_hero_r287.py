@@ -121,10 +121,10 @@ def _resolve_fist_line(battle: Battle, actor: Unit, queued: QueuedAction) -> Non
     if (not _present(actor) or not _present(target)
             or not set(battle.unit_cells(target)).intersection(cells)):
         return
+    power = queued.payload.get("attack_power", queued.payload.get("fist_distance"))
     battle.resolve_damage(DamageContext(
-        source=actor, target=target, attack_power=0,
-        raw_damage=float(queued.payload["fist_distance"]), is_skill=True,
-        action_name="飞拳沿线", tags={"skill", "flame_flying_fist", "fire"},
+        source=actor, target=target, attack_power=float(power),
+        is_skill=True, action_name="飞拳沿线", tags={"skill", "flame_flying_fist", "fire"},
     ))
 
 
@@ -134,7 +134,7 @@ class FlameFlyingFistSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("flame_flying_fist", "飞拳",
-                         "范6；每本人轮最多2次。无拳时选格召拳并沿线伤；已有拳时破坏旧拳并再沿线伤，不召新拳。",
+                         "范6；每本人轮最多2次，沿线伤害按与拳的距离作为攻结算。无拳时选格召拳并沿线伤；已有拳时破坏旧拳并再沿线伤，不召新拳。",
                          max_uses_per_turn=2, target_mode="cell")
 
     def cells(self, battle: Battle, actor: Unit, *, public: bool = False) -> list[Position]:
@@ -196,11 +196,12 @@ class FlameFlyingFistSkill(Skill):
         for unit in battle.effect_units_at_cells(between):
             if not _present(unit):
                 continue
+            damage = min(unit.current_hp, battle.damage_rule.calculate_damage(power, unit.stat("defense")))
             if unit.player_id != actor.player_id:
                 if battle.unit_can_be_selected(unit, actor=actor)[0]:
-                    score += min(unit.current_hp, power) * 95.0
+                    score += damage * 95.0
             else:
-                score -= min(unit.current_hp, power) * 150.0
+                score -= damage * 150.0
         return score
 
     def ai_priority_score(self, context: Any) -> float:
@@ -229,7 +230,7 @@ class FlameFlyingFistSkill(Skill):
                 continue
             battle.queue_skill_effect_action(
                 actor=actor, display_name="飞拳沿线", effect_code="flame_flying_fist_line",
-                payload={"fist_target_id": target.unit_id, "fist_distance": power,
+                payload={"fist_target_id": target.unit_id, "attack_power": power,
                          "fist_between_cells": positions_to_dict(between)},
                 target_units=[target], include_cell_units=False,
                 hostile=target.player_id != actor.player_id,
@@ -332,14 +333,14 @@ def _resolve_flame_aura(battle: Battle, actor: Unit, queued: QueuedAction) -> No
     battle.log_public_event(f"{actor.name} 的炎人周围灼烧影响 {target.name}。",
                             source=actor, target=target)
     battle.resolve_damage(DamageContext(
-        source=actor, target=target, attack_power=0, raw_damage=4,
+        source=actor, target=target, attack_power=4,
         is_skill=True, action_name="炎人周围灼烧", tags={"skill", "flame_hero_aura", "fire"},
     ))
 
 
 class FlameHeroAuraTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("炎人周围灼烧", "每个英雄回合结束时，周围其他单位受到4点伤害。")
+        super().__init__("炎人周围灼烧", "每个英雄回合结束时，周围其他单位受到按攻4结算的伤害。")
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         owner = self.owner

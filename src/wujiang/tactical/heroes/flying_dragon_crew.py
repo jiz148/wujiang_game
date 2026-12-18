@@ -366,7 +366,7 @@ class ScoutAttackSlowTrait(Trait):
 
 class HelmsmanShipPermissionTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("舵手乘船机动", "乘骑飞龙船时，该船速+2，穿人后逐次造成固定4伤。")
+        super().__init__("舵手乘船机动", "乘骑飞龙船时，该船速+2，穿人后逐次按攻4造成伤害。")
 
 
 class ScoutShipGuardPermissionTrait(Trait):

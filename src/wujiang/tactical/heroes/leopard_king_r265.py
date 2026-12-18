@@ -441,20 +441,19 @@ class LeopardBeastSeparationSkill(Skill):
 
 
 class LeopardDistanceGuardTrait(Trait):
-    """Resolve distance at the actual HP-loss step, after shields and defense."""
+    """Resolve distance after shields. Only a positive melee hit rolls for a block."""
 
     def __init__(self) -> None:
-        super().__init__("豹头近远防御", "远程生命伤害-1；近战生命伤害有1/2概率完全无效。")
+        super().__init__("豹头近远防御", "远程伤害值-1；近战伤害有1/2概率完全无效。")
 
-    def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
+    def on_final_damage(self, battle: Battle, ctx: DamageContext) -> None:
         owner = self.owner
         source = ctx.source
-        if (owner is None or ctx.target is not owner or ctx.raw_damage is None
-                or ctx.raw_damage <= 0 or source is None or source is owner
+        if (owner is None or ctx.target is not owner or source is None or source is owner
                 or source.position is None or owner.position is None):
             return
         if battle.distance_between_units(source, owner) > 1:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - 1.0)
+            ctx.adjust_damage_power(-1)
         else:
             ctx.complete_block_chance = 1.0 - (1.0 - ctx.complete_block_chance) * 0.5
             ctx.complete_block_label = "豹头近战免伤"

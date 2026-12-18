@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from wujiang.tactical.rooms.ai_router import choose_for_room
+
+
 class RoomSimulationMixin:
     """A cohesive Battle responsibility with no independent state."""
 
@@ -24,7 +27,7 @@ class RoomSimulationMixin:
                     return None
                 prompt = self.battle.pending_damage_choice
                 unit = self.battle.choice_prompt_unit(prompt["unit_id"])
-                return choose_damage_choice_action(self.battle), "ai_damage_choice", unit
+                return choose_for_room(self, choose_damage_choice_action), "ai_damage_choice", unit
             if self.battle.current_respawn_prompt() is not None:
                 seat = self._current_prompt_seat()
                 if seat is None or not seat.is_ai_controlled:
@@ -37,7 +40,7 @@ class RoomSimulationMixin:
                 if not options:
                     return None
                 difficulty = seat.ai_difficulty_override or self.default_ai_difficulty
-                payload = choose_respawn_action(self.battle, unit, options, difficulty)
+                payload = choose_for_room(self, choose_respawn_action, unit, options, difficulty)
                 if payload is None:
                     fallback = options[0]
                     payload = {"type": "respawn_select", "unit_id": unit.unit_id, "x": fallback.x, "y": fallback.y}
@@ -52,7 +55,7 @@ class RoomSimulationMixin:
                 reactor = self.battle.get_unit(current_unit_id)
                 options = self.battle.reaction_snapshot_for(reactor).get("actions", [])
                 difficulty = seat.ai_difficulty_override or self.default_ai_difficulty
-                payload = choose_chain_reaction(self.battle, reactor, options, difficulty)
+                payload = choose_for_room(self, choose_chain_reaction, reactor, options, difficulty)
                 return (payload or {"type": "chain_skip"}, "ai_chain", reactor)
             dragon_payload = self._choose_ai_dragon_return_payload()
             if dragon_payload is not None:
@@ -72,11 +75,7 @@ class RoomSimulationMixin:
             if current_unit is None and not actors:
                 return None
             difficulty = seat.ai_difficulty_override or self.default_ai_difficulty
-            payload, actor = choose_turn_bundle_action(
-                self.battle,
-                actors,
-                difficulty,
-            )
+            payload, actor = choose_for_room(self, choose_turn_bundle_action, actors, difficulty)
             return payload, "ai_turn", actor or current_unit
         except ActionError:
             seat = self._current_prompt_seat()
@@ -85,9 +84,7 @@ class RoomSimulationMixin:
             if self.battle.pending_damage_choice is not None:
                 prompt = self.battle.pending_damage_choice
                 unit = self.battle.choice_prompt_unit(prompt["unit_id"])
-                return {"type": "damage_choice", "unit_id": prompt["unit_id"],
-                        "stat_name": "decline", "target_unit_id": (prompt["options"][0]
-                        if prompt.get("kind") in {"attack_swap", "formation"} else "decline")}, "ai_damage_fallback", unit
+                return self._damage_choice_fallback_payload(), "ai_damage_fallback", unit
             if self.battle.pending_chain is not None:
                 current_unit_id = self.battle.pending_chain.current_unit_id()
                 reactor = self.battle.get_unit(current_unit_id) if current_unit_id else None
@@ -184,7 +181,10 @@ class RoomSimulationMixin:
         if self.battle is None or self.battle.pending_damage_choice is None:
             raise ActionError("当前没有待选择的伤害。")
         prompt = self.battle.pending_damage_choice
-        mandatory = prompt.get("kind") in {"attack_swap", "formation"}
+        mandatory = prompt.get("kind") in {
+            "attack_swap", "formation", "required_placement", "required_unit_selection",
+            "required_direction", "required_option_selection",
+        }
         if mandatory and not prompt.get("options"):
             raise ActionError("当前必选提示没有合法选项，不能跳过结算。")
         return {"type": "damage_choice", "unit_id": prompt["unit_id"],
@@ -201,7 +201,8 @@ class RoomSimulationMixin:
         prompt = self.battle.pending_damage_choice
         action_id = self.last_action_id
         try:
-            self._perform_battle_action(choose_damage_choice_action(self.battle), reason="ai_damage_choice")
+            payload = choose_for_room(self, choose_damage_choice_action)
+            self._perform_battle_action(payload, reason="ai_damage_choice")
         except Exception as error:
             # A post-commit reporting error must not replay an already accepted
             # action or accidentally answer the next choice with a fallback.
@@ -417,9 +418,9 @@ class RoomSimulationMixin:
             or self.battle.current_respawn_prompt() is not None
         ):
             return None
-        active_team = self.battle.active_player
+        active_seat = self._current_prompt_seat()
         for seat in sorted(self.seats.values(), key=lambda item: item.player_id):
-            if not seat.is_ai_controlled or seat.team_id == active_team:
+            if not seat.is_ai_controlled or seat is active_seat:
                 continue
             owned_units = [
                 unit
@@ -429,7 +430,7 @@ class RoomSimulationMixin:
             if not owned_units:
                 continue
             difficulty = seat.ai_difficulty_override or self.default_ai_difficulty
-            payload = choose_instant_action(self.battle, owned_units, difficulty)
+            payload = choose_for_room(self, choose_instant_action, owned_units, difficulty)
             if payload is not None:
                 return payload
         return None
@@ -480,14 +481,14 @@ class RoomSimulationMixin:
                     steps += 1
                 elif self.battle.pending_damage_choice is not None:
                     seat = self._current_prompt_seat()
-                    if seat is None or not seat.is_ai:
+                    if seat is None or not seat.is_ai_controlled:
                         break
                     damage_choice_attempted = True
                     self._perform_ai_damage_choice()
                     steps += 1
                 elif self.battle.current_respawn_prompt() is not None:
                     seat = self._current_prompt_seat()
-                    if seat is None or not seat.is_ai:
+                    if seat is None or not seat.is_ai_controlled:
                         break
                     prompt = self.battle.current_respawn_prompt()
                     if prompt is None:
@@ -497,7 +498,7 @@ class RoomSimulationMixin:
                     if not options:
                         break
                     difficulty = seat.ai_difficulty_override or self.default_ai_difficulty
-                    payload = choose_respawn_action(self.battle, unit, options, difficulty)
+                    payload = choose_for_room(self, choose_respawn_action, unit, options, difficulty)
                     if payload is None:
                         fallback = options[0]
                         payload = {"type": "respawn_select", "unit_id": unit.unit_id, "x": fallback.x, "y": fallback.y}
@@ -505,7 +506,7 @@ class RoomSimulationMixin:
                     steps += 1
                 elif self.battle.pending_chain is not None:
                     seat = self._current_prompt_seat()
-                    if seat is None or not seat.is_ai:
+                    if seat is None or not seat.is_ai_controlled:
                         break
                     current_unit_id = self.battle.pending_chain.current_unit_id()
                     if not current_unit_id:
@@ -513,7 +514,7 @@ class RoomSimulationMixin:
                     reactor = self.battle.get_unit(current_unit_id)
                     options = self.battle.reaction_snapshot_for(reactor).get("actions", [])
                     difficulty = seat.ai_difficulty_override or self.default_ai_difficulty
-                    payload = choose_chain_reaction(self.battle, reactor, options, difficulty)
+                    payload = choose_for_room(self, choose_chain_reaction, reactor, options, difficulty)
                     self._perform_battle_action(payload or {"type": "chain_skip"}, reason="ai_chain")
                     steps += 1
                 else:
@@ -530,18 +531,14 @@ class RoomSimulationMixin:
                         steps += 1
                     else:
                         seat = self._current_prompt_seat()
-                        if seat is None or not seat.is_ai:
+                        if seat is None or not seat.is_ai_controlled:
                             break
                         current_unit = self.battle.current_turn_unit()
                         actors = self.battle.current_turn_bundle_units(include_banished=False)
                         if current_unit is None and not actors:
                             break
                         difficulty = seat.ai_difficulty_override or self.default_ai_difficulty
-                        payload, _actor = choose_turn_bundle_action(
-                            self.battle,
-                            actors,
-                            difficulty,
-                        )
+                        payload, _actor = choose_for_room(self, choose_turn_bundle_action, actors, difficulty)
                         self._perform_battle_action(
                             payload,
                             reason="ai_turn",
@@ -557,7 +554,7 @@ class RoomSimulationMixin:
                     # not keep retrying the same broken prompt in this loop.
                     raise
                 seat = self._current_prompt_seat()
-                if seat is None or not seat.is_ai:
+                if seat is None or not seat.is_ai_controlled:
                     break
                 if self.battle.pending_damage_choice is not None:
                     self._perform_battle_action(self._damage_choice_fallback_payload(), reason="ai_damage_fallback")

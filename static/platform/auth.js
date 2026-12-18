@@ -95,5 +95,5 @@ export function renderProfilePanel() {
   const createButton = $("create-room");
   const joinButton = $("join-room");
   if (createButton) createButton.disabled = !userLoggedIn() || !state.profileReady;
-  if (joinButton) joinButton.disabled = !userLoggedIn() || !state.profileReady || !String(joinCode?.value || "").trim();
+  if (joinButton) joinButton.disabled = !userLoggedIn() || state.roomJoinBusy || state.roomCreateBusy || !String(joinCode?.value || "").trim();
 }

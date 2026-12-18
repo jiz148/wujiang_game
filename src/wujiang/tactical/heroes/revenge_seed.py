@@ -135,7 +135,12 @@ class RevengeSeedSkill(Skill):
 
 class RevengeDamageSharingTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("复仇分担", "受到其他单位伤害时先减1；余伤同时施加给自身和伤害来源。")
+        super().__init__("复仇分担", "受到其他单位的伤害时先减1，再按自身和伤害来源各自的守分别结算。")
+
+    def on_final_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        if (ctx.target is self.owner and _present(ctx.source) and ctx.source is not self.owner
+                and "revenge_share" not in ctx.tags):
+            ctx.adjust_damage_power(-1)
 
     def on_final_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
         owner = self.owner
@@ -145,15 +150,15 @@ class RevengeDamageSharingTrait(Trait):
         source = ctx.source
         if not _present(source) or source is owner:
             return
-        ctx.raw_damage = max(0.0, ctx.raw_damage - 1.0)
-        if ctx.raw_damage <= 0:
-            return
+        payload = {"after_death_effect": True, "share_is_skill": ctx.is_skill}
+        if ctx.raw_damage_was_explicit:
+            payload["share_amount"] = ctx.raw_damage
+        else:
+            payload["attack_power"] = ctx.attack_power
         battle.queue_skill_effect_action(
             actor=owner, display_name="复仇分担", effect_code="revenge_share",
             target_units=[source], target_cells=battle.unit_cells(source),
-            include_cell_units=False, payload={"share_amount": ctx.raw_damage,
-                                               "after_death_effect": True,
-                                               "share_is_skill": ctx.is_skill},
+            include_cell_units=False, payload=payload,
             effect_resolver=self.resolve_shared_damage,
         )
 
@@ -163,8 +168,8 @@ class RevengeDamageSharingTrait(Trait):
             target = battle.units.get(target_id)
             if _present(target):
                 battle.resolve_damage(DamageContext(
-                    source=owner, target=target, attack_power=0,
-                    raw_damage=float(queued.payload["share_amount"]),
+                    source=owner, target=target, attack_power=queued.payload.get("attack_power", 0),
+                    raw_damage=queued.payload.get("share_amount"),
                     is_skill=bool(queued.payload["share_is_skill"]),
                     action_name="复仇分担", tags={"revenge_share"},
                 ))

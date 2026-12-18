@@ -1,5 +1,33 @@
 # wujiang_game Project Map
 
+- 2026-12-18 战场叠层定位。`static/styles.css` 中仅底板 `#board` 决定 `#board-world` 的尺寸，`#board-pieces` 绝对定位铺满，避免骑手和坐骑生命标签的最小宽高撑大整层。自走棋仍由 `applyChessGrid` 显式指定两层轨道。`battle-ui.js` 将坐骑标签放在实际占用的最下排左侧，`core/events.js` 用 `unitBoundsRelativeToStage` 按全部占格聚焦。浏览器检查见 `tools/verify_frontend_boot.py` 的 `MOUNT_GRID_ALIGNED`，比较 16×11 棋盘和 3×3 身体子格四边。
+
+- 2026-12-17 标准与沙盒 BP 每局由 `RoomBPMixin._bp_default_control()` 给全部参与席位默认勾选「交给 AI」。禁选仍由各席位或队长负责，开战时按分配页的选择接管。恢复同局保留明确关闭的开关，新一局恢复默认。
+
+- 2026-12-17 BP 禁选顺序。禁选和阵容确认期间，`room_bp_mixin.py` 用清理后的 `_bp_sequence()` 下发 `draft_steps`。按 `participant_id` 区分个人席位与双队队长，`round_index` 按非空轮次计数，重复等级不合并。前端 `static/tactical/bp-ui.js` 的 `draftOrder` 和 `draft.css` 用 `actions[i]` 补已完成的武将，`step_index` 标当前步，支持按轮跳转与回到当前。只读预览不改确认目标。测试在 `tests/test_multigroup_bp.py`、`tests/test_multigroup_ui.py`。
+
+- 2026-12-17 伤害统一由各技能、特性、场地和羁绊声明 `DamageContext.attack_power`。数值修正在换算前调用 `adjust_damage_power`。命中后才确定基础攻的效果通过 `hit_power_resolver` 延迟到盾与回避之后。AI 把各分支攻值换算后再求期望。`raw_damage` 仅传入明确的生命量或已换算的结果。`tools/check_damage_units.py` 静态排查新增直接扣血入口和可疑增减。
+
+- 2026-12-17 能力分配。武将用 `heroes/mechanics/stat_allocation.py` 的 StatAllocation 描述顺序、总额、上下限、初值及已锁定前缀。结算中选择放在 choice_context.allocation，施放前需接着选格的放在 choice_pattern 的 selection.allocation。前端 `tactical/stat-allocation.js` 与配套样式统一呈现。BattleExecutionMixin 按当前提示校验整组后还原既有选择，保持 AI 和逐项重放兼容。新增同类手动分配应复用此流程。
+
+- 2026-12-17 普通移动登骑。Battle.action_snapshot_for 输出 move_path 的合法落点，前端 targeting.js 在选格和确认两处使用这些落点，不能仅凭已有乘骑关系判断。unit_path 的区域含义不同。标准 AI 的 HeroAIPolicy.mounted_move_destinations 默认不提供候选，MoveCandidateBuilder 将武将提出的换乘位置与合法落点取交集，仍走移动校验和评分。
+
+- 2026-12-17 技能结算中选格。前端 `tactical/board-choices.js` 解析位置选项，`targeting.js` 高亮，`board-input.js` 直接提交，`battle-ui.js` 提示进度及同格选人。位置类提示共用这条路径。混合选项仅在 `choice_context.board_cells` 明示时启用，方向向量仍走方向选择。引擎只公开必要的预览字段，保留原始选项、可选放弃和强制选择语义。多步移动保留真实起点与已走路线，避免在等待选择时依据回滚后的盘面评分。
+
+- 2026-12-16 多组对战。普通对战与 BP 支持 2～4 席自由分配到 2～4 个阵营。战斗 Unit.player_id 表示阵营，owner_seat_id 表示操作者。heroes/registry.py 按各席首将决定轮序，允许队友相邻，按玩家循环跳空。battle_lifecycle.py 按实际参战阵营判胜和投降，三四阵营到上限从存活方随机判胜。room_bp_mixin.py 中 individual 的禁选键是席位号，玩家各自选将、预算、托管，胜场按阵营。多人 BP 普通战场，所有 BP 同队和跨队都不能重复。标准池按人数扩容，特别为 1 和 10 级各保留至少全员一轮。沙盒优先保证全员选满，无合法禁用对象的步骤自动跳过，bp_skipped_bans 保存原步骤索引，界面显示跳过次数。详见 docs/BP特殊模式规则.md、docs/通用规则.md、static/tactical/teams.js 和 tests/test_multigroup_*.py。
+
+- 2026-12-16 对局决策预览。自走棋商店详情、购买与强化前的预算和羁绊预览在 `static/tactical/autochess-ui.js`、`arena.css`。BP 当前可禁选池与双将对比在 `bp-ui.js`、`draft.css`，读 `heroes/registry.py` 提供的 `skill_costs` 基础消耗。战场 `attack-preview.js` 和 `battle-ui.js` 共用可见目标的面板估算，普攻次数取自 `engine/battle_presentation.py` 的 `attack_use_cost`。长按只预览，轻点沿用棋盘提交。回归见 `tests/test_chess_shop.py`、`test_bp_pool.py`、`test_battle_forecast.py`。
+
+- 2026-12-15 联机第一阶段。邀请入口由 `static/core/ui.js`、`platform/home.js`、`core/events.js` 和 `tactical/session.js` 保留房号并恢复身份。BP、自走棋在 `room_lobby_mixin.py` 按账号找回席位，自走棋一键补 AI 是一次房间修改。`static/core/connection.js` 与 `net.js`、`render.js` 区分断线、登录失效和房间关闭。提交结果不明时只取新快照，不重发操作。个人建房偏好存入账号库，`RoomSettings` 在建房时固定，子局和 AI 工作线程使用同一份设置。BP 行动候选与预估、强制结算说明分别见 `battle-ui.js` 和 `autochess-ui.js`。回归在 `tests/test_behavior.py` 及 `test_invite_navigation.py`、`test_room_settings*.py`、`test_battle_forecast.py`、`test_chess_finish.py`。
+
+- 2026-12-15 动态血条与命中。BP 和自走棋分别用 `static/tactical/combat-impact.js` 的 `battleHealth`、`chessHealth` 保存棋盘重绘间的实血和残影进度。命中按 `combatLosses` 的可见净掉血匹配动作目标，`combat-cues.js` 在落点播放受击反馈，音效沿用 `battle-feedback.js` 的声音开关。新棋盘和非连续回放清理进度，不改结算。
+
+- 2026-12-15 Windows 临时隧道启动。双击 `start_windows_server.bat` 后，`scripts/start_windows_server.ps1` 保留公网 `--public-base-url` 供房间邀请。`scripts/windows_server_ready.ps1` 检查本机游戏服务后打开回环地址，独立探测公网 `/api/health/live` 成功后再复制。回归见 `tests/test_windows_launcher.py`。
+
+- 2026-12-15 战场动作与数值。BP、普通战场和自走棋共用 `static/tactical/combat-cues.js`、`combat-cues.css`，按可见快照比较同一单位的生命和魔力净减少量。防御动作主体为防御目标。自走棋 `battle_observer_snapshot` 仅补充最近 12 个阵亡单位的 id 和实际资源值。镜头、切盘、回放和新局应同步更新或重置提示，避免跨视角推断数据。
+
+- 2026-12-15 菜单与对局界面。`static/core/router.js` 的 `CAMPAIGN_ENABLED` 控制战役入口和旧书签，默认关闭，保留存档与接口。主菜单、房间样式见 `static/platform/menu.js`、`lobby.css`。禁选预览、提交与布局见 `tactical/bp-ui.js`、`draft.css`。两种棋盘的镜头由 `core/events.js` 统一换算，样式见 `tactical/arena.css`。自走棋拖放经 `tactical/deployment-drag.js` 复用原有放置动作。回归见 `tests/test_behavior.py`、`tests/test_deployment_drag.py`。
+
 - 2026-12-02 通用即时连锁检查。开窗前由 `engine/battle_reactions.py` 对当前段逐个判定实际受体，普通反应、援护和对应 AI 查询 `QueuedAction.reaction_target_unit_ids`。声明的原始目标及格用于正式结算与预览，纯布置不提前开窗。延迟触发、已确认伤害及明确响应敌方行动本身的技能走原有专属入口。规则见《通用规则》，静态核对后待合批测试。
 
 - 2026-12-02 落点与连锁。通用声明记录纯几何格，普通连锁、船体支援和对应AI使用实际受体。轮初位置快照运行于单位刷新之前。R020、R102、R371、R372 修主动放置的范。R389 的1×5壕沟与5×5毒气允许棋盘边界裁切，壕沟按实际经过与轮初豁免结算。R079 修心眼AI。R170与R315两处源表无伤改动已同步。见《武将实现经验与修复记录》。

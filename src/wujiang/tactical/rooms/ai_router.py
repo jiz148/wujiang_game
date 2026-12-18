@@ -1,8 +1,7 @@
 """Live battle AI selection.
 
-Rooms call these wrappers. The process setting decides whether the next
-decision uses the bounded picker or the detailed scorer. Both modules stay
-in place, and a change applies without restarting the match.
+Rooms bind the mode captured at creation for each call, including in background jobs.
+Direct callers without a room continue to use the operator configuration.
 """
 from __future__ import annotations
 
@@ -18,6 +17,7 @@ from wujiang.tactical.rooms import simple_ai
 from wujiang.tactical.rooms import tendency
 
 _detailed_picker = ContextVar("ai_isolated_detailed_picker", default=False)
+_room_mode = ContextVar("room_ai_mode", default=None)
 
 
 @contextmanager
@@ -29,10 +29,25 @@ def detailed_picker_scope():
         _detailed_picker.reset(token)
 
 
-def _picker():
+def choose_for_room(room, chooser, *args):
+    """Preserve the direct chooser signatures used by AI capture and playback.
+
+    Bind in the executing thread. Parallel pre-turn probes use a partial
+    GameRoom with no settings and force detailed_picker_scope separately.
+    """
+    settings = getattr(room, "room_settings", None)
+    token = _room_mode.set(settings.ai_mode if settings else None)
+    try:
+        return chooser(room.battle, *args)
+    finally:
+        _room_mode.reset(token)
+
+
+def _picker(mode: str | None = None):
     if _detailed_picker.get():
         return detailed
-    mode = ai_decision_mode()
+    if mode is None:
+        mode = _room_mode.get() or ai_decision_mode()
     if mode == "model":
         return model_ai
     if mode == "tendency":

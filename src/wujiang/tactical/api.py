@@ -170,14 +170,13 @@ def get_rooms_state(ctx: RequestContext) -> None:
                 },
             )
             return
-    if auth_user is not None and not room.seat_for_token(player_token):
-        if room.mode == "autochess":
-            restored_seat = next((seat for seat in room.seats.values()
-                                  if seat.is_human and seat.account_user_id == auth_user.user_id), None)
-            if restored_seat is not None and restored_seat.token:
-                player_token = restored_seat.token
-                recovered = True
-        elif is_campaign_launch(room):
+    if auth_user is not None and room.mode in {"bp", "autochess"} and not is_campaign_launch(room):
+        restored_token = room.resume_player_token(auth_user.user_id, player_token)
+        if restored_token and restored_token != player_token:
+            recovered = True
+        player_token = restored_token
+    elif auth_user is not None and not room.seat_for_token(player_token):
+        if is_campaign_launch(room):
             checkpoint = campaign_runtime.STRATEGY_STORE.battle_checkpoint(room.room_id)
             if checkpoint is not None and auth_user.user_id in checkpoint.participant_user_ids:
                 campaign_runtime.STRATEGY_STORE.get_campaign_for_user(checkpoint.campaign_id, auth_user.user_id)
@@ -268,7 +267,11 @@ def post_rooms_create(ctx: RequestContext) -> None:
             str(player_name),
             str(room_mode or DEFAULT_ROOM_MODE),
             account_user_id=auth_user.user_id,
+            room_settings=runtime.AUTH_STORE.room_settings(auth_user.user_id),
         )
+    except AuthError as exc:
+        auth_error_response(handler, exc)
+        return
     except RoomError as exc:
         json_response(handler, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         return
@@ -291,6 +294,7 @@ def post_rooms_tutorial_start(ctx: RequestContext) -> None:
             str(player_name),
             "classic",
             account_user_id=auth_user.user_id,
+            room_settings=runtime.AUTH_STORE.room_settings(auth_user.user_id),
         )
         room.experience_kind = "tutorial"
         room.launch_context = make_launch_context("tutorial")
@@ -299,6 +303,9 @@ def post_rooms_tutorial_start(ctx: RequestContext) -> None:
         room.select_hero(player_token, "ellie", 1, seat_id=2)
         room.start_battle(player_token)
         room.configure_tutorial()
+    except AuthError as exc:
+        auth_error_response(handler, exc)
+        return
     except RoomError as exc:
         json_response(handler, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         return
@@ -324,13 +331,17 @@ def post_rooms_quick_ai_start(ctx: RequestContext) -> None:
             player1_roster=list(config["player_hero_codes"]),
             player2_roster=list(config["opponent_hero_codes"]),
             start_immediately=True,
-ai_difficulty=str(config["ai_difficulty"]),
+            ai_difficulty=str(config["ai_difficulty"]),
             host_account_user_id=auth_user.user_id,
+            room_settings=runtime.AUTH_STORE.room_settings(auth_user.user_id),
         )
         room.experience_kind = "quick_ai"
         room.launch_context = make_launch_context("quick_ai")
         room.resolve_ai_until_human_input()
         room.touch()
+    except AuthError as exc:
+        auth_error_response(handler, exc)
+        return
     except RoomError as exc:
         json_response(handler, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         return
@@ -662,7 +673,10 @@ def post_rooms_set_seat_controller(ctx: RequestContext) -> None:
     controller_type = payload.get("controller_type", "open")
     try:
         room = ROOMS.get_room(str(room_id))
-        room.set_seat_controller(str(player_token or ""), seat_id, str(controller_type or "open"))
+        if payload.get("fill_open_seats") is True and controller_type == "ai":
+            room.fill_open_chess_seats(str(player_token or ""))
+        else:
+            room.set_seat_controller(str(player_token or ""), seat_id, str(controller_type or "open"))
     except RoomError as exc:
         room = None
         try:

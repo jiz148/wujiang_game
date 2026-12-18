@@ -1,12 +1,19 @@
 // HTTP access to the backend plus the formatting helpers every screen uses.
 import { screenRoute } from '../core/router.js';
+import { markConnectionLost } from './connection.js';
 import { ANALYTICS_SESSION_KEY, ROOM_NAME_PREFIX, ROOM_TOKEN_PREFIX, state } from '../core/state.js';
 import { positionKey, selectedAction } from '../tactical/vfx.js';
 import { $ } from './dom.js';
 
 
 export async function fetchJson(url, options = {}) {
-  const { timeoutMs = 0, ...rest } = options;
+  const roomId = state.room?.room_id;
+  const roomWrite = roomId && options.method === "POST"
+    && url.startsWith("/api/rooms/") && !["/api/rooms/create", "/api/rooms/leave"].includes(url);
+  if (roomWrite && (state.connectionLostAt || state.reconcilingAction)) {
+    throw {error: "请等待房间重新同步后再操作。"};
+  }
+  const { timeoutMs = roomWrite ? 15000 : 0, ...rest } = options;
   const headers = {
     "Content-Type": "application/json",
     ...(state.authToken ? { Authorization: `Bearer ${state.authToken}` } : {}),
@@ -25,17 +32,24 @@ export async function fetchJson(url, options = {}) {
     try {
       payload = raw ? JSON.parse(raw) : {};
     } catch {
-      payload = {error: `服务器返回了无法读取的响应（HTTP ${response.status}）。`};
+      throw {error: "暂时无法读取服务器响应。", status: response.status, transport: true};
     }
-    if (!response.ok) {
-      throw payload?.error ? payload : {error: `请求未完成（HTTP ${response.status}）。`};
+    if (!response.ok || !raw) {
+      throw {
+        ...payload,
+        error: payload?.error || `请求未完成（HTTP ${response.status}）。`,
+        status: response.status,
+        transport: !raw || response.status >= 500 || response.status === 408,
+      };
     }
     return payload;
   } catch (error) {
-    if (error?.name === "AbortError") {
-      throw { error: "请求超时。" };
+    const fault = error?.name === "AbortError" ? {error: "请求超时。", transport: true}
+      : error?.name === "TypeError" ? {error: "连接中断，请检查网络。", transport: true} : error;
+    if (fault?.transport && roomWrite && state.room?.room_id === roomId) {
+      markConnectionLost({uncertain: true});
     }
-    throw error;
+    throw fault;
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -78,7 +92,7 @@ export function viewerPlayerId() {
 }
 
 export function viewerTeamId() {
-  return state.room?.viewer_team_id ?? state.room?.viewer_player_id ?? null;
+  return state.room?.viewer_team_id ?? viewerSeat()?.team_id ?? state.room?.viewer_player_id ?? null;
 }
 
 export function viewerSeat() {
@@ -94,14 +108,22 @@ export function isGameOver() {
   return Boolean(state.battle?.winner);
 }
 
+export function viewerHasTurn() {
+  return state.room?.active_seat_id == null || Number(state.room.active_seat_id) === Number(viewerPlayerId());
+}
+
 export function canInteract() {
   return Boolean(
     state.battle
+      && !state.battleSubmitting && !state.connectionLostAt && !state.reconcilingAction
       && state.screen === "battle"
       && !isGameOver()
       && !isReplayMode()
       && viewerTeamId() !== null
       && viewerTeamId() === inputPlayer()
+      // 队友可使用自己的随时技能，但不能替当前席位结束回合或回答提示。
+      && (viewerHasTurn() || (!isChainMode() && !isRespawnMode() && !isDamageChoiceMode()
+        && (activeBundles().length || state.battle.hell_dragon_returns?.some(entry => entry.can_control))))
       && !isAiTakeover(),
   );
 }
@@ -139,6 +161,10 @@ export function allUnits() {
 }
 
 export function displayUnitPosition(unit) {
+  const prompt = state.battle?.pending_damage_choice;
+  if (prompt?.choice_context?.step_origin && unit?.id === prompt.unit_id) {
+    return prompt.choice_context.step_origin;
+  }
   return unit?.position || unit?.last_position || null;
 }
 
@@ -315,7 +341,12 @@ export function unitOccupiedCells(unit) {
   const position = displayUnitPosition(unit);
   if (!position) return [];
   if (Array.isArray(unit.occupied_cells) && unit.occupied_cells.length) {
-    return unit.occupied_cells.filter((cell) => cell && cell.x != null && cell.y != null);
+    const cells = unit.occupied_cells.filter((cell) => cell && cell.x != null && cell.y != null);
+    if (!unit.position || position === unit.position) return cells;
+    return cells.map(cell => ({
+      x: cell.x + position.x - unit.position.x,
+      y: cell.y + position.y - unit.position.y,
+    }));
   }
   return [position];
 }

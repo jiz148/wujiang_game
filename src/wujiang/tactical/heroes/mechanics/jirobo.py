@@ -197,10 +197,11 @@ class UndyingQuarterTrait(Trait):
     def lethal_damage_remaining_hp(self, battle: Battle, ctx: DamageContext) -> float | None:
         owner = self.owner
         if (owner is None or ctx.target is not owner or owner.is_clone or not owner.alive
-                or owner.current_hp + 1e-9 < owner.max_health / 2):
+                or ctx.health_at_hit + 1e-9 < owner.max_health / 2):
             return None
         retained = owner.max_health / 4
-        battle.log_public_event(f"{owner.name} 触发【不死保留】，以 {retained:g} 点生命留在场上。", source=ctx.source, target=owner)
+        if not ctx.preview_lethal:
+            battle.log_public_event(f"{owner.name} 触发【不死保留】，以 {retained:g} 点生命留在场上。", source=ctx.source, target=owner)
         return retained
 
 

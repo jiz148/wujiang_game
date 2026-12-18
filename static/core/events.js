@@ -1,5 +1,6 @@
 // DOM event wiring for every screen.
-import { activeBundles, activeOccupantAt, allUnits, canInteract, currentRespawnPrompt, fetchJson, hasBattle, hasRoom, inputPlayer, isChainMode, isDamageChoiceMode, isGameOver, isReplayMode, isRespawnMode, recordProductEvent, replayMeta, roomQueryId, simulationMeta, stagedBackstepRetreatCell, stagedBackstepTargetId, syncLocation, toggleSidebarPanel, unitById, viewerPlayerId, visibleUnitAt } from '../core/net.js';
+import { battleSeatLabel, battleTeamLabel, battleTeamOptions, roomTeamFormat } from '../tactical/teams.js';
+import { activeBundles, activeOccupantAt, allUnits, canInteract, currentRespawnPrompt, fetchJson, hasBattle, hasRoom, inputPlayer, inspectedUnit, isChainMode, isDamageChoiceMode, isGameOver, isReplayMode, isRespawnMode, recordProductEvent, replayMeta, roomQueryId, simulationMeta, stagedBackstepRetreatCell, stagedBackstepTargetId, syncLocation, toggleSidebarPanel, unitById, viewerPlayerId, visibleUnitAt } from '../core/net.js';
 import { refreshState, render } from '../core/render.js';
 import { state, ui } from '../core/state.js';
 import { directionOnlySelection, setStagedDirectionOnly, stagedDirectionOnly } from '../tactical/targeting.js';
@@ -8,23 +9,30 @@ import { setStagedCellDirectionCode, setStagedSkillPaymentCode, stagedCellDirect
 import { setScreen, syncScreen } from '../core/ui.js';
 import { closeProfileModal, confirmProfile, effectiveProfileName, normalizeProfileName, openProfileModal, renderProfilePanel } from '../platform/auth.js';
 import { refreshRecentMatches } from '../platform/home.js';
+import { bindLobbyControls } from '../platform/menu.js';
 import { advanceStrategyMonth, exitStrategyCampaignView, joinStrategyCampaignByCode, openStrategyCampaignCreator, refreshStrategyCampaigns, returnToStrategyCampaign } from '../strategic/api.js';
 import { connectionStatusLabel, readyStateLabel } from '../strategic/ui-base.js';
 import { renderRecoveryButton, renderStrategyPanel } from '../strategic/workbench.js';
 import { battleWinnerLabel, chainQueuedActionPrompt, hideTooltip, renderHoverCard, roomStateLabel, scheduleBoardOverlayRender, showTooltip } from '../tactical/battle-ui.js';
 import { closeKeyboardHelp, focusMainContent, handleBattleKeyboard, onBoardClick, openKeyboardHelp } from '../tactical/board-input.js';
+import { bindAttackInspection } from '../tactical/attack-preview.js';
 import { canEditRoomSetup, canManageSeatArmy, canManageSeatRoster, closeAutoConfigure, closeHeroDetail, closeHeroPicker, closeRoomSetup, confirmAutoConfigure, confirmRoomSetup, isSeatLocked, openAutoConfigure, openHeroDetail, openHeroPicker, openRoomSetup, renderAutoConfigureDialog, renderHeroPicker, renderRoomSetupDialog, roomHeroLimit, seatHeroEntries, updateAutoConfigureDraft, updateRoomSetupDraft } from '../tactical/room-lobby.js';
 import { renderBpPanel } from '../tactical/bp-ui.js';
 import { bindAutoChessEvents, renderAutoChessPanel } from '../tactical/autochess-ui.js';
 import { applyRoomPayload, canReclaimSeatByName, claimRoomSeat, closeModePicker, controlSimulation, copyInviteLink, createRoom, deleteRoom, exitTutorial, fillEmptySeatsWithAi, isRandomRoomMode, joinRoom, leaveFinishedBattle, leaveReplayMode, leaveRoom, loadReplayStep, openModePicker, performAction, removeRoomSeat, renderTutorialGuide, restartFromGameOver, resumeStoredSeat, resumeTutorialBattle, retryTutorialStep, roomModeMeta, selectRoomHero, setAiStyles, setRoomSeatController, setRoomSeatCount, setRoomSeatTeam, setSeatArmyComposition, setSeatRandomQuota, shouldShowLobbyPanel, startRoomBattle, startTutorialBattle, surrenderBattle, toggleAiTakeover, toggleRoomReady } from '../tactical/room-api.js';
-import { clearActionSelection, loadStoredIdentity } from '../tactical/session.js';
+import { clearActionSelection, leaveRoomView, loadStoredIdentity } from '../tactical/session.js';
 import { bodyDirectionSelection, canCompleteTargetSelection, cellDirectionSelection, choicePatternSelection, controllerTypeLabel, crowFormationSelection, currentRoomSeat, hasCancelableTargetSelection, isBoardTargetSelectionActive, movePathSelection, multiUnitSelection, unitPathSelection, optionSelection, patternSelection, randomRoomRosterSize, reviveUnitCellSelection, roomSummaries, sanitizeRandomRosterSizeInput, seatHeroSummary, setStagedAttackVariant, setStagedBodyDirection, setStagedCellDirection, setStagedMultiDirection, setStagedOptionCode, setStagedPatternChoice, setStagedReviveUnitId, setStagedStatName, setStagedUnitCellsPlacements, setStagedUnitCellsTargetId, setStagedUnitDirection, setStagedUnitPathTargetId, stagedUnitPath, stagedUnitPathTargetId, stagedAttackActionPayload, stagedBodyCells, stagedBodyDirection, stagedCellDirection, stagedCellDirectionCell, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiDirection, stagedMultiTargetIds, stagedOptionCode, stagedOptionTargetId, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedStatCells, stagedStatName, stagedUnitCellsPlacements, stagedUnitDirection, stagedUnitDirectionTargetId, statCellSelection, unitCellsSelection, unitDirectionSelection } from '../tactical/targeting.js';
-import { clearBattleVfx, selectedAction, tutorialState } from '../tactical/vfx.js';
+import { clearBattleVfx, selectedAction, tutorialState, unitBoundsRelativeToStage } from '../tactical/vfx.js';
+import { positionCombatCues } from '../tactical/combat-cues.js';
+import { boardChoiceHint, isBoardChoice } from '../tactical/board-choices.js';
+import { allocationHint, promptAllocation } from '../tactical/stat-allocation.js';
 import { createMenu } from './components.js';
 import { $ } from './dom.js';
 
 export function bindEvents() {
+  bindLobbyControls();
   bindAutoChessEvents();
+  bindAttackInspection(renderHoverCard);
   $("profile-name-input").addEventListener("input", (event) => {
     state.profileDraftName = normalizeProfileName(event.target.value);
   });
@@ -130,6 +138,22 @@ export function bindEvents() {
   $("board-zoom-in").addEventListener("click", () => {
     adjustBoardZoom(0.15);
   });
+  $("bp-focus")?.addEventListener("click", () => {
+    if (state.boardZoom > 1) return resetBoardZoom();
+    setBoardZoom(1.85);
+    const stage = $("board-stage").getBoundingClientRect();
+    const bounds = unitBoundsRelativeToStage(inspectedUnit());
+    if (!bounds) return;
+    // 棋盘边缘的武将保留一侧视野，不把半屏留给空白区域。
+    const board = $("board").getBoundingClientRect();
+    const center = (shift, limit) => Math.max(-limit, Math.min(limit, shift));
+    state.boardPanX = center(state.boardPanX + stage.width / 2 - (bounds.left + bounds.right) / 2,
+      Math.max(0, (board.width - stage.width) / 2 + 14));
+    state.boardPanY = center(state.boardPanY + stage.height / 2 - (bounds.top + bounds.bottom) / 2,
+      Math.max(0, (board.height - stage.height) / 2 + 14));
+    applyBoardCamera();
+    scheduleBoardOverlayRender();
+  });
   $("sim-speed")?.addEventListener("change", (event) => {
     if (!state.room?.viewer_is_host) return;
     controlSimulation("set_speed", Number(event.target.value || 1));
@@ -180,7 +204,7 @@ export function bindEvents() {
   });
   $("board-stage").addEventListener("wheel", (event) => {
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest("input, select, textarea, label")) return;
+    if (target?.closest("input, select, textarea, label, .stat-allocation")) return;
     const overlay = $("game-over-overlay");
     if (overlay && !overlay.classList.contains("hidden")) {
       const card = overlay.querySelector(".game-over-card");
@@ -285,6 +309,7 @@ export function bindEvents() {
   $("board-stage").addEventListener("pointerup", endBoardDrag);
   $("board-stage").addEventListener("pointercancel", endBoardDrag);
   window.addEventListener("resize", () => {
+    if (state.screen === "autochess" || fitsBattleToStage()) applyBoardCamera();
     scheduleBoardOverlayRender();
   });
   $("room-battle").addEventListener("click", () => setScreen(state.room?.mode === "autochess" ? "autochess" : "battle"));
@@ -713,6 +738,7 @@ export function bindEvents() {
     render();
   });
   $("board").addEventListener("pointermove", (event) => {
+    if (event.pointerType === "touch" && state.selectedActionCode) return;
     const target = event.target instanceof Element ? event.target : null;
     const cell = target?.closest(".cell");
     if (!cell || !$("board").contains(cell)) {
@@ -729,7 +755,8 @@ export function bindEvents() {
     state.hoverPointer = { x: event.clientX, y: event.clientY };
     renderHoverCard();
   });
-  $("board").addEventListener("pointerleave", () => {
+  $("board").addEventListener("pointerleave", (event) => {
+    if (event.pointerType === "touch" && state.selectedActionCode) return;
     const pointer = state.hoverPointer;
     if (pointer) {
       const hit = document.elementFromPoint(pointer.x, pointer.y);
@@ -794,7 +821,7 @@ export function fallbackRoomModes() {
     {
       code: "classic",
       name: "标准选将",
-      description: "双方各自选择多个武将，按固定出生与交替行动顺序开始对局。",
+      description: "每位玩家自选武将，可组队或自由混战。开局按各自首将排出玩家行动顺序。",
     },
     {
       code: "random",
@@ -804,7 +831,7 @@ export function fallbackRoomModes() {
     {
       code: "bp",
       name: "BP模式",
-      description: "两人轮流禁选。默认标准模式（等级随机规则）逐轮抽等级；沙盒模式（全局选择规则）从本局武将池中禁选。",
+      description: "各玩家独立禁选。标准模式逐轮抽等级，沙盒模式从本局武将池中禁选。",
     },
     {
       code: "autochess",
@@ -816,6 +843,14 @@ export function fallbackRoomModes() {
 
 export function boardBasePixels(boardState = state.battle?.board) {
   if (!boardState) return 880;
+  if (state.room?.mode === "bp") {
+    const stage = $("board-stage");
+    if (stage?.clientWidth && stage.clientHeight) {
+      // 初次进入时尽量看到全场，小窗仍给每格留出可点的面积。
+      const cell = Math.min((stage.clientWidth - 42) / boardState.width, (stage.clientHeight - 42) / boardState.height);
+      return Math.max(54, Math.min(98, cell)) * boardState.width;
+    }
+  }
   const maxDim = Math.max(Number(boardState.width || 0), Number(boardState.height || 0), 1);
   if (maxDim <= 8) return 1080;
   if (maxDim <= 10) return Math.max(920, maxDim * 96);
@@ -830,7 +865,30 @@ function adjustBoardZoom(delta) {
   setBoardZoom((state.boardZoom || 1) + Number(delta || 0));
 }
 
-function clampBoardPan(x, y) {
+function fitsBattleToStage() {
+  // Three- and four-player starts can occupy every corner of the map.
+  return state.screen === "battle" && (state.room?.mode === "bp" || state.room?.seat_count > 2);
+}
+
+function cameraScale() {
+  const zoom = clampBoardZoom(state.boardZoom);
+  if (fitsBattleToStage()) {
+    const stage = $("board-stage");
+    const board = $("board");
+    if (stage?.clientWidth > 24 && stage.clientHeight > 24 && board?.offsetWidth && board.offsetHeight) {
+      return zoom * Math.min(1, (stage.clientWidth - 24) / board.offsetWidth, (stage.clientHeight - 24) / board.offsetHeight);
+    }
+  }
+  if (state.screen !== "autochess") return zoom;
+  const stage = document.querySelector(".autochess-board-stage");
+  const board = document.querySelector(".autochess-battle-board");
+  if (!stage?.clientWidth || !board?.offsetWidth || !board.offsetHeight) return zoom;
+  // 格子和特效共用 world 坐标系，适配只作用于最终显示比例。
+  return zoom * Math.max(.4, Math.min(1.45, (stage.clientWidth - 30) / board.offsetWidth,
+    (stage.clientHeight - 32) / board.offsetHeight));
+}
+
+function clampBoardPan(x, y, zoom = cameraScale()) {
   const stage = state.screen === "autochess" ? document.querySelector(".autochess-board-stage") : $("board-stage");
   const board = state.screen === "autochess" ? document.querySelector(".autochess-battle-board") : $("board");
   const rawX = Number(x || 0);
@@ -843,7 +901,6 @@ function clampBoardPan(x, y) {
   if (stageWidth < 1 || stageHeight < 1 || boardWidth < 1 || boardHeight < 1) {
     return { x: rawX, y: rawY };
   }
-  const zoom = clampBoardZoom(state.boardZoom);
   const visualWidth = boardWidth * zoom;
   const visualHeight = boardHeight * zoom;
   const pad = 64;
@@ -856,17 +913,17 @@ function clampBoardPan(x, y) {
 }
 
 export function applyBoardCamera() {
-  const worlds = [$("board-world") || $("board"), document.querySelector(".autochess-board-world")].filter(Boolean);
-  if (!worlds.length) return;
-  const pan = clampBoardPan(state.boardPanX, state.boardPanY);
+  const world = state.screen === "autochess" ? document.querySelector(".autochess-board-world") : $("board-world") || $("board");
+  if (!world) return;
+  const zoom = cameraScale();
+  const pan = clampBoardPan(state.boardPanX, state.boardPanY, zoom);
   state.boardPanX = pan.x;
   state.boardPanY = pan.y;
-  const zoom = clampBoardZoom(state.boardZoom);
-  const transform = `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`;
-  worlds.forEach((world) => { world.style.transform = transform; });
+  world.style.transform = `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`;
+  positionCombatCues(state.screen === "autochess" ? "chess-readouts" : "battle-readouts");
 }
 
-function setBoardZoom(nextZoom, anchor = null) {
+export function setBoardZoom(nextZoom, anchor = null) {
   const board = state.screen === "autochess" ? document.querySelector(".autochess-battle-board") : $("board");
   const boardRect = board?.getBoundingClientRect?.() || null;
   const previousZoom = clampBoardZoom(state.boardZoom);
@@ -902,7 +959,7 @@ function setBoardZoom(nextZoom, anchor = null) {
   scheduleBoardOverlayRender();
 }
 
-function resetBoardZoom() {
+export function resetBoardZoom() {
   state.boardPanX = 0;
   state.boardPanY = 0;
   applyBoardCamera();
@@ -933,13 +990,18 @@ export function renderBoardZoomControls() {
   if (!wrap || !value || !zoomOut || !zoomReset || !zoomIn) return;
   const visible = Boolean(state.battle);
   wrap.classList.toggle("hidden", !visible);
+  const focus = $("bp-focus");
+  if (focus) {
+    focus.classList.toggle("hidden", !visible || state.room?.mode !== "bp" || isGameOver());
+    focus.textContent = state.boardZoom > 1 ? "回到全景" : "聚焦武将";
+  }
   if (!visible) return;
   const zoom = clampBoardZoom(state.boardZoom);
   state.boardZoom = zoom;
   value.textContent = `${Math.round(zoom * 100)}%`;
   zoomOut.disabled = zoom <= 0.46;
   zoomIn.disabled = zoom >= 1.84;
-  zoomReset.disabled = Math.abs(zoom - 1) < 0.01;
+  zoomReset.disabled = Math.abs(zoom - 1) < 0.01 && !state.boardPanX && !state.boardPanY;
   const speed = $("sim-speed");
   if (speed && document.activeElement !== speed) {
     const current = String(Number(state.room?.simulation?.speed ?? 1));
@@ -1003,6 +1065,7 @@ function bindRoomLobbyDialogs() {
   });
   $("room-seat-count-input")?.addEventListener("input", (event) => {
     updateRoomSetupDraft("seatCount", event.target.value);
+    if (state.room?.mode === "bp") renderRoomSetupDialog();
   });
   $("random-roster-size-input")?.addEventListener("input", (event) => {
     const normalized = sanitizeRandomRosterSizeInput(event.target.value);
@@ -1025,9 +1088,6 @@ function bindRoomLobbyDialogs() {
   $("bp-format-select")?.addEventListener("change", (event) => {
     updateRoomSetupDraft("bpFormat", event.target.value);
     renderRoomSetupDialog();
-  });
-  $("bp-allow-same-hero")?.addEventListener("change", (event) => {
-    if (state.roomSetupDraft) state.roomSetupDraft.bpAllowSameHero = Boolean(event.target.checked);
   });
   $("bp-tier-rounds-input")?.addEventListener("input", (event) => {
     updateRoomSetupDraft("bpTierRounds", event.target.value);
@@ -1225,25 +1285,6 @@ function createSeatHeroTag(seat, entry, { showRemove = false, removeDisabled = f
   return tag;
 }
 
-function seatBadgeKind(label) {
-  if (label === "红队") return "red";
-  if (label === "蓝队") return "blue";
-  if (label === "真人") return "human";
-  if (label === "AI") return "ai";
-  if (label === "开放") return "open";
-  if (label === "房主") return "host";
-  if (label === "你") return "you";
-  return "";
-}
-
-function createSeatBadge(label) {
-  const badge = document.createElement("span");
-  const kind = seatBadgeKind(label);
-  badge.className = kind ? `seat-badge seat-badge--${kind}` : "seat-badge";
-  badge.textContent = label;
-  return badge;
-}
-
 function createSeatCard(seat) {
   const card = document.createElement("article");
   const isViewer = seat.player_id === state.room.viewer_player_id;
@@ -1262,6 +1303,12 @@ function createSeatCard(seat) {
   name.className = "seat-name";
   name.textContent = seat.occupied && seat.name ? seat.name : `席位 ${seat.player_id}`;
   head.append(name);
+  if (state.room.mode !== "autochess") {
+    const team = document.createElement("span");
+    team.className = `seat-badge seat-team team-${seat.team_id}`;
+    team.textContent = `${seat.team_name || battleTeamLabel(seat.team_id)} · 席位 ${seat.player_id}`;
+    head.append(team);
+  }
   if (isViewer) card.dataset.viewerSeat = "true";
   title.append(head);
   card.append(title);
@@ -1271,8 +1318,15 @@ function createSeatCard(seat) {
   if (isRandomRoomMode()) {
     const quota = document.createElement("span");
     quota.className = "seat-roster__note";
-    quota.textContent = `随机 ${Number(seat.random_quota || 0)} 人`;
+    quota.textContent = `随机 ${Number(seat.random_quota || 0)} 名武将`;
     roster.append(quota);
+  } else if (state.room.mode === "bp" && state.room.status === "lobby") {
+    const note = document.createElement("span");
+    note.className = "seat-roster__note";
+    const bp = state.room.bp || {};
+    note.textContent = bp.format === "full" ? `独立禁选 · 选取 ${bp.team_size || 3} 名武将`
+      : `独立禁选 · ${bp.tier_rounds || 3} 轮，每轮选一名`;
+    roster.append(note);
   } else {
     entries.forEach((entry) => roster.append(createSeatHeroTag(seat, entry, {
       showRemove: manageRoster,
@@ -1372,7 +1426,7 @@ function createSeatCard(seat) {
           seat,
           "队伍",
           "seatTeam",
-          [["1", "红队"], ["2", "蓝队"]],
+          battleTeamOptions,
           String(seat.team_id),
           (value) => setRoomSeatTeam(seat.player_id, value),
         );
@@ -1416,6 +1470,7 @@ function createSeatCard(seat) {
         quotaInput.className = "input";
         quotaInput.type = "number";
         quotaInput.min = "0";
+        quotaInput.max = String(randomRoomRosterSize());
         quotaInput.step = "1";
         quotaInput.value = String(Number(seat.random_quota || 0));
         quotaInput.dataset.seatQuota = String(seat.player_id);
@@ -1461,14 +1516,77 @@ function createSeatCard(seat) {
   return card;
 }
 
+function returnFromInvite() {
+  // 还没有占用席位，返回不需要发离房请求，也不应清掉已存的身份。
+  if (state.roomJoinBusy || viewerPlayerId() !== null) return;
+  state.homeFlow = "skirmish";
+  state.modePickerOpen = false;
+  leaveRoomView();
+  setScreen("draft");
+  void refreshState({preserveScreen: false});
+}
+
+function inviteBackButton() {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ghost invite-back";
+  button.textContent = "返回大厅";
+  button.addEventListener("click", returnFromInvite);
+  return button;
+}
+
+function renderRoomInvite(roomId, showLobby) {
+  const bar = $("lobby-bar");
+  if (!bar) return;
+  const inviting = Boolean(roomId && !showLobby && state.homeFlow === "skirmish" && viewerPlayerId() === null);
+  const code = $("join-room-code");
+  const join = $("join-room");
+  bar.classList.toggle("is-invite", inviting);
+  code.readOnly = inviting || state.roomJoinBusy;
+  join.classList.toggle("primary", inviting);
+  join.classList.toggle("ghost", !inviting);
+  if (!inviting) return;
+
+  // 复用填房间码时的加入按钮和请求，轮询期间只更新文案，保留焦点。
+  let details = bar.querySelector(".invite-details");
+  if (!details) {
+    details = document.createElement("div");
+    details.className = "invite-details";
+    const nickname = document.createElement("button");
+    nickname.type = "button";
+    nickname.className = "ghost";
+    nickname.addEventListener("click", openProfileModal);
+    details.append(document.createElement("strong"), document.createElement("span"), nickname);
+    bar.prepend(details);
+    bar.append(inviteBackButton());
+  }
+  const room = state.room;
+  const host = room?.seats?.find(seat => seat.is_host);
+  const mode = {bp: "BP 禁选", autochess: "自走棋", classic: "战场对战"}[room?.mode];
+  bar.dataset.inviteMode = room?.mode || "";
+  details.querySelector("strong").textContent = room ? mode || room.mode_name : "正在确认邀请…";
+  details.querySelector("span").textContent = room
+    ? `房主 ${host?.name || "—"}　·　${room.occupied_seat_count}/${room.seat_count} 席位` : "";
+  const nickname = details.querySelector("button");
+  nickname.textContent = `昵称　${effectiveProfileName()}　·　修改`;
+  nickname.disabled = state.roomJoinBusy;
+  bar.querySelector(".invite-back").disabled = state.roomJoinBusy;
+  join.textContent = state.roomJoinBusy ? "加入中…" : "加入房间";
+  join.disabled = !room || !state.profileReady || state.roomJoinBusy || state.roomCreateBusy || Boolean(state.connectionLostAt);
+  $("room-directory")?.classList.add("hidden");
+}
+
 export function renderRoomPanels() {
   const showLobby = shouldShowLobbyPanel();
   const roomId = roomQueryId();
   $("room-home").classList.toggle("hidden", showLobby);
   $("room-lobby").classList.toggle("hidden", !showLobby);
   $("join-room-code").value = roomId || state.roomForm.joinRoomCode;
+  renderRoomInvite(roomId, showLobby);
 
   document.body.classList.toggle("in-room-lobby", Boolean(showLobby) && state.screen === "draft");
+  // 即使已离房，仍需卸下全屏禁选层，清掉旧的选择。
+  renderBpPanel();
   const hostTag = $("room-host-tag");
   if (hostTag) hostTag.classList.toggle("hidden", !(showLobby && state.room?.viewer_is_host));
   const title = $("lobby-title");
@@ -1493,14 +1611,14 @@ export function renderRoomPanels() {
     roomBattle.classList.add("hidden");
     if (toggleReady) toggleReady.classList.add("hidden");
     startRoom.classList.add("hidden");
-    joinRoomButton.disabled = !state.profileReady || !String($("join-room-code").value || "").trim();
+    if (!roomId) joinRoomButton.disabled = state.roomJoinBusy || state.roomCreateBusy || !String($("join-room-code").value || "").trim();
     renderRoomOverflowMenu();
     return;
   }
 
   if (!showLobby) {
     renderAutoChessPanel();
-    title.textContent = `加入房间 ${state.room.room_id}`;
+    title.textContent = "房间邀请";
     if (caption) {
       caption.textContent = state.roomError || "";
       caption.classList.toggle("is-error", Boolean(state.roomError));
@@ -1517,7 +1635,6 @@ export function renderRoomPanels() {
     roomBattle.classList.remove("ghost");
     if (toggleReady) toggleReady.classList.add("hidden");
     startRoom.classList.add("hidden");
-    joinRoomButton.disabled = !state.profileReady || !String($("join-room-code").value || "").trim();
     renderRoomOverflowMenu();
     return;
   }
@@ -1528,13 +1645,17 @@ export function renderRoomPanels() {
   if (caption) {
     caption.textContent = state.roomError || "";
     caption.classList.toggle("is-error", Boolean(state.roomError));
+    if (viewerPlayerId() === null && state.room.is_full && state.room.status === "lobby") {
+      caption.textContent = state.roomError || "房间已满，可以在这里等候空位。";
+      caption.append(inviteBackButton());
+    }
   }
 
   $("room-code-label").textContent = state.room.room_id;
   $("room-status-label").textContent = state.room.mode === "autochess" && state.room.status !== "lobby"
     ? ({preparation: "备战中", battle: "自动战斗中", finished: "冠军已产生"}[state.room.status] || "自走棋")
     : state.room.status === "lobby"
-    ? "等待双方就绪"
+    ? "等待玩家就绪"
     : (state.room.status === "bp" ? "禁选与分配" : (isGameOver() ? "对局结束" : "对局进行中"));
   $("viewer-seat-label").textContent = state.room.viewer_player_id
     ? `席位 ${state.room.viewer_player_id}`
@@ -1555,12 +1676,24 @@ export function renderRoomPanels() {
     if (showRule) {
       const bp = state.room.bp || {};
       const fixed = (bp.rule_catalog || []).find((rule) => rule.code === bp.fixed_rule);
-      $("room-bp-rule-label").textContent = bp.rule_mode === "fixed" ? (fixed?.name || "无") : "随机";
+      const rule = bp.individual ? "普通战场" : bp.rule_mode === "fixed" ? (fixed?.name || "无") : "随机";
+      $("room-bp-rule-label").textContent = bp.pool_size ? `${rule} · 武将池 ${bp.pool_size} 名` : rule;
     }
   }
   $("room-seat-count-label").textContent = state.room.mode === "autochess"
     ? String(state.room.seat_count)
+    : state.room.mode === "bp"
+    ? `${state.room.occupied_seat_count} / ${state.room.seat_count}`
     : `${state.room.seat_count} / ${state.room.seat_count_max}`;
+  const settings = state.room.room_settings;
+  $("room-settings-fact").classList.toggle("hidden", !settings);
+  if (settings) {
+    const ai = {full: "完整", simple: "简化", tendency: "倾向", model: "模型"}[settings.ai_mode];
+    const record = state.room.mode === "autochess" && !settings.autochess_replay
+      ? "off" : settings.replay_recording;
+    const replay = {off: "不录像", actions: "仅记录动作", full: "本场回看"}[record];
+    $("room-settings-label").textContent = `${ai || "默认"} AI · ${replay || "默认录像"}`;
+  }
   $("room-random-size-fact").classList.toggle("hidden", !isRandomRoomMode());
   $("room-random-size-label").textContent = String(randomRoomRosterSize());
   const heroLimit = roomHeroLimit();
@@ -1585,6 +1718,7 @@ export function renderRoomPanels() {
   if (fillEmpty) {
     const showFill = Boolean(state.room.viewer_is_host && state.room.mode === "autochess" && state.room.status === "lobby");
     fillEmpty.classList.toggle("hidden", !showFill);
+    fillEmpty.disabled = Boolean(state.lobbySubmitting || state.connectionLostAt || state.room.is_full);
   }
   const openSetup = $("open-room-setup");
   if (openSetup) openSetup.classList.toggle("hidden", !canEditRoomSetup());
@@ -1592,11 +1726,11 @@ export function renderRoomPanels() {
   if (autoConfigure) autoConfigure.classList.toggle("hidden", ["bp", "autochess"].includes(state.room.mode) || !canEditRoomSetup());
   const addSeat = $("add-seat");
   if (addSeat) {
-    const maxSeats = Number(state.room.seat_count_max || 6);
+    const maxSeats = Number(state.room.seat_count_max || 4);
     const showAdd = Boolean(
       state.room.viewer_is_host
       && state.room.status === "lobby"
-      && !["autochess", "bp"].includes(state.room.mode),
+      && state.room.mode !== "autochess" && canEditRoomSetup(),
     );
     addSeat.classList.toggle("hidden", !showAdd);
     addSeat.disabled = Number(state.room.seat_count) >= maxSeats;
@@ -1606,19 +1740,20 @@ export function renderRoomPanels() {
   leaveRoomBtn.disabled = false;
   deleteRoomBtn.classList.toggle("hidden", !state.room.viewer_is_host);
   deleteRoomBtn.disabled = !state.room.viewer_is_host;
-  copyInvite.classList.toggle("hidden", !state.room.invite_url);
+  copyInvite.classList.toggle("hidden", !(state.room.invite_url || state.room.invite_path));
   const canEnterChess = state.room.mode === "autochess" && state.room.status !== "lobby";
   roomBattle.classList.toggle("hidden", !hasBattle() && !canEnterChess);
   roomBattle.disabled = !hasBattle() && !canEnterChess;
   roomBattle.textContent = canEnterChess ? "进入自走棋战场" : "进入战场";
   roomBattle.classList.add("primary", "room-battle-btn");
   roomBattle.classList.remove("ghost");
+  const waitingForSync = Boolean(state.connectionLostAt || state.reconcilingAction || state.lobbySubmitting);
   if (toggleReady) {
     const canShowReady = Boolean(viewerSeat?.is_human && state.room.status === "lobby");
     toggleReady.textContent = viewerSeat?.ready ? "已准备" : "未准备";
     toggleReady.className = `ready-toggle${viewerSeat?.ready ? " is-ready" : " is-waiting"}`;
     toggleReady.classList.toggle("hidden", !canShowReady);
-    toggleReady.disabled = !viewerSeat?.ready && !state.room.configuration_ready;
+    toggleReady.disabled = waitingForSync || (!viewerSeat?.ready && !state.room.configuration_ready);
   }
   const canShowStart = state.room.mode === "autochess"
     ? Boolean(state.room.viewer_is_host && state.room.status === "lobby")
@@ -1626,7 +1761,7 @@ export function renderRoomPanels() {
     ? state.room.viewer_player_id !== null
     : Boolean(state.room.viewer_is_host && (state.room.status === "lobby" || state.room.status === "bp" && state.room.bp?.phase === "assign"));
   startRoom.classList.toggle("hidden", !canShowStart);
-  startRoom.disabled = state.room.status === "finished" ? !state.room.can_rematch : !state.room.can_start;
+  startRoom.disabled = waitingForSync || (state.room.status === "finished" ? !state.room.can_rematch : !state.room.can_start);
   startRoom.textContent = state.room.status === "finished"
     ? (state.room.mode === "bp"
       ? (state.room.viewer_is_host ? "进入下一局 BP" : "等待房主开启下一局 BP")
@@ -1639,11 +1774,19 @@ export function renderRoomPanels() {
   const seatCards = $("seat-cards");
   const inBp = state.room.mode === "bp" && state.room.status === "bp";
   const inChess = state.room.mode === "autochess";
+  const teamFormat = $("room-team-format");
+  if (teamFormat) teamFormat.textContent = roomTeamFormat(state.room);
+  const hint = $("room-team-hint");
+  if (hint) {
+    hint.classList.toggle("hidden", inChess || state.room.status !== "lobby");
+    const setup = state.room.viewer_is_host ? "同队协作，每人一队即可混战。" : "";
+    const allocation = isRandomRoomMode() ? `各队的随机配额之和须为 ${randomRoomRosterSize()}。` : "";
+    hint.textContent = `${setup}${allocation}各自首将决定玩家顺序，每人依次行动一名武将。`;
+  }
   $("room-setup-section")?.classList.toggle("hidden", inBp || (inChess && state.room.status !== "lobby"));
   seatCards.classList.toggle("hidden", inBp || (inChess && state.room.status !== "lobby"));
   seatCards.replaceChildren();
   (state.room.seats || []).forEach((seat) => seatCards.append(createSeatCard(seat)));
-  renderBpPanel();
   renderAutoChessPanel();
 }
 
@@ -1789,8 +1932,18 @@ export function renderHeader() {
     return;
   }
   pill.classList.remove("hidden");
-  setTopbarContext(state.room.viewer_player_id ? `\u73a9\u5bb6 ${state.room.viewer_player_id}` : "\u89c2\u6218");
+  const viewer = currentRoomSeat();
+  const viewerLabel = state.room.team_ids?.length && viewer ? `${battleTeamLabel(viewer.team_id)} · 席位 ${viewer.player_id}`
+    : `玩家 ${state.room.viewer_player_id}`;
+  setTopbarContext(state.room.viewer_player_id ? viewerLabel
+    : state.room.status === "lobby" ? "访客" : "观战");
   if (!state.battle) {
+    if (state.room.status === "bp") {
+      const label = { draft: "禁选中", review: "阵容确认", assign: "控制分配" }[state.room.bp?.phase] || "禁选中";
+      pill.textContent = `房间 ${state.room.room_id} · ${label}`;
+      caption.textContent = "";
+      return;
+    }
     if (state.room.mode === "autochess") {
       const phase = state.room.autochess?.phase;
       const label = phase === "preparation" ? "备战中" : phase === "battle" ? "交战中" : phase === "finished" ? "已结束" : "等待开局";
@@ -1806,8 +1959,11 @@ export function renderHeader() {
   }
   const nextTurnName = state.battle.next_turn_unit_name || "";
   const nextTurnPlayerId = state.battle.next_turn_player_id;
+  const nextOwner = state.room.team_ids?.length
+    ? battleSeatLabel(nextTurnPlayerId, unitById(state.battle.next_turn_unit_id))
+    : `玩家 ${nextTurnPlayerId}`;
   const nextTurnSummary = nextTurnName && nextTurnPlayerId
-    ? `\u4e0b\u56de\u5408\uff1a\u73a9\u5bb6 ${nextTurnPlayerId} \u7684 ${nextTurnName}\u3002`
+    ? `下回合：${nextOwner} 的 ${nextTurnName}。`
     : "\u4e0b\u56de\u5408\u5f85\u5b9a\u3002";
   if (isReplayMode()) {
     pill.textContent = `\u623f\u95f4 ${state.room.room_id} \u00b7 \u56de\u653e ${state.replayStepIndex}/${replayMeta().last_step_index}`;
@@ -1817,17 +1973,18 @@ export function renderHeader() {
     return;
   }
   if (isGameOver()) {
-    const winnerLabel = state.room?.mode === "bp"
-      ? battleWinnerLabel(state.battle, state.room)
-      : `\u73a9\u5bb6 ${state.battle.winner}`;
+    const winnerLabel = battleWinnerLabel(state.battle, state.room);
     pill.textContent = `\u623f\u95f4 ${state.room.room_id} \u00b7 ${winnerLabel} \u83b7\u80dc`;
     caption.textContent = `${winnerLabel} \u5df2\u83b7\u80dc\uff0c\u6218\u573a\u5df2\u9501\u5b9a\u3002`;
     return;
   }
+  const activeSeat = state.room.seats?.find(seat => seat.player_id === state.room.active_seat_id);
+  const acting = activeSeat ? `${battleTeamLabel(activeSeat.team_id)} · 席位 ${activeSeat.player_id}`
+    : state.room.team_ids?.length ? battleTeamLabel(state.battle.active_player || inputPlayer()) : `玩家 ${inputPlayer()}`;
   if (isRespawnMode()) {
     const prompt = currentRespawnPrompt();
     const unit = unitById(prompt?.unit_id || "");
-    pill.textContent = `\u623f\u95f4 ${state.room.room_id} \u00b7 \u73a9\u5bb6 ${inputPlayer()} \u91cd\u65b0\u51fa\u73b0\u4e2d`;
+    pill.textContent = `房间 ${state.room.room_id} · ${acting} 重新出现中`;
     caption.textContent = prompt?.kind === "hell_rebirth"
       ? `请为 ${unit?.name || "地狱武将"} 选择地狱再临落点。`
       : `\u8bf7\u4e3a ${unit?.name || "\u6d88\u5931\u5355\u4f4d"} \u9009\u62e9\u91cd\u65b0\u51fa\u73b0\u7684\u4f4d\u7f6e\u3002`;
@@ -1835,13 +1992,19 @@ export function renderHeader() {
   }
   if (isDamageChoiceMode()) {
     const prompt = state.battle.pending_damage_choice;
-    pill.textContent = `房间 ${state.room.room_id} · 玩家 ${inputPlayer()} 选择效果`;
-    caption.textContent = prompt.kind === "optional_unit_selection"
+    pill.textContent = `房间 ${state.room.room_id} · ${acting} 选择效果`;
+    caption.textContent = promptAllocation(prompt)
+      ? allocationHint(promptAllocation(prompt))
+      : isBoardChoice(prompt)
+      ? `${prompt.action_name} · ${boardChoiceHint(prompt)}`
+      : prompt.kind === "optional_unit_selection"
       ? `${prompt.action_name}：逐名选择合法单位，或点击“完成选择”。`
       : prompt.kind === "required_unit_selection"
       ? `${prompt.action_name}：先选择一名合法单位。`
       : prompt.kind === "required_direction"
       ? `${prompt.action_name}：选择一个方向。`
+      : prompt.kind === "required_option_selection"
+      ? prompt.action_name
       : prompt.kind === "hell_sacrifice"
       ? "赤候可以技能破坏一名己方地狱单位，或放弃。"
       : prompt.kind === "hell_death_strike"
@@ -1858,13 +2021,13 @@ export function renderHeader() {
       ? unitById(state.battle.pending_chain.current_unit_id)?.name
       : "\u54cd\u5e94\u65b9";
     const sourceSummary = chainQueuedActionPrompt(state.battle.pending_chain);
-    pill.textContent = `\u623f\u95f4 ${state.room.room_id} \u00b7 \u73a9\u5bb6 ${inputPlayer()} \u8fde\u9501\u4e2d`;
+    pill.textContent = `房间 ${state.room.room_id} · ${acting} 连锁中`;
     caption.textContent = `\u7b49\u5f85 ${current} \u54cd\u5e94 ${sourceSummary}`;
     return;
   }
   const activeName = state.battle.active_turn_unit_name || "\u5f53\u524d\u6b66\u5c06";
   pill.textContent = `\u623f\u95f4 ${state.room.room_id} \u00b7 \u7b2c ${state.battle.round_number} \u8f6e \u00b7 ${activeName}`;
-  caption.textContent = `\u5f53\u524d\u7531\u73a9\u5bb6 ${inputPlayer()} \u7684 ${activeName} \u884c\u52a8\u3002${nextTurnSummary}`;
+  caption.textContent = `当前由${acting} 的 ${activeName} 行动。${nextTurnSummary}`;
 }
 
 export function renderReplayToolbar() {

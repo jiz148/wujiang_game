@@ -186,27 +186,20 @@ class SummonWolfSkill(Skill):
 
 class WolfKingAttackCoin(Trait):
     def __init__(self) -> None:
-        super().__init__("狼王攻击硬币", "本人普攻最终生命伤有1/2概率+1。")
+        super().__init__("狼王攻击硬币", "本人普攻有1/2概率使本次伤害的攻值+1。")
 
-    def on_final_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
+    def on_final_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if (ctx.source is not self.owner or ctx.is_skill or "attack" not in ctx.tags
-                or ctx.raw_damage is None or ctx.raw_damage <= 0):
+                or ctx.cancelled or ctx.raw_damage is not None or ctx.attack_power <= 0):
             return
-        if direct_scoring():
-            rows = ctx.forecast_damage_rows or ((ctx.raw_damage, 1.0),)
-            ctx.forecast_damage_rows = tuple(
-                outcome for amount, weight in rows
-                for outcome in ((amount, weight * 0.5), (amount + 1.0, weight * 0.5))
-            )
-            ctx.raw_damage += 0.5
-            return
-        if getattr(battle, "_ai_probe_active", False):
-            ctx.raw_damage += 0.5
+        if direct_scoring() or getattr(battle, "_ai_probe_active", False):
+            from wujiang.tactical.direct_expectation import attack_change
+            attack_change(ctx, 1, 0.5)
             return
         bonus = battle.roll_chance(0.5, action_name="狼王攻击加伤硬币",
                                    beneficiary_player_id=self.owner.player_id)
         if bonus:
-            ctx.raw_damage += 1.0
+            ctx.adjust_damage_power(1)
         battle.log_public_event(f"{self.owner.name} 攻击加伤硬币：{'加1' if bonus else '不加'}。",
                                 source=self.owner, target=ctx.target)
 

@@ -359,7 +359,7 @@ class OgreCommonAudit(MirrorCommonAudit):
             defender.current_mana = 0
         shielded.shields = 1
         distant.current_mana = 0
-        distant.base_stats.attack, distant.base_stats.attack_range = 8, 3
+        distant.base_stats.attack, distant.base_stats.attack_range = ogre.stat('defense') + 1, 3
         self.advance(board, ogre)
         self.assertEqual(ogre.current_hp, 1.25)
         initial_attacks = ogre.attack_actions_per_turn()
@@ -382,10 +382,10 @@ class OgreCommonAudit(MirrorCommonAudit):
         self.advance(board, distant)
         ogre.current_mana = 0
         hp = ogre.current_hp
-        raw_damage = board.damage_rule.calculate_damage(distant.stat('attack'), ogre.stat('defense'))
+        reduced = board.damage_rule.calculate_damage(distant.stat('attack') - 1, ogre.stat('defense'))
         random.seed(1)
         self.play(board, self.attack(distant, ogre))
-        self.assertAlmostEqual(ogre.current_hp, hp - max(0, raw_damage - 1))
+        self.assertAlmostEqual(ogre.current_hp, hp - reduced)
         atomic_json(Path('trigger.json'), dict(requested_units=30, actual_units=len(board.all_units()),
                     seed=4, ranged_damage_seed=1, choice=action,
                     samples_wall_cpu_ms=[elapsed], verified_components=['ogre_autochess_bonds'],

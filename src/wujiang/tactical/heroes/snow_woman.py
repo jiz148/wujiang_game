@@ -26,7 +26,7 @@ class IceWallSkill(MagicWallSkill):
 
 class IceThornsStatus(StatusEffect):
     def __init__(self, source_unit_id: str, layers: int = 1) -> None:
-        super().__init__("菱撒", "敌方攻击或技能声明影响本单位时反伤；再次施放提高伤害，最高5。")
+        super().__init__("菱撒", "敌方攻击或技能声明影响本单位时按攻3反伤；再次施放提升至攻4、攻5。")
         self.source_unit_id = source_unit_id
         self.layers = max(1, min(3, layers))
         self._declared_ids: set[str] = set()
@@ -48,7 +48,7 @@ class IceThornsStatus(StatusEffect):
         battle.queue_skill_effect_action(
             actor=owner, display_name="菱撒反制", effect_code="ice_thorns_retaliation",
             target_units=[actor], target_cells=battle.unit_cells(actor),
-            include_cell_units=False, effect_resolver=self._retaliate,
+            include_cell_units=False, payload={"attack_power": self.retaliatory_damage}, effect_resolver=self._retaliate,
         )
 
     def _retaliate(self, battle: Battle, protected: Unit, queued: QueuedAction) -> None:
@@ -57,8 +57,7 @@ class IceThornsStatus(StatusEffect):
             target = battle.units.get(target_id)
             if target is not None and target.alive:
                 battle.resolve_damage(DamageContext(
-                    source=source, target=target, attack_power=0,
-                    raw_damage=self.retaliatory_damage, is_skill=True,
+                    source=source, target=target, attack_power=self.retaliatory_damage, is_skill=True,
                     action_name="菱撒反制", tags={"skill", "ice_thorns_retaliation"},
                 ))
 
@@ -74,7 +73,7 @@ class IceThornsSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("ice_thorns", "菱撒",
-                         "费1.5魔；每本人轮一次，只能对本队单位使用；同一受体重复施放使反制伤害3→4→5。",
+                         "费1.5魔；每本人轮一次，只能对本队单位使用；同一受体重复施放使反制攻击力3→4→5。",
                          mana_cost=1.5, max_uses_per_turn=1, target_mode="ally")
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:

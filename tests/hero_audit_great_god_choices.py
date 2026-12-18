@@ -202,11 +202,12 @@ class GreatGodChoices(GreatGodAudit):
         god = create_hero('excel_r147', 1)
         enemy = create_hero('excel_r145', 2)
         enemy.base_stats.attack_range = 3
+        enemy.base_stats.attack = 9
         battle = self.make_board([(god, 4, 4), (enemy, 7, 4)], (enemy, god))
         god.current_hp = 0.5
         self.assertTrue(god.get_skill('god_form').can_transform(battle, god))
         battle.perform_action(dict(type='skill', unit_id=enemy.unit_id, skill_code='raider_dust_claw',
-                                   target_unit_id=god.unit_id))
+                                   cells=[{'x': 4, 'y': 4}, {'x': 3, 'y': 4}]))
         self.settle(battle)
         self.assertFalse(god.alive)
         self.assertEqual(god.get_skill('god_form').uses_this_battle, 1)

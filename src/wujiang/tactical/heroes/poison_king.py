@@ -525,18 +525,18 @@ def _poison_tick(battle: Battle, actor: Unit, queued: Any) -> None:
     if not present(target):
         return
     points = venom_counters(target)
-    if not points:
-        return
-    battle.resolve_damage(DamageContext(
-        source=actor, target=target, attack_power=0,
-        raw_damage=float(points), is_skill=True,
-        action_name="剧毒回合末伤害", tags={"skill", "poison_king_turn_venom"},
-    ))
+    for _ in range(points):
+        if not present(target):
+            break
+        battle.resolve_damage(DamageContext(
+            source=actor, target=target, attack_power=1, is_skill=True,
+            action_name="剧毒回合末伤害", tags={"skill", "poison_king_turn_venom"},
+        ))
 
 
 class PoisonKingVenomEnd(Trait):
     def __init__(self) -> None:
-        super().__init__("剧毒轮末", "每名行动武将及其本轮召唤物在该轮末按自身剧毒计数点数量受伤。")
+        super().__init__("剧毒轮末", "行动武将及其本轮召唤物在该轮末，每个剧毒计数点单独按攻1结算一次伤害。")
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         owner = self.owner
@@ -554,7 +554,7 @@ class PoisonKingVenomEnd(Trait):
             battle.queue_skill_effect_action(
                 actor=owner, display_name="剧毒回合末伤害", effect_code="poison_king_turn_venom",
                 target_units=[target], include_cell_units=False,
-                payload={"target_unit_id": target.unit_id, "venom_points": points},
+                payload={"target_unit_id": target.unit_id, "venom_points": points, "attack_power": 1},
                 hostile=target.player_id != owner.player_id,
                 effect_resolver=_poison_tick,
             )

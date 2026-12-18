@@ -58,9 +58,10 @@ class HisokaTrapAudit(HisokaControls):
             with patch.object(board, 'resolve_damage', wraps=board.resolve_damage) as observer:
                 self.resolve(board, dict(type='chain_react', unit_id=foe.unit_id, action_code='protection'))
             contexts = [call.args[0] for call in observer.call_args_list if call.args[0].action_name == '奈落陷阱']
-            self.assertEqual([(ctx.source.unit_id, ctx.raw_damage, ctx.ignore_shield) for ctx in contexts],
-                             [(trap.trap_source.unit_id, 4, True)])
-            self.assertEqual((foe.current_hp, foe.current_mana), (8, mana - 1))
+            self.assertEqual([(ctx.source.unit_id, ctx.attack_power, ctx.raw_damage_was_explicit, ctx.ignore_shield) for ctx in contexts],
+                             [(trap.trap_source.unit_id, 4, False, True)])
+            damage = board.damage_rule.calculate_damage(4, foe.stat('defense'))
+            self.assertEqual((foe.current_hp, foe.current_mana), (12 - damage, mana - 1))
             self.assertTrue(foe.has_status('奈落禁移'))
             self.assertTrue(foe.cannot_move)
             self.assertIsNone(self.trap(board))
@@ -74,7 +75,7 @@ class HisokaTrapAudit(HisokaControls):
             self.assertFalse(foe.has_status('奈落禁移'))
             self.assertFalse(foe.cannot_move)
             self.assertTrue(flying.can_use(board, foe)[0])
-            return dict(traps_remaining=0, raw_damage=4, enemy_hp=foe.current_hp, moves_released=True)
+            return dict(traps_remaining=0, attack_power=4, enemy_hp=foe.current_hp, moves_released=True)
 
         self.compare(battle, actor, '范内有空格紧邻高收益敌将，只剩合法奈落进攻选择', control, play)
 
@@ -98,8 +99,9 @@ class HisokaTrapAudit(HisokaControls):
         with patch.object(battle, 'resolve_damage', wraps=battle.resolve_damage) as observer:
             self.resolve(battle, {'type': 'end_turn'})
         contexts = [call.args[0] for call in observer.call_args_list if call.args[0].action_name == '奈落陷阱']
-        observed = [(ctx.source.unit_id, ctx.raw_damage) for ctx in contexts]
+        observed = [(ctx.source.unit_id, ctx.attack_power) for ctx in contexts]
         atomic_json(Path('outcome.json'), dict(expected_trap=trap.trap_source.unit_id,
                     actual=observed, target_hp=enemy.current_hp))
         self.assertEqual(observed, [(trap.trap_source.unit_id, trap.attack_at_placement)])
-        self.assertEqual(enemy.current_hp, 12 - trap.attack_at_placement)
+        self.assertEqual(enemy.current_hp, 12 - battle.damage_rule.calculate_damage(
+            trap.attack_at_placement, enemy.stat('defense')))

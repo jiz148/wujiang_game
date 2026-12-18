@@ -88,10 +88,7 @@ class ShieldWarhorseRide(Trait):
         close = (ctx.source is not None and ctx.source.position is not None
                  and not ctx.from_field_effect and battle.distance_between_units(ctx.source, mount) <= 1)
         reduction = 1.0 if close else 2.0
-        if ctx.raw_damage is None:
-            ctx.attack_power = max(0.0, ctx.attack_power - reduction)
-        else:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - reduction)
+        ctx.adjust_damage_power(-reduction)
 
 
 class ShieldWarhorse(AbstractHero):

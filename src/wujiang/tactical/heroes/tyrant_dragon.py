@@ -10,7 +10,7 @@ from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, HealContext, Position, Skill, StatusEffect,
     Trait, Unit,
 )
-from wujiang.tactical.heroes.common import FlagStatus, match_payload_pattern, positions_to_dict
+from wujiang.tactical.heroes.common import FlagStatus, match_payload_pattern, payload_position, positions_to_dict
 from wujiang.tactical.heroes.mechanics.area_helpers import (
     area_patterns_preview, combined_remote_rectangle_patterns,
 )
@@ -393,12 +393,8 @@ def _chaos_ring(battle: Battle, body: list[Position]) -> list[Position]:
 
 
 def _chaos_position_value(battle: Battle, actor: Unit, destination: Position,
-                          reachable: list[Position] | None = None) -> float:
-    if reachable is None:
-        reachable = battle.reachable_positions(actor, max_distance=4,
-                                               exact_distance=4, ignore_units=True)
-    if destination not in reachable:
-        return -1000.0
+                          origin: Position) -> float:
+    """Score an already legal landing from the start of this particular stage."""
     cells = _chaos_ring(battle, actor.footprint_cells_at(destination))
     score = -8.0
     for target in battle.effect_units_at_cells(cells, ignore=actor):
@@ -411,10 +407,11 @@ def _chaos_position_value(battle: Battle, actor: Unit, destination: Position,
         score += impact if target.player_id != actor.player_id else -impact * 1.6
     enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
     if enemies:
-        before = min(battle.distance_between_units(actor, unit) for unit in enemies)
-        after = min(cell.distance_to(enemy_cell)
-                    for cell in actor.footprint_cells_at(destination)
-                    for unit in enemies for enemy_cell in battle.unit_cells(unit))
+        def distance(anchor: Position) -> int:
+            return min((cell.distance_to(enemy_cell)
+                        for cell in actor.footprint_cells_at(anchor)
+                        for unit in enemies for enemy_cell in battle.unit_cells(unit)), default=10**9)
+        before, after = distance(origin), distance(destination)
         score += max(-3, min(3, before - after)) * 3.0
     return score
 
@@ -447,21 +444,24 @@ def _choose_chaos_stage(battle: Battle, actor: Unit, stage: int, limit: int) -> 
         return
     choice = battle.optional_position_choice(actor, options,
         action_name=f"混沌吐息第{stage}/{limit}段：移动四格并喷吐，或结束",
-        kind="optional_placement")
+        kind="optional_placement", choice_context={"step_origin": actor.position.to_dict()})
     if choice not in options:
         return
     x, y = (int(part) for part in choice.split(",", 1))
     try:
-        battle.move_unit(actor, Position(x, y), via_skill=True, ignore_units=True,
-                         max_distance=4, exact_distance=4, tags={"chaos_breath"})
+        movement = battle.move_unit(actor, Position(x, y), via_skill=True, ignore_units=True,
+                                    max_distance=4, exact_distance=4, tags={"chaos_breath"})
     except ActionError:
         battle.log_public_event(f"{actor.name} 的混沌吐息落格已失效。", source=actor)
+        return
+    if movement.cancelled or not _present(actor):
         return
     cells = _chaos_ring(battle, battle.unit_cells(actor))
     battle.queue_skill_effect_action(
         actor=actor, display_name=f"混沌吐息第{stage}段", effect_code="chaos_breath_damage",
         effect_resolver=_resolve_chaos_damage, payload={"cells": positions_to_dict(cells),
-                                                        "refresh_cell_targets": True},
+                                                        "refresh_cell_targets": True,
+                                                        "requires_choice_replay": stage < limit},
         target_cells=cells, segment_index=stage, segment_count=limit)
     if stage < limit:
         battle.queue_skill_effect_action(
@@ -510,7 +510,7 @@ class ChaosBreathSkill(ManaPointCostSkill):
                          payload: dict[str, Any]) -> float | None:
         destinations = battle.reachable_positions(actor, max_distance=4,
                                                   exact_distance=4, ignore_units=True)
-        return max((_chaos_position_value(battle, actor, cell, destinations) for cell in destinations),
+        return max((_chaos_position_value(battle, actor, cell, actor.position) for cell in destinations),
                    default=-1000.0)
 
     def ai_priority_score(self, context: Any) -> float:
@@ -527,8 +527,12 @@ class ChaosBreathSkill(ManaPointCostSkill):
         if prompt.get("kind") != "optional_placement" or not str(
                 prompt.get("action_name") or "").startswith("混沌吐息第"):
             return None
+        if option not in (prompt.get("options") or ()):
+            return -1000.0
         try:
             x, y = (int(part) for part in option.split(",", 1))
-        except (TypeError, ValueError):
+            origin = (prompt.get("choice_context") or {}).get("step_origin")
+            start = payload_position(origin) if origin else actor.position
+        except (ActionError, TypeError, ValueError):
             return -1000.0
-        return _chaos_position_value(battle, actor, Position(x, y))
+        return _chaos_position_value(battle, actor, Position(x, y), start) if start else -1000.0

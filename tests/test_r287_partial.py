@@ -83,8 +83,8 @@ class R287ConfirmedRules(unittest.TestCase):
         battle.perform_action({"type": "end_turn"})
         self.assertIsNotNone(battle.pending_chain)
         self.settle(battle)
-        self.assertLess(ally.current_hp, 20)
-        self.assertLess(enemy.current_hp, 20)
+        for unit in (ally, enemy):
+            self.assertEqual(unit.current_hp, 20 - battle.damage_rule.calculate_damage(4, unit.stat("defense")))
         self.assertTrue(any("炎人周围灼烧" in line for line in battle.logs))
 
     def test_only_actual_enemy_hero_damage_resets_used_ultimate(self):

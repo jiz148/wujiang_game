@@ -2,15 +2,21 @@
   "use strict";
 
   function rosterText(match) {
-    const byTeam = new Map([[1, []], [2, []]]);
+    const byTeam = new Map();
     (match.seats || []).forEach((seat) => {
       if (!seat.occupied) return;
       const roster = (seat.hero_roster || [])
         .map((hero) => `${hero.name}${Number(hero.count || 1) > 1 ? `×${hero.count}` : ""}`)
         .join("、") || "未记录阵容";
-      byTeam.get(Number(seat.team_id))?.push(`${seat.name || `席位 ${seat.player_id}`}：${roster}`);
+      const id = Number(seat.team_id);
+      if (!byTeam.has(id)) {
+        const label = seat.team_name || ["红队", "蓝队", "绿队", "紫队"][id - 1] || `队伍 ${id}`;
+        byTeam.set(id, {label, players: []});
+      }
+      byTeam.get(id).players.push(`${seat.name || `席位 ${seat.player_id}`}：${roster}`);
     });
-    return `红队 ${byTeam.get(1).join("；") || "—"} / 蓝队 ${byTeam.get(2).join("；") || "—"}`;
+    return [...byTeam].sort(([a], [b]) => a - b)
+      .map(([, team]) => `${team.label} ${team.players.join("；")}`).join(" / ");
   }
 
   function renderRecentMatches({document, state, loggedIn, onOpenReplay}) {

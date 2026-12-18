@@ -327,7 +327,7 @@ def _resolve_mountain_crush(battle: Battle, actor: Unit, queued: Any) -> None:
         if target.player_id == actor.player_id:
             continue
         ctx = battle.resolve_damage(DamageContext(
-            source=actor, target=target, attack_power=0, raw_damage=3,
+            source=actor, target=target, attack_power=3,
             is_skill=True, action_name="泰山压顶", ignore_shield=True,
             tags={"skill", "pierce", "koala_mountain_crush"},
         ))
@@ -349,7 +349,7 @@ class KoalaMountainCrushSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("koala_mountain_crush", "泰山压顶",
-                         "每2本人轮一次；身体外邻敌方各受固定3破魔伤，速-2最低1两轮，不叠加。",
+                         "每2本人轮一次；身体外邻敌方各受按攻3结算的破魔伤害，速-2最低1两轮，不叠加。",
                          cooldown_turns=2, target_mode="self")
 
     def cells(self, battle: Battle, actor: Unit) -> list[Position]:
@@ -385,6 +385,7 @@ class KoalaMountainCrushSkill(Skill):
         battle.queue_skill_effect_action(actor=actor, display_name=self.name,
                                          effect_code="koala_mountain_crush",
                                          payload={"cells": positions_to_dict(cells),
+                                                  "attack_power": 3, "ignore_shield": True,
                                                   "refresh_cell_targets": True},
                                          target_cells=cells,
                                          effect_resolver=_resolve_mountain_crush)
@@ -401,7 +402,7 @@ class KoalaMountainCrushSkill(Skill):
         for target in self.targets(battle, actor):
             if target.magic_immunity:
                 continue
-            damage = min(3.0, target.current_hp)
+            damage = min(target.current_hp, battle.damage_rule.calculate_damage(3, target.stat("defense")))
             slow = 0.0 if target.has_status("泰山压顶减速") else max(0.0, target.stat("speed") - 1) * 14.0
             value += damage * 100.0 + slow + (12.0 if target.total_shields() else 0.0)
         return value - 32.0

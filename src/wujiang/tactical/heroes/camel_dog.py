@@ -104,11 +104,11 @@ class CamelFatSkill(SelfBuffSkill):
 class CamelArmorStatus(StatModifierStatus):
     def __init__(self) -> None:
         super().__init__("重甲", speed_delta=-2, duration=1, tick_scope="owner_turn_start",
-                         description="速-2；受到普通攻击的实际伤害-2，持续一本人轮。")
+                         description="速-2；受到普通攻击时伤害值-2，持续一本人轮。")
 
-    def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
-        if ctx.target is self.owner and not ctx.is_skill and ctx.raw_damage > 0:
-            ctx.raw_damage = max(0.0, ctx.raw_damage - 2.0)
+    def on_final_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        if ctx.target is self.owner and not ctx.is_skill:
+            ctx.adjust_damage_power(-2)
 
 
 class CamelArmorSkill(SelfBuffSkill):

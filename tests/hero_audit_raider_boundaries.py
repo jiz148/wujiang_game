@@ -10,9 +10,14 @@ class RaiderBoundaryAudit(RaiderAudit):
     def dust_once_each_turn(self):
         battle, raider, target = self.board(wager=False)
         target.current_hp = 8
+        target.base_stats.defense = 5
         target.shields = 1
         skill = raider.get_skill('raider_dust_claw')
-        cast = self.targeted(raider, skill.code, target)
+        cast = self.dust(raider, (5, 4), (6, 4))
+        for invalid in (self.dust(raider, (5, 4)), self.dust(raider, (5, 4), (7, 4)),
+                        self.dust(raider, (6, 4), (7, 4))):
+            with self.assertRaises(core.ActionError):
+                battle.perform_action(invalid)
         battle.perform_action(cast)
         self.settle(battle)
         self.assertEqual((target.current_hp, target.shields, raider.current_mana), (8, 0, 4))
@@ -22,7 +27,7 @@ class RaiderBoundaryAudit(RaiderAudit):
         self.end_turns(battle, 2)
         battle.perform_action(cast)
         self.settle(battle)
-        self.assertEqual((target.current_hp, skill.uses_this_turn, raider.current_mana), (6, 1, 4))
+        self.assertEqual((target.current_hp, skill.uses_this_turn, raider.current_mana), (7.75, 1, 4))
 
     def evasion_twice_at_edge(self):
         battle = core.Battle(width=10, height=10)
@@ -103,12 +108,13 @@ class RaiderBoundaryAudit(RaiderAudit):
     def attacking_skill_breaks_stealth(self):
         battle, raider, target = self.board(wager=False)
         target.current_hp = 8
+        target.base_stats.defense = 5
         battle.perform_action(dict(type='skill', unit_id=raider.unit_id, skill_code='stealth'))
         self.settle(battle)
         self.assertTrue(raider.is_stealthed())
-        battle.perform_action(self.targeted(raider, 'raider_dust_claw', target))
+        battle.perform_action(self.dust(raider, (5, 4), (6, 4)))
         self.settle(battle)
-        self.assertEqual(target.current_hp, 6)
+        self.assertEqual(target.current_hp, 7.75)
         self.assertFalse(raider.is_stealthed())
 
     def end_turns(self, battle, count):

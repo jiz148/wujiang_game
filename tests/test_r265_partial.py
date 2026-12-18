@@ -48,12 +48,16 @@ class R265ConfirmedRules(unittest.TestCase):
                                "skill_code": skill.code})
         self.assertEqual((actor.stat("speed"), actor.stat("attack_range")), (4, 2))
 
-    def test_long_range_final_damage_minus_one(self):
+    def test_long_range_power_minus_one_leaves_explicit_hp_loss_alone(self):
         battle, actor, enemy = self.board()
+        hit = battle.resolve_damage(DamageContext(source=enemy, target=actor, attack_power=5,
+                                                  defense_override=4, is_skill=True,
+                                                  action_name="远程防御验证"))
+        self.assertEqual((hit.attack_power, actor.current_hp), (4, 9.5))
         battle.resolve_damage(DamageContext(source=enemy, target=actor, attack_power=0,
-                                            raw_damage=2, is_skill=True,
-                                            action_name="远程防御验证"))
-        self.assertEqual(actor.current_hp, 9)
+                                            raw_damage=0.25, is_skill=True,
+                                            action_name="明确扣血"))
+        self.assertEqual(actor.current_hp, 9.25)
 
     def test_near_damage_public_coin_and_probe_expectation(self):
         battle, actor, enemy = self.board()

@@ -1,7 +1,11 @@
 // Battle visual effects and animation scheduling.
 import { $ } from '../core/dom.js';
-import { bundleFor, isChainMode, isDamageChoiceMode, isGameOver, isRespawnMode, normalizedCell, unitById, unitOccupiedCells } from '../core/net.js';
+import { isBoardChoice } from './board-choices.js';
+import { promptAllocation } from './stat-allocation.js';
+import { bundleFor, isChainMode, isDamageChoiceMode, isGameOver, isRespawnMode, normalizedCell, unitById, unitOccupiedCells, viewerTeamId } from '../core/net.js';
 import { state, ui } from '../core/state.js';
+import { clearCombatCues, combatLosses, showCombatAction, showCombatLosses } from './combat-cues.js';
+import { attackWindup, battleHealth, bindBattleHealth } from './combat-impact.js';
 
 export function trimNumber(value) {
   const rounded = Math.round(Number(value || 0) * 100) / 100;
@@ -165,76 +169,7 @@ export function displayActions() {
           preview: { cells: [], target_unit_ids: [], requires_target: false } },
       ];
     }
-    if (prompt.kind === "electronic_teleport") {
-      return [
-        ...(prompt.options || []).map((option, index) => {
-          const [x, y] = option.split(",").map(Number);
-          return { code: `electronic_teleport_${index}`, name: `瞬移至（${x + 1},${y + 1}）`,
-            kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
-            description: "电子龙可在任一武将回合结束前瞬移到己方单位周围的合法位置。",
-            preview: { cells: [{ x, y }], target_unit_ids: [], requires_target: false } };
-        }),
-        { code: "electronic_teleport_decline", name: "保持位置", kind: "damage_choice",
-          target_unit_id: "decline", timing: "reaction", available: true,
-          description: "放弃这次轮末瞬移。", preview: { cells: [], target_unit_ids: [], requires_target: false } },
-      ];
-    }
-    if (prompt.kind === "end_dash") {
-      return [
-        ...(prompt.options || []).map((option, index) => {
-          const [x, y] = option.split(",").map(Number);
-          return { code: `end_dash_${index}`, name: `轮末穿行至（${x + 1},${y + 1}）`,
-            kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
-            description: "军神可在本人轮末沿直线恰六格穿人移动，之后逐次伤及实际穿过的双方单位。",
-            preview: { cells: [{ x, y }], target_unit_ids: [], requires_target: false } };
-        }),
-        { code: "end_dash_decline", name: "原地结束回合", kind: "damage_choice",
-          target_unit_id: "decline", timing: "reaction", available: true,
-          description: "放弃本轮轮末穿行。", preview: { cells: [], target_unit_ids: [], requires_target: false } },
-      ];
-    }
-    if (prompt.kind === "formation" || prompt.kind === "optional_placement") {
-      const choices = (prompt.options || []).flatMap((option, index) => {
-        const value = String(option ?? "");
-        const separator = value.lastIndexOf("@");
-        const unitId = separator < 0 ? prompt.unit_id : value.slice(0, separator);
-        const cell = separator < 0 ? value : value.slice(separator + 1);
-        const coordinates = /^(-?\d+),(-?\d+)$/.exec(cell);
-        if (!coordinates) return [];
-        const x = Number(coordinates[1]);
-        const y = Number(coordinates[2]);
-        const unitName = unitById(unitId)?.name || "单位";
-        return [{
-          code: `placement_${index}`, name: separator < 0
-            ? `移至（${x + 1},${y + 1}）` : `将${unitName}移至（${x + 1},${y + 1}）`,
-          kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
-          description: prompt.action_name || "请选择合法落点。",
-          preview: { cells: [{ x, y }], target_unit_ids: [unitId], requires_target: false },
-        }];
-      });
-      if (prompt.kind === "optional_placement") choices.push({
-        code: "optional_placement_decline", name: "不搬运友军", kind: "damage_choice",
-        target_unit_id: "decline", timing: "reaction", available: true,
-        description: "放弃这次天崩地裂搬运。",
-        preview: { cells: [], target_unit_ids: [], requires_target: false },
-      });
-      return choices;
-    }
-    if (prompt.kind === "required_placement") {
-      const labels = prompt.choice_context?.option_labels || {};
-      return (prompt.options || []).map((option, index) => {
-        const [x, y] = option.split(",").map(Number);
-        const isDevourBlast = String(prompt.action_name || "").startsWith("吞噬：选择范内破魔伤害格");
-        const isDragonRush = String(prompt.action_name || "").startsWith("DRDUSH第");
-        return {
-          code: `required_placement_${index}`,
-          name: labels[option] || `${isDevourBlast ? "攻击" : isDragonRush ? "移至" : "召至"}（${x + 1},${y + 1}）`,
-          kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
-          description: prompt.action_name || "选择合法落点。",
-          preview: { cells: [{ x, y }], target_unit_ids: [], requires_target: false },
-        };
-      });
-    }
+    if (isBoardChoice(prompt) || promptAllocation(prompt)) return [];
     if (prompt.kind === "required_direction") {
       const labels = { "-1,-1": "左上", "-1,0": "左", "-1,1": "左下",
         "0,-1": "上", "0,1": "下", "1,-1": "右上", "1,0": "右", "1,1": "右下" };
@@ -548,6 +483,10 @@ function clearArmyVfxTimers() {
 }
 
 export function clearBattleVfx() {
+  clearCombatCues("battle-readouts");
+  battleHealth.reset();
+  nextCueAt = 0;
+  beforeMarch = null;
   clearBattleVfxCleanupTimer();
   clearArmyVfxTimers();
   state.activeBattleVfx.forEach(removeBattleVfxEntry);
@@ -581,66 +520,57 @@ function playVisualEventNow(event) {
   if (entry) state.activeBattleVfx.push(entry);
 }
 
-function actionCueText(event) {
-  if (event?.kind === "move") return ["位移", event.display_name || "移动"];
-  if (event?.kind === "attack") return ["攻击", event.display_name || "普攻"];
-  if (event?.kind === "defense") return ["应对", event.display_name || "防御"];
-  return ["技能", event?.display_name || "施法"];
+let nextCueAt = 0;
+let beforeMarch = null;
+
+function scheduleBattleEffect(callback, delay) {
+  if (!delay || typeof window.setTimeout !== "function") return callback();
+  const timer = window.setTimeout(() => {
+    ui.armyVfxTimers = ui.armyVfxTimers.filter(handle => handle !== timer);
+    callback();
+  }, delay);
+  ui.armyVfxTimers.push(timer);
 }
 
-function showBattleActionCue(event, duration = 680) {
-  const layer = battleVfxLayer();
-  if (!layer || !event) return;
-  const [type, name] = actionCueText(event);
-  const entry = { event, expiresAt: Date.now() + duration, nodes: [] };
-  const cue = document.createElement("div");
-  cue.className = `battle-action-cue is-${event.kind || "skill"}`;
-  cue.style.setProperty("--cue-duration", `${duration}ms`);
-  const category = document.createElement("span");
-  category.className = "battle-action-cue__type";
-  category.textContent = type;
-  const title = document.createElement("span");
-  title.className = "battle-action-cue__name";
-  title.textContent = name;
-  cue.append(category, title);
-  attachBattleVfxNode(cue, layer, entry, "cue");
-  state.activeBattleVfx.push(entry);
-  renderBattleVfx();
-}
-
-export function playArmyStrikeWaves(events, { staggerMs = 360 } = {}) {
+export function playArmyStrikeWaves(events, { staggerMs = 580, previousBattle = null } = {}) {
   const pending = Array.isArray(events) ? events.filter(Boolean) : [];
-  if (!pending.length) return;
-  if (globalThis.WujiangBattleFeedback?.reducedMotion()) {
-    pending.forEach((event) => {
-      showBattleActionCue(event, 240);
-      playVisualEventNow(event);
-    });
-    renderBattleVfx();
-    return;
-  }
-  const waves = ["melee", "ranged", "cannon"];
-  let delay = 0;
-  waves.forEach((wave) => {
-    const batch = pending.filter((event) => armyStrikeWaveOf(event) === wave);
-    if (!batch.length) return;
-    batch.forEach((event, index) => {
-      const start = delay + index * staggerMs;
-      const cueHandle = window.setTimeout(() => showBattleActionCue(event), start);
-      const effectHandle = window.setTimeout(() => {
+  const beats = [];
+  const reduced = globalThis.WujiangBattleFeedback?.reducedMotion();
+  const now = Date.now();
+  // 多人同时结算按波次错开。限制积压，避免快速对战已经换回合还在播旧提示。
+  const spacing = reduced ? 0 : Math.min(staggerMs, 2000 / Math.max(1, pending.length - 1));
+  let start = reduced ? 0 : Math.max(0, Math.min(500, nextCueAt - now));
+  for (const wave of ["melee", "ranged", "cannon"]) {
+    for (const event of pending.filter(item => armyStrikeWaveOf(item) === wave)) {
+      const style = battleVfxStyle(event);
+      const flight = !reduced && event.kind === "attack" && !style ? 140 : 0;
+      const contact = start + (reduced ? 0 : 410);
+      const travel = reduced ? 0 : style === "shell" ? .58 : style === "bolt" ? .48 : 0;
+      beats.push({event, delay:contact + Math.round(travel * battleVfxDuration(event))});
+      scheduleBattleEffect(() => showCombatAction("battle-readouts", event, state.battle, 1950, false, viewerTeamId()), start);
+      scheduleBattleEffect(() => {
+        if (flight) attackWindup($("board-stage"), event, flight);
         playVisualEventNow(event);
         renderBattleVfx();
-      }, start + 330);
-      ui.armyVfxTimers = [...(ui.armyVfxTimers || []), cueHandle, effectHandle];
-    });
-    delay += batch.length * staggerMs;
-  });
+      }, contact - flight);
+      start += spacing;
+    }
+  }
+  if (pending.length) nextCueAt = now + start;
+  if (previousBattle) {
+    const losses = combatLosses(previousBattle, state.battle);
+    const cues = battleHealth.update(previousBattle, state.battle, losses, beats, {silent:state.replayMode});
+    showCombatLosses("battle-readouts", cues, 1800);
+  }
 }
 
 export function flushPendingArmyVfx() {
   const pending = state.pendingArmyVfx || [];
+  if (!pending.length && !beforeMarch) return;
   state.pendingArmyVfx = [];
-  playArmyStrikeWaves(pending);
+  playArmyStrikeWaves(pending, {previousBattle:beforeMarch});
+  bindBattleHealth();
+  beforeMarch = null;
 }
 
 function battleVfxStyle(event) {
@@ -866,10 +796,12 @@ function createBattleVfxEntry(event) {
       const projectile = document.createElement("div");
       projectile.className = `battle-vfx-projectile theme-${theme}`;
       projectile.style.setProperty("--vfx-duration", `${duration}ms`);
+      projectile.style.setProperty("--flight", reduced || style ? "0ms" : "140ms");
       attachBattleVfxNode(projectile, layer, entry, "projectile", ref);
       const impact = document.createElement("div");
       impact.className = `battle-vfx-impact theme-${theme}`;
       impact.style.setProperty("--vfx-duration", `${duration}ms`);
+      impact.style.setProperty("--flight", reduced || style ? "0ms" : "140ms");
       attachBattleVfxNode(impact, layer, entry, "impact", ref);
     });
   } else if (event.kind === "skill") {
@@ -901,22 +833,6 @@ function positionBattleVfxEntry(entry) {
   const sourcePoint = battleVfxSourcePoint(entry.event);
   entry.nodes.forEach(({ node, type, ref }) => {
     let point = ref ? battleVfxPointForRef(ref) : sourcePoint;
-    if (type === "cue") {
-      const actorId = entry.event.kind === "defense"
-        ? entry.event.target_unit_ids?.[0] : entry.event.actor_id;
-      point = unitCenterPoint(unitById(actorId || "")) || sourcePoint;
-      if (!point) {
-        node.classList.add("hidden");
-        return;
-      }
-      node.classList.remove("hidden");
-      node.style.left = `${point.x}px`;
-      node.style.top = `${point.y}px`;
-      const width = battleVfxLayer()?.getBoundingClientRect?.().width || 0;
-      node.style.setProperty("--cue-x-shift", point.x < 100 ? "-12%" : width && point.x > width - 100 ? "-88%" : "-50%");
-      node.classList.toggle("is-below", point.y < 64);
-      return;
-    }
     if (!point && type === "projectile") {
       node.classList.add("hidden");
       return;
@@ -1011,7 +927,7 @@ export function renderBattleVfx() {
   }, delay);
 }
 
-export function syncBattleVfxState({ hadBattle = false, boardChanged = false } = {}) {
+export function syncBattleVfxState({ hadBattle = false, boardChanged = false, previousBattle = null } = {}) {
   if (!state.battle) {
     clearBattleVfx();
     state.lastSeenVisualEventId = 0;
@@ -1019,17 +935,17 @@ export function syncBattleVfxState({ hadBattle = false, boardChanged = false } =
   }
   const events = visualEvents();
   const newestEventId = maxVisualEventId(events);
-  if (!hadBattle || boardChanged) {
+  if (!hadBattle || boardChanged || state.screen !== "battle" || document.visibilityState === "hidden") {
     clearBattleVfx();
     state.lastSeenVisualEventId = newestEventId;
     return;
   }
   const unseen = events.filter((event) => Number(event?.id || 0) > state.lastSeenVisualEventId);
   state.lastSeenVisualEventId = Math.max(state.lastSeenVisualEventId, newestEventId);
-  if (!unseen.length) return;
   if (armyMarchWillAnimate()) {
     state.pendingArmyVfx = [...(state.pendingArmyVfx || []), ...unseen];
+    beforeMarch ||= previousBattle;
     return;
   }
-  playArmyStrikeWaves(unseen);
+  playArmyStrikeWaves(unseen, {previousBattle});
 }

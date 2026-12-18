@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from wujiang.tactical.prediction import random
 from dataclasses import dataclass
-from typing import Callable, Sequence
+from itertools import zip_longest
+from typing import Callable, Mapping, Sequence
 
 from wujiang.tactical.engine.army import is_army_soldier
-from wujiang.tactical.engine.core import Battle, Position
+from wujiang.tactical.engine.core import Battle, Position, Skill
 from wujiang.tactical.heroes.excel_roster import EXCEL_HERO_REGISTRY, IMPLEMENTED_EXCEL_HERO_CODES
 from wujiang.tactical.heroes.weather_descriptions import hero_weather_effect_text
 from wujiang.tactical.heroes.first_five import Bard, DarkHuman, EliteSoldier, Ellie, FireFuneral
@@ -92,6 +93,16 @@ def create_hero(hero_code: str, player_id: int):
     return HERO_REGISTRY[hero_code](player_id)
 
 
+def _catalog_skill_cost(skill: Skill) -> str | float | None:
+    """Printed mana only. A draft has neither a target nor a committed action."""
+    if label := skill.mana_cost_text():
+        return label
+    if (type(skill).base_mana_cost_for_payload is not Skill.base_mana_cost_for_payload
+            or type(skill).mana_cost_for_payload is not Skill.mana_cost_for_payload):
+        return None
+    return skill.mana_cost
+
+
 def list_heroes() -> list[dict[str, object]]:
     result = []
     for code, factory in HERO_REGISTRY.items():
@@ -109,6 +120,7 @@ def list_heroes() -> list[dict[str, object]]:
                 "race": unit.race,
                 "level": unit.level,
                 "stats": unit.base_stats.to_dict(),
+                "skill_costs": {skill.name: _catalog_skill_cost(skill) for skill in unit.skills},
                 "raw_skill_text": unit.raw_skill_text,
                 "raw_trait_text": unit.raw_trait_text,
                 "weather_effect_text": hero_weather_effect_text(unit),
@@ -577,13 +589,31 @@ def interleaved_classic_turn_order(
             opening_player = opening_player_for_units(player1_units[0], player2_units[0])
     first = player1_units if opening_player == 1 else player2_units
     second = player2_units if opening_player == 1 else player1_units
-    turn_order: list[object] = []
-    for index in range(max(len(first), len(second))):
-        if index < len(first):
-            turn_order.append(first[index])
-        if index < len(second):
-            turn_order.append(second[index])
-    return turn_order
+    return _interleave_queues([first, second])
+
+
+def _interleave_queues(queues: Sequence[Sequence[object]]) -> list[object]:
+    return [unit for rank in zip_longest(*queues) for unit in rank if unit is not None]
+
+
+def room_turn_order(sorted_teams: Mapping[int, Sequence[object]], *, fast: bool = False) -> list[object]:
+    """Each seat keeps its own sorted subsequence, including the original tie rolls."""
+    by_seat: dict[tuple[int, int], list[object]] = {}
+    for team_id, units in sorted_teams.items():
+        for unit in units:
+            if not is_army_soldier(unit):
+                by_seat.setdefault((team_id, unit.owner_seat_id), []).append(unit)
+
+    queues = list(by_seat.values())
+    if len(queues) == 2:
+        # Preserve the duel's opener comparison and random draw order.
+        if opening_player_for_units(queues[0][0], queues[1][0]) == 2:
+            queues.reverse()
+    elif len(queues) > 2:
+        queues.sort(key=lambda queue: start_order_key(queue[0], tie_breaker=random.random()), reverse=True)
+    if fast:
+        queues = [queue[::-1] for queue in reversed(queues)]
+    return _interleave_queues(queues)
 
 
 def create_classic_battle(hero1_codes: Sequence[str], hero2_codes: Sequence[str]) -> Battle:
@@ -657,32 +687,14 @@ def _create_units_for_room_entries(entries: Sequence[RoomBattleEntry], expected_
     return units
 
 
-def create_room_battle(
-    player1_entries: Sequence[RoomBattleEntry],
-    player2_entries: Sequence[RoomBattleEntry],
-    *,
-    mode: str = CLASSIC_BATTLE_MODE,
-    board_width: int | None = None,
-    board_height: int | None = None,
-    turn_timeout_limit: int | None = None,
-    turn_timeout_winner: int | None = None,
-    special_mode_codes: Sequence[str] = (),
-) -> Battle:
-    normalized_mode = str(mode or CLASSIC_BATTLE_MODE).strip().lower()
-    player1_units = _create_units_for_room_entries(player1_entries, 1)
-    player2_units = _create_units_for_room_entries(player2_entries, 2)
-    if special_mode_codes:
-        from wujiang.tactical.rooms.special_battle import prepare_bp_special_rosters
-
-        player1_units, player2_units = prepare_bp_special_rosters(player1_units, player2_units, special_mode_codes)
-    if not player1_units or not player2_units:
-        raise ValueError("Room battle requires both teams to have at least one hero.")
-
-    sorted_player1 = sort_units_for_classic(player1_units)
-    sorted_player2 = sort_units_for_classic(player2_units)
-    width = int(board_width) if board_width else classic_board_side(sorted_player1, sorted_player2)
-    height = int(board_height) if board_height else width
-    battle = Battle(width=width, height=height)
+def _two_team_spawn_positions(
+    sorted_player1: Sequence[object],
+    sorted_player2: Sequence[object],
+    width: int,
+    height: int,
+    normalized_mode: str,
+) -> dict[int, Position]:
+    """Formation sides 1 and 2 mean left and right, independent of actual team IDs."""
     if normalized_mode == RANDOM_HERO_BATTLE_MODE:
         player1_positions, player2_positions = random_mode_spawn_positions(
             sorted_player1,
@@ -723,35 +735,148 @@ def create_room_battle(
     else:
         player1_positions = classic_spawn_positions(sorted_player1, width, player_id=1, board_height=height)
         player2_positions = classic_spawn_positions(sorted_player2, width, player_id=2, board_height=height)
-    for unit in sorted_player1:
-        battle.add_unit(unit, player1_positions[id(unit)])
-    for unit in sorted_player2:
-        battle.add_unit(unit, player2_positions[id(unit)])
-    turn_order = [
-        unit.unit_id
-        for unit in interleaved_classic_turn_order(
-            [unit for unit in sorted_player1 if not is_army_soldier(unit)],
-            [unit for unit in sorted_player2 if not is_army_soldier(unit)],
-        )
+    return player1_positions | player2_positions
+
+
+def _edge_spawn_positions(
+    sorted_teams: Mapping[int, Sequence[object]], width: int, height: int, *, randomized: bool,
+) -> dict[int, Position]:
+    """Place oversized BP rosters or three/four camps around the board edges."""
+    homes = {
+        2: [(0, 0.5), (1, 0.5)],
+        3: [(0, 0), (1, 0), (0.5, 1)],
+        4: [(0, 0), (1, 0), (0, 1), (1, 1)],
+    }[len(sorted_teams)]
+    if len(sorted_teams) == 3 and height > width:
+        homes = [(y, x) for x, y in homes]
+    if randomized and len(sorted_teams) > 2:
+        random.shuffle(homes)
+
+    # Reserve entry bodies (including automatic mounts) before smaller units.
+    # Equal-size rosters place one rank at a time so all teams get their home.
+    plan = [
+        (unit, entry_footprint_bounds(unit), rank, home)
+        for home, units in zip(homes, sorted_teams.values(), strict=True)
+        for rank, unit in enumerate(units)
     ]
-    battle.configure_turn_order(turn_order, starting_index=0)
-    if "fast" in special_mode_codes and "arena" not in special_mode_codes and turn_order:
-        # Reverse each side and swap the opener, while keeping surplus slots
-        # after the alternating portion of every complete battlefield round.
-        fast_order = interleaved_classic_turn_order(
-            [unit for unit in reversed(sorted_player1) if not is_army_soldier(unit)],
-            [unit for unit in reversed(sorted_player2) if not is_army_soldier(unit)],
-            opening_player=3 - battle.units[turn_order[0]].player_id,
-        )
-        battle.configure_turn_order([unit.unit_id for unit in fast_order], starting_index=0)
+    plan.sort(key=lambda item: (-item[1]["width"] * item[1]["height"], item[2]))
+    for compact in (False, True):
+        occupied: set[tuple[int, int]] = set()
+        positions: dict[int, Position] = {}
+        for unit, bounds, _, (home_x, home_y) in plan:
+            max_x, max_y = width - bounds["width"], height - bounds["height"]
+            offsets = entry_footprint_offsets(unit)
+            anchors = (
+                Position(x, y)
+                for y in range(-bounds["min_dy"], height - bounds["max_dy"])
+                for x in range(-bounds["min_dx"], width - bounds["max_dx"])
+                if all((x + dx, y + dy) not in occupied for dx, dy in offsets)
+            )
+            if compact:
+                # Tight custom boards can fit all bodies only without gaps.
+                anchor = next(anchors, None)
+            else:
+                target_x = home_x * max_x - bounds["min_dx"]
+                target_y = home_y * max_y - bounds["min_dy"]
+                if randomized:
+                    target_x += random.uniform(-1.5, 1.5)
+                    target_y += random.uniform(-1.5, 1.5)
+                anchor = min(anchors, key=lambda p: (p.x - target_x) ** 2 + (p.y - target_y) ** 2, default=None)
+            if anchor is None:
+                break
+            positions[id(unit)] = anchor
+            occupied.update(spawn_cells_for_anchor(unit, anchor))
+        else:
+            return positions
+    raise ValueError("当前战场放不下这些武将，请把战场调大后再开局。")
+
+
+def _room_spawn_positions(
+    sorted_teams: Mapping[int, Sequence[object]], width: int, height: int, mode: str,
+) -> dict[int, Position]:
+    oversized_bp = mode == BP_BATTLE_MODE and any(len(units) > 5 for units in sorted_teams.values())
+    if len(sorted_teams) == 2 and not oversized_bp:
+        left, right = sorted_teams.values()
+        try:
+            positions = _two_team_spawn_positions(left, right, width, height, mode)
+        except ValueError:
+            # A custom board may fit both teams only outside their usual bands.
+            positions = None
+        if positions is not None:
+            # The two layouts are generated independently. On narrow boards a
+            # large body or a starting mount can extend into the other camp.
+            occupied: set[tuple[int, int]] = set()
+            for unit in (*left, *right):
+                cells = spawn_cells_for_anchor(unit, positions[id(unit)])
+                if occupied & cells or any(not (0 <= x < width and 0 <= y < height) for x, y in cells):
+                    break
+                occupied.update(cells)
+            else:
+                return positions
+    return _edge_spawn_positions(sorted_teams, width, height, randomized=mode == RANDOM_HERO_BATTLE_MODE)
+
+
+def create_room_battle(
+    player1_entries: Sequence[RoomBattleEntry] = (),
+    player2_entries: Sequence[RoomBattleEntry] = (),
+    *,
+    entries_by_team: Mapping[int, Sequence[RoomBattleEntry]] | None = None,
+    mode: str = CLASSIC_BATTLE_MODE,
+    board_width: int | None = None,
+    board_height: int | None = None,
+    turn_timeout_limit: int | None = None,
+    turn_timeout_winner: int | None = None,
+    special_mode_codes: Sequence[str] = (),
+) -> Battle:
+    normalized_mode = str(mode or CLASSIC_BATTLE_MODE).strip().lower()
+    if entries_by_team is None:
+        entries_by_team = {1: player1_entries, 2: player2_entries}
+    elif player1_entries or player2_entries:
+        raise ValueError("Provide either two rosters or entries_by_team.")
+    if any(team_id not in (1, 2, 3, 4) for team_id in entries_by_team):
+        raise ValueError("Room team IDs must be between 1 and 4.")
+    teams = {
+        team_id: _create_units_for_room_entries(entries, team_id)
+        for team_id, entries in sorted(entries_by_team.items()) if entries
+    }
+    if len(teams) < 2:
+        raise ValueError("Room battle requires at least two non-empty teams.")
+    if special_mode_codes:
+        from wujiang.tactical.rooms.special_battle import prepare_bp_special_rosters
+
+        if set(teams) != {1, 2}:
+            raise ValueError("BP 特殊规则仅适用于红蓝两队对战。")
+        teams[1], teams[2] = prepare_bp_special_rosters(teams[1], teams[2], special_mode_codes)
+
+    sorted_teams = {team_id: sort_units_for_classic(units) for team_id, units in teams.items()}
+    if board_width:
+        width = int(board_width)
+    elif len(teams) == 2:
+        width = classic_board_side(*sorted_teams.values())
+    else:
+        width = max(classic_board_side(units, units) for units in sorted_teams.values())
+    height = int(board_height) if board_height else width
+    battle = Battle(width=width, height=height)
+    # Entry hooks and army-slot setup can query opponents before start_battle.
+    if tuple(teams) != battle.team_ids:
+        battle.team_ids = tuple(teams)
+    positions = _room_spawn_positions(sorted_teams, width, height, normalized_mode)
+    for units in sorted_teams.values():
+        for unit in units:
+            battle.add_unit(unit, positions[id(unit)])
+    fast = "fast" in special_mode_codes and "arena" not in special_mode_codes
+    turn_order = room_turn_order(sorted_teams, fast=fast)
+    battle.configure_turn_order([unit.unit_id for unit in turn_order], starting_index=0)
     if special_mode_codes:
         from wujiang.tactical.rooms.special_battle import apply_bp_special_modes
 
         apply_bp_special_modes(battle, special_mode_codes)
     if turn_timeout_limit is not None:
         battle.turn_timeout_limit = max(1, int(turn_timeout_limit))
-    if turn_timeout_winner in {1, 2}:
+    if turn_timeout_winner in teams:
         battle.turn_timeout_winner = int(turn_timeout_winner)
+    elif set(teams) != {1, 2}:
+        battle.turn_timeout_winner = 0
     battle.start_battle()
     return battle
 

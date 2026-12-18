@@ -8,6 +8,7 @@ from typing import Any
 
 from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import ActionError, Battle, Position, Skill, Stats, StatusEffect, Trait, Unit
+from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import StatModifierStatus, positions_to_dict
 from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
@@ -76,6 +77,46 @@ class HolyWarhorse(AbstractHero):
 
     def build_traits(self) -> list[Trait]:
         return [ProudRideableTrait(allow_any_ally=True)]
+
+
+class ProudKnightAIPolicy(HeroAIPolicy):
+    def mounted_move_destinations(self, battle: Battle, actor: Unit) -> set[Position]:
+        return {horse.position for horse in battle.player_units(actor.player_id)
+                if isinstance(horse, HolyWarhorse) and _present(horse)
+                and horse.ridden_by_unit_id is None}
+
+    def normal_move_candidate_score(self, battle: Battle, actor: Unit,
+                                    destination: Position, profile: Any,
+                                    score: float, shared: Any) -> float:
+        # The ordinary move score already values attacks enabled by the new cell.
+        horse = next((unit for unit in battle.units_at(destination)
+                      if isinstance(unit, HolyWarhorse) and unit.player_id == actor.player_id), None)
+        if horse is None:
+            return score
+        current = battle.mounted_unit_for(actor)
+        if current is None:
+            return score + 60.0
+        return score + 8.0 * (horse.current_hp - current.current_hp
+                               + horse.stat("defense") - current.stat("defense"))
+
+    def lightweight_normal_move_payload(self, battle: Battle, actor: Unit,
+                                        cells: list[Position], *, retreating: bool = False) -> dict | None:
+        available = self.mounted_move_destinations(battle, actor)
+        options = [cell for cell in cells if cell in available]
+        if not options:
+            return None
+        targets = [cell for enemy in battle.enemy_units(actor.player_id)
+                   if _present(enemy) and not enemy.is_stealthed() for cell in battle.unit_cells(enemy)]
+
+        def distance(cell: Position) -> int:
+            return min((cell.distance_to(target) for target in targets), default=0)
+
+        chosen = (max if retreating else min)(options, key=distance)
+        if actor.position is not None and battle.mounted_unit_for(actor) is not None:
+            progress = distance(chosen) - distance(actor.position)
+            if (progress if retreating else -progress) <= 0:
+                return None
+        return {"type": "move", "unit_id": actor.unit_id, **chosen.to_dict()}
 
 
 def _owned_steel_horse(battle: Battle, actor: Unit) -> Unit | None:
@@ -186,7 +227,7 @@ class HolyWarhorseSkill(Skill):
         with isolated_ids():
             horse = HolyWarhorse(actor.player_id)
             return [cell for cell in battle.cells_within_distance(actor, actor.targeting_range())
-                    if battle.can_place_unit(horse, cell, mover=horse)]
+                    if not battle.units_at(cell) and battle.can_place_unit(horse, cell, mover=horse)]
 
     def choices(self, actor: Unit) -> list[str]:
         return [stat for stat in _STATS if actor.stat(stat) > actor.stat_minimums.get(stat, 0.0)]
@@ -235,9 +276,10 @@ class HolyWarhorseSkill(Skill):
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
+        cells = self.positions(battle, actor)
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
                  "choice_code": stat, "cells": [cell.to_dict()]}
-                for stat in self.choices(actor) for cell in self.positions(battle, actor)]
+                for stat in self.choices(actor) for cell in cells]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)

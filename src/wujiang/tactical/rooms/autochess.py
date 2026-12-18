@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
+from wujiang.platform.app_settings import RoomSettings
 from wujiang.tactical.engine.core import Battle, Position
 from wujiang.tactical.heroes.hero_kit import hero_kit_for
 from wujiang.tactical.heroes.registry import (
@@ -192,14 +193,23 @@ def battle_observer_snapshot(battle: Battle) -> dict[str, Any]:
         item["target_names"] = [known_units[target_id].name for target_id in event.target_unit_ids
                                 if target_id in known_units]
         actions.append(item)
-    return {"board": {"width": battle.width, "height": battle.height},
-            "round_number": battle.round_number, "round_limit": round_limit,
-            "rounds_remaining": rounds_remaining,
-            "initial_hero_count": int(getattr(battle, "chess_starting_hero_count", 0) or 0),
-            "winner": battle.winner,
-            "units": units, "logs": battle.logs[-80:], "actions": actions,
-            "field_effects": [effect.to_public_dict(battle) for effect in battle.field_effects],
-            "visual_events": [event.to_public_dict() for event in battle.visual_events[-24:]]}
+    snapshot = {
+        "board": {"width": battle.width, "height": battle.height},
+        "round_number": battle.round_number, "round_limit": round_limit,
+        "rounds_remaining": rounds_remaining,
+        "initial_hero_count": int(getattr(battle, "chess_starting_hero_count", 0) or 0),
+        "winner": battle.winner,
+        "units": units, "logs": battle.logs[-80:], "actions": actions,
+        "field_effects": [effect.to_public_dict(battle) for effect in battle.field_effects],
+        "visual_events": [event.to_public_dict() for event in battle.visual_events[-24:]],
+    }
+    # The viewer can anchor a final delta to a previously visible body.
+    # Destruction need not exhaust either resource (e.g. dependent summons).
+    destroyed = [{"id": unit.unit_id, "hp": unit.current_hp, "mana": unit.current_mana}
+                 for unit in battle.destroyed_units[-12:] if not unit.alive]
+    if destroyed:
+        snapshot["destroyed_units"] = destroyed
+    return snapshot
 
 
 @dataclass
@@ -265,10 +275,11 @@ class AutoChessState:
         return state
 
     def __init__(self, seat_count: int, *, seed: int | None = None,
-                 learning_enabled: bool = False) -> None:
+                 learning_enabled: bool = False, room_settings: RoomSettings | None = None) -> None:
         if seat_count not in (4, 8):
             _error("自走棋只支持 4 人或 8 人。")
         self.config = CONFIG
+        self.room_settings = room_settings
         self.learning_enabled = learning_enabled
         self.learning_id = secrets.token_hex(12) if learning_enabled else None
         self.rng = random.Random(seed if seed is not None else secrets.randbits(64))
@@ -729,7 +740,9 @@ class AutoChessState:
         battle.start_battle()
         # Use complete battlefield rounds instead of the generic per-hero turn cap.
         battle.turn_timeout_limit = 0
-        runner = GameRoom(f"{match.left}{match.right}{self.round_number:04d}", seat_count=2)
+        # Standalone AI baselines may predate room settings and have no parent room.
+        runner = GameRoom(f"{match.left}{match.right}{self.round_number:04d}", seat_count=2,
+                          room_settings=getattr(self, "room_settings", None))
         for seat in runner.seats.values():
             seat.set_ai()
         runner.battle = battle
@@ -738,9 +751,8 @@ class AutoChessState:
         battle.fast_ai_simulation = True
         # Keep lightweight attack/skill cues for spectators without disabling fast AI.
         battle.record_live_visual_events = True
-        from wujiang.platform.app_settings import autochess_replay_enabled, replay_recording
         # 默认不记；开启后仅在当前房间内存中保留步骤。
-        if autochess_replay_enabled() and replay_recording() != "off":
+        if runner.room_settings.autochess_replay and runner._replay_mode() != "off":
             runner.replay_mode_name = "autochess"
             runner.record_fast_replay_steps = True
             runner._bind_replay_checkpoint()

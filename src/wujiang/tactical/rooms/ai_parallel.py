@@ -394,7 +394,7 @@ def board_step(chess, match):
     from wujiang.tactical.rooms import ai, ai_router
     if (not _BOARDS_ENABLED or acceleration._in_worker or not acceleration._enabled.get()
             or acceleration._worker_disabled or acceleration._worker_count() < 2
-            or ai_router._picker() is not ai or match.runner is None):
+            or match.runner is None or ai_router._picker(match.runner.room_settings.ai_mode) is not ai):
         _last_statistics.set({})
         yield
         return

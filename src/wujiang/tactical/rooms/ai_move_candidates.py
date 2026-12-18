@@ -129,12 +129,26 @@ class MoveCandidateBuilder:
         action: dict[str, Any],
         profile: DifficultyProfile,
     ) -> list[AICandidate]:
-        if battle.mounted_unit_for(actor) is not None:
-            return []
+        move_policy = getattr(actor, "ai_policy", None)
+        preview = action.get("preview") or {}
+        selection = preview.get("selection") or {}
+        mounted = battle.mounted_unit_for(actor) is not None
+        transfers = None
+        if mounted:
+            boarding = getattr(move_policy, "mounted_move_destinations", None)
+            if not callable(boarding) or selection.get("mode") != "move_path":
+                return []
+            transfers = boarding(battle, actor)
+            if not transfers:
+                return []
+        cells = self.services.preview_positions(preview.get("cells"))
+        if transfers is not None:
+            cells = [cell for cell in cells if cell in transfers]
+            if not cells:
+                return []
         role = self.services.hero_style(actor)
         current_score = self.services.score_move_destination(battle, actor, actor.position, role, profile) if actor.position is not None else 0.0
         candidates: list[self.services.AICandidate] = []
-        selection = (action.get("preview") or {}).get("selection") or {}
         if selection.get("mode") == "pattern_cells":
             enemies = [unit for unit in battle.enemy_units(actor.player_id)
                        if unit.alive and not unit.banished and unit.position is not None
@@ -156,11 +170,9 @@ class MoveCandidateBuilder:
                     payload=payload, score=score,
                     summary=f"move-cell:{source.x},{source.y}->{destination.x},{destination.y}"))
             return sorted(candidates, key=lambda candidate: candidate.score, reverse=True)[:12]
-        move_policy = getattr(actor, "ai_policy", None)
-        if move_policy is not None:
+        if move_policy is not None and not mounted:
             candidates.extend(move_policy.extra_normal_move_candidates(
                 battle, actor, role, profile, self))
-        cells = self.services.preview_positions(action.get("preview", {}).get("cells"))
         if getattr(battle, "fast_ai_simulation", False):
             cells = self.fast_move_shortlist(battle, actor, cells, role)
         shortlist = getattr(move_policy, "normal_move_shortlist", None)

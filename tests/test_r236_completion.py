@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from wujiang.tactical.engine.core import DamageContext, Position
 from wujiang.tactical.heroes.giant_knight_completion import GiantRockHorse
 from wujiang.tactical.heroes.registry import create_battle
+from wujiang.tactical.heroes.sacred_magus_king import MagusIceWall
 from wujiang.tactical.rooms.ai import build_skill_candidates, difficulty_profile
 from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
 from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_skill
@@ -147,6 +148,30 @@ class R236AnsweredRules(unittest.TestCase):
                 self.assertLess(enemy.current_hp, 30)
                 if code == "mountain_axe":
                     self.assertNotIn((6, 3), battle.blocked_cells)
+
+    def test_axe_ai_counts_each_intersecting_terrain_field_once(self):
+        battle, actor, enemy = self.board()
+        axe = actor.get_skill("mountain_axe")
+        cells = next(line for line in axe.patterns(battle, actor)
+                     if enemy.position in line and len(line) == 4)
+        payload = {"type": "skill", "unit_id": actor.unit_id, "skill_code": axe.code,
+                   "cells": [cell.to_dict() for cell in cells]}
+        baseline = axe.ai_payload_value(battle, actor, payload)
+        outside = MagusIceWall(enemy.unit_id, [Position(1, 1)])
+        battle.add_field_effect(outside, source=enemy)
+        self.assertEqual(axe.ai_payload_value(battle, actor, payload), baseline)
+        free = [cell for cell in cells if cell != enemy.position]
+        wall = MagusIceWall(enemy.unit_id, free[:2])
+        battle.add_field_effect(wall, source=enemy)
+        self.assertEqual(axe.ai_payload_value(battle, actor, payload), baseline + 30)
+        battle.add_field_effect(MagusIceWall(enemy.unit_id, free[2:]), source=enemy)
+        self.assertEqual(axe.ai_payload_value(battle, actor, payload), baseline + 60)
+        action = next(entry for entry in battle.action_snapshot_for(actor)["actions"]
+                      if entry.get("code") == axe.code)
+        self.assertTrue(build_skill_candidates(battle, actor, action,
+                                               difficulty_profile("standard"), instant_only=False))
+        self.assertIn(wall, battle.field_effects)
+        self.assertIn(outside, battle.field_effects)
 
     def test_reflection_uses_original_power_and_resets_ultimate(self):
         battle, actor, enemy = self.board()
