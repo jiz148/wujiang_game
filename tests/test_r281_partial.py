@@ -8,9 +8,10 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from wujiang.tactical.engine.core import DamageContext, Position
-from wujiang.tactical.heroes.registry import create_battle, create_hero, list_heroes
+from wujiang.tactical.heroes.registry import RoomBattleEntry, create_battle, create_hero, create_room_battle, list_heroes
 from wujiang.tactical.heroes.ai_policy import object_owned_optional_choice, optional_choice_actor
 from wujiang.tactical.rooms.ai import build_reaction_candidates, build_skill_candidates, difficulty_profile
+from wujiang.tactical.rooms.multiplayer import GameRoom, RoomError, battle_state_for_viewer
 from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
 from wujiang.tactical.rooms.simple_ai import choose_chain_reaction as simple_reaction
 from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_skill
@@ -402,8 +403,73 @@ class R281ConfirmedRules(unittest.TestCase):
         x, y = (int(part) for part in chosen.split(",", 1))
         self.assertIn(Position(x, y), {unit.position for unit in descendants})
 
+    def test_room_owner_can_place_both_second_generation_splits_and_command_them(self):
+        battle = create_room_battle([RoomBattleEntry("excel_r281", 1, 3)],
+                                    [RoomBattleEntry("excel_r134", 2, 4)],
+                                    board_width=10, board_height=10)
+        mercury = next(iter(battle.hero_units(1)))
+        enemy = next(iter(battle.hero_units(2)))
+        mercury.position, enemy.position = Position(5, 8), Position(6, 9)
+        battle.configure_turn_order([enemy.unit_id, mercury.unit_id])
+        battle.start_current_turn()
+        room = GameRoom("R281AB", seat_count=4)
+        room.seats[2].team_id, room.seats[3].team_id = 2, 1
+        room.battle, room.status = battle, "battle"
+        owner = room.seats[3].claim("水银玩家")
+        teammate = room.seats[1].claim("同队玩家")
+        room.seats[4].claim("对方玩家")
+
+        def pierce():
+            battle.perform_action({"type": "skill", "unit_id": enemy.unit_id,
+                                   "skill_code": "large_pierce",
+                                   "cells": [Position(5, y).to_dict() for y in (7, 8, 9)]})
+            for _ in range(12):
+                if battle.pending_damage_choice or not battle.pending_chain:
+                    break
+                battle.perform_action({"type": "chain_skip"})
+            self.assertIsNotNone(battle.pending_damage_choice)
+
+        def place(cell):
+            prompt = battle.pending_damage_choice
+            self.assertEqual(prompt["kind"], "required_placement")
+            self.assertEqual(prompt["owner_seat_id"], 3)
+            self.assertIs(room._current_prompt_seat(), room.seats[3])
+            self.assertIn(cell, prompt["options"])
+            choice = {"type": "damage_choice", "unit_id": prompt["unit_id"], "target_unit_id": cell}
+            with self.assertRaises(RoomError):
+                room.perform_action(teammate, choice)
+            room.perform_action(owner, choice)
+            return prompt["unit_id"]
+
+        mercury.current_hp = 0.1
+        pierce()
+        place("5,9")
+        children = battle.hero_units(1)
+        self.assertEqual(len(children), 2)
+        for child in children:
+            child.current_hp = 0.1
+        pierce()
+        selected = {place("4,8"), place("4,9")}
+        self.assertEqual(selected, {unit.unit_id for unit in children})
+        self.assertIsNone(battle.pending_damage_choice)
+        bodies = battle.hero_units(1)
+        self.assertEqual(len(bodies), 4)
+        self.assertTrue(all(battle.owner_seat_for(unit) == 3 for unit in bodies))
+        battle.perform_action({"type": "end_turn"})
+        active = battle.current_turn_unit()
+        self.assertIn(active, bodies)
+        view = battle_state_for_viewer(battle, 1, viewer_seat_id=3)
+        self.assertEqual([unit["unit_id"] for unit in view["active_units"]], [active.unit_id])
+        self.assertFalse(battle_state_for_viewer(battle, 1, viewer_seat_id=1)["active_units"])
+        room.perform_action(owner, {"type": "skill", "unit_id": active.unit_id,
+                                    "skill_code": "mercury_human_form"})
+        self.assertIn("shensu", active.skill_map())
+        room.set_ai_takeover(owner, True)
+        self.assertTrue(all(room._actor_is_ai_controlled(unit) for unit in bodies))
+
     def test_singularity_requires_odd_multiple_and_replaces_all_old_bodies(self):
         battle, actor, ally, enemy = self.board()
+        actor.owner_seat_id = 3
         from wujiang.tactical.heroes.mercury_hero_r281 import MercuryDivisionTrait
 
         extra = [MercuryDivisionTrait.successor(actor) for _ in range(2)]
@@ -440,6 +506,7 @@ class R281ConfirmedRules(unittest.TestCase):
                      if unit.hero_code == "excel_r281"]
         self.assertEqual(len(remaining), 1)
         self.assertFalse(remaining[0].unit_id in old_ids)
+        self.assertEqual(battle.owner_seat_for(remaining[0]), 3)
         self.assertEqual((remaining[0].base_stats.attack,
                           remaining[0].base_stats.defense,
                           remaining[0].base_stats.speed,

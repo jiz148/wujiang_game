@@ -76,7 +76,7 @@ class DezutiPierceCoin(Trait):
         if pierced:
             payload["ignore_shield"] = True
         battle.log_public_event(
-            f"{self.owner.name} 的环击破魔硬币{'成功' if pierced else '失败'}。", source=self.owner)
+            f"{self.owner.name} 的{self.display_label()}掷币{'成功，普攻破魔' if pierced else '失败，普攻未获得破魔'}。", source=self.owner)
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if not direct_scoring() or ctx.source is not self.owner or ctx.is_skill:

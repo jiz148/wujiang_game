@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from wujiang.tactical.engine.status_presentation import movement_block_reason
+
 class BattlePresentationMixin:
     """A cohesive Battle responsibility with no independent state."""
 
@@ -351,10 +353,32 @@ class BattlePresentationMixin:
             target_cells=target_cells,
             source_cell=self.source_cell_from_payload(actor, payload),
             metadata={
+                "_resolution_token": self.current_action_resolution_token,
                 "segment_index": payload.get("segment_index"),
                 "segment_count": payload.get("segment_count"),
             },
         )
+
+
+    def record_hit_receipt(self, ctx: DamageContext, base: float, actual: float) -> None:
+        """Attach an observed hit to its public declaration, never a forecast or a namesake."""
+        token = self.current_action_resolution_token
+        if (token is None or self._log_suppression_depth or not ctx.source
+                or getattr(self, "_ai_probe_active", False) or getattr(self, "_forecasting_action", False)
+                or ctx.source.is_stealthed() or ctx.target.is_stealthed()):
+            return
+        event = next((event for event in reversed(self.visual_events)
+                      if event.metadata.get("_resolution_token") == token), None)
+        if (event is None or event.actor_id != ctx.source.unit_id or event.display_name != ctx.action_name
+                or ctx.target.unit_id not in event.target_unit_ids):
+            return
+        receipt = {
+            "target_id": ctx.target.unit_id, "base": round(base, 4), "actual": actual,
+            "blocked": "complete_block" in ctx.modifier_receipts,
+        }
+        if not ctx.raw_damage_was_explicit:
+            receipt.update(attack=ctx.attack_power, defense=ctx.resolved_defense)
+        event.metadata.setdefault("hits", []).append(receipt)
 
 
     def emit_defense_visual_event(
@@ -437,16 +461,21 @@ class BattlePresentationMixin:
         return notes
 
 
-    def action_snapshot_for(self, unit: Unit) -> dict[str, Any]:
+    def action_snapshot_for(self, unit: Unit, *, player_visible_ids: Optional[set[str]] = None) -> dict[str, Any]:
+        from wujiang.tactical.placement_queries import unrestricted_move_destinations
+        step_costs = {} if player_visible_ids is not None else None
+        reachable = self.reachable_positions(
+            unit,
+            max_distance=unit.remaining_normal_move_distance(self),
+            use_movement_cost=True,
+            step_costs=step_costs,
+        )
+        unrestricted = (step_costs is None and type(reachable) is list and len(reachable) > 8
+                        and unrestricted_move_destinations(self, unit))
         move_targets = [
-            pos.to_dict()
-            for pos in self.reachable_positions(
-                unit,
-                max_distance=unit.remaining_normal_move_distance(self),
-                use_movement_cost=True,
-            )
-            if all(component.normal_move_destination_allowed(self, unit, pos)
-                   for component in unit.iter_components())
+            pos.to_dict() for pos in reachable
+            if unrestricted or all(component.normal_move_destination_allowed(self, unit, pos)
+                                   for component in unit.iter_components())
         ]
         forced_movement = False
         special_move_patterns = next((patterns for component in unit.iter_components()
@@ -493,24 +522,35 @@ class BattlePresentationMixin:
                 },
             }
         )
-        attacks = self.basic_attack_action_entries(unit)
+        if can_normal_move and step_costs is not None and not forced_movement and special_move_patterns is None:
+            selection = actions[0]["preview"]["selection"]
+            selection["step_costs"] = step_costs
+            for component in unit.iter_components():
+                constraints = getattr(component, "move_preview_constraints", None)
+                if constraints is not None:
+                    selection.update(constraints(unit))
+        if not can_normal_move and (reason := movement_block_reason(unit)):
+            actions[0]["disabled_reason"] = reason
+        attacks = self.basic_attack_action_entries(unit, player_visible_ids=player_visible_ids)
         attack_targets = list(dict.fromkeys(
             target for action in attacks
             for target in action["preview"].get("target_unit_ids", [])
         ))
         actions.extend(attacks)
         actions.extend(self.skill_action_entry(unit, skill) for skill in unit.action_skills())
+        sources = [] if player_visible_ids is not None else None
         return {
             "move_targets": move_targets,
             "attack_targets": attack_targets,
             "skills": [skill.to_public_dict(self) for skill in unit.action_skills()],
             "actions": actions,
             "can_move": can_normal_move,
-            "attacks_left": max(unit.attack_actions_per_turn() - unit.attacks_used, 0),
+            "attacks_left": max(unit.attack_actions_per_turn(sources=sources) - unit.attacks_used, 0),
+            **({"attack_sources": sources} if sources else {}),
         }
 
 
-    def basic_attack_action_entries(self, unit: Unit) -> list[dict[str, Any]]:
+    def basic_attack_action_entries(self, unit: Unit, *, player_visible_ids: Optional[set[str]] = None) -> list[dict[str, Any]]:
         attack_available = (
             unit.can_take_turn_actions(self)
             and not unit.cannot_attack
@@ -520,7 +560,7 @@ class BattlePresentationMixin:
         for spec in self.basic_attack_action_specs(unit):
             attack_payload = dict(spec.get("attack_payload") or {})
             resolved_payload = self.resolved_basic_attack_payload(unit, attack_payload)
-            preview = self.basic_attack_preview_for_payload(unit, resolved_payload)
+            preview = self.basic_attack_preview_for_payload(unit, resolved_payload, player_visible_ids=player_visible_ids)
             action_available = attack_available and self.basic_attack_resource_allowed(unit, resolved_payload)[0]
             action_entry = {
                 "code": str(spec.get("code") or "attack"),
@@ -528,12 +568,14 @@ class BattlePresentationMixin:
                 "kind": "attack",
                 "timing": "active",
                 "chain_speed": 1,
-                "description": (str(spec.get("description") or "普通攻击。") + (" 可选择己方单位（含自身）治疗1/4，消耗一次普攻。" if preview.get("allied_heal_target_ids") and resolved_payload.get("attack_variant") != "allied_heal" else "")),
+                "description": (str(spec.get("description") or "普通攻击。") + (" 可选择其他己方单位治疗1/4，消耗一次普攻。" if preview.get("allied_heal_target_ids") and resolved_payload.get("attack_variant") != "allied_heal" else "")),
                 "available": action_available,
                 "preview": preview,
                 # Display the resolved price separately from client-submitted variant data.
                 "attack_use_cost": int(resolved_payload.get("attack_cost", 1)),
             }
+            if not action_available and unit.cannot_attack:
+                action_entry["disabled_reason"] = "当前不能普通攻击。"
             if attack_payload:
                 action_entry["attack_payload"] = attack_payload
             if spec.get("is_attack_variant"):
@@ -544,20 +586,39 @@ class BattlePresentationMixin:
 
     def skill_action_entry(self, unit: Unit, skill: Skill) -> dict[str, Any]:
         data = skill.to_public_dict(self)
-        if skill.timing == "active":
-            data["available"] = unit.can_take_turn_actions(self) and skill.can_use(self, unit, {})[0]
-        else:
-            data["available"] = skill.timing == "instant" and skill.can_use(self, unit, {})[0]
+        eligible = unit.can_take_turn_actions(self) if skill.timing == "active" else skill.timing == "instant"
+        data["available"], reason = skill.can_use(self, unit, {}) if eligible else (False, "")
         data["kind"] = "skill"
+        raw = skill.preview(self, unit)
         data["preview"] = self.filter_preview_targets(
             unit,
-            skill.preview(self, unit),
+            self.mounted_skill_preview(unit, skill, raw),
             ignore_stealth=skill.ignores_stealth_for_payload(self, unit, {}),
             replace_cells=data["target_mode"] in {"ally", "enemy", "unit"},
             require_line_targeting=data["target_mode"] in {"ally", "enemy", "unit"}
             and skill.requires_direct_unit_target_line,
             line_target_range=skill.direct_unit_target_range(self, unit, {}),
         )
+        # Direct-target filtering replaces cells with the visible targets' bodies.
+        # The second step of a unit_path skill also needs the public geometric
+        # region, independent of where targets stand. Never expose a path map
+        # computed against hidden occupants or restore unfiltered target IDs.
+        preview = data["preview"]
+        selection = preview.get("selection")
+        if (data["available"] and raw.get("requires_target") and self.turn_target_rules(unit)
+                and not preview.get("target_unit_ids") and not preview.get("cells")
+                and (raw.get("target_unit_ids") or raw.get("cells"))):
+            excluded = self.excluded_skill_targets(unit, skill, {})
+            if excluded:
+                data["available"] = False
+                data["disabled_reason"] = next(iter(excluded.values()))
+        if selection and selection.get("mode") == "unit_path":
+            allowed = set(preview["target_unit_ids"])
+            preview["selection"] = {
+                **selection,
+                "path_cells": raw["cells"],
+                "candidates": [item for item in selection.get("candidates", []) if item["id"] in allowed],
+            }
         effect_sources = self.mounted_skill_effect_sources(unit, skill)
         if effect_sources:
             data["effect_source_options"] = [
@@ -566,6 +627,14 @@ class BattlePresentationMixin:
             ]
         for component in list(unit.iter_components()):
             component.modify_skill_action_entry(self, unit, skill, data)
+        # Only pass through public status reasons. Other validators can refer
+        # to hidden targets, positions or triggers.
+        if not data["available"] and reason and (
+            unit.cannot_use_skills and reason == "这个单位当前不能使用技能。"
+            or any(reason == getattr(status, "public_skill_block_reason", None)
+                   for status in unit.statuses)
+        ):
+            data["disabled_reason"] = reason
         return data
 
 
@@ -593,7 +662,7 @@ class BattlePresentationMixin:
     def _public_choice_context(prompt: dict[str, Any]) -> dict[str, Any]:
         """Expose the board preview, never replay decisions or AI-only target IDs."""
         context = prompt.get("choice_context") or {}
-        public = {"option_labels": dict(context.get("option_labels") or {})}
+        public = {"option_labels": dict(context.get("public_option_labels") or context.get("option_labels") or {})}
         if context.get("allocation") is not None:
             public["allocation"] = context["allocation"]
         if context.get("board_cells"):
@@ -614,6 +683,10 @@ class BattlePresentationMixin:
         damage_prompt = self.pending_damage_choice
         current_turn_unit = self.current_turn_unit()
         next_turn_unit = self.peek_next_turn_unit()
+        if self.round_limit and self.round_number >= self.round_limit:
+            # The rule-level peek is cyclic. A public preview must stop at this round's boundary.
+            upcoming = self.projected_action_slots(2)
+            next_turn_unit = self.units.get(upcoming[1][0]) if len(upcoming) > 1 else None
         army_turn = self.is_army_turn()
         return {
             "board": {
@@ -655,6 +728,9 @@ class BattlePresentationMixin:
             ),
             "turn_number": self.turn_number,
             "round_number": self.round_number,
+            "round_limit": self.round_limit,
+            "rounds_remaining": (max(0, self.round_limit - self.round_number + 1)
+                                 if self.round_limit and self.winner is None else 0),
             "completed_turns": self.completed_turns,
             "turn_timeout_limit": int(getattr(self, "turn_timeout_limit", 0) or 0),
             "turn_timeout_winner": self.turn_timeout_winner or None,
@@ -667,7 +743,7 @@ class BattlePresentationMixin:
             "units": [unit.to_public_dict(self) for unit in self.all_units()],
             "destroyed_units": [unit.to_public_dict(self) for unit in self.destroyed_units],
             "field_effects": [effect.to_public_dict(self) for effect in self.field_effects
-                              if effect.weather_is_active(self)],
+                              if not getattr(effect, "hidden", False) and effect.weather_is_active(self)],
             "pending_chain": self.pending_chain.to_public_dict(self) if self.pending_chain else None,
             "pending_respawn": respawn_prompt.to_public_dict() if respawn_prompt else None,
             "hell_dragon_returns": [

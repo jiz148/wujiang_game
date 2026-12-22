@@ -2,7 +2,7 @@
 
 from wujiang.tactical.heroes.hero_kit import FragmentMappedHeroKit, register_hero_kit
 from wujiang.tactical.heroes.slashing_commander import (
-    CommanderAIPolicy, CommanderArmorTrait, CommanderAttackRecoveryTrait,
+    CommanderAIPolicy, CommanderAttackRecoveryTrait,
     CommanderCounterSweepTrait, CommanderHighDefenseTrait, CommanderLongBlockTrait,
     CommanderLossGrowthTrait, CommanderShedArmorSkill,
 )
@@ -21,6 +21,5 @@ def install(r) -> None:
             "每次攻击都有1/3几率魔+1，血+1/4": CommanderAttackRecoveryTrait,
             "每有一个己方武将被对方破坏，此单位攻+1": CommanderLossGrowthTrait,
         },
-        extra_trait_factories=(CommanderArmorTrait,),
         ai_policy=CommanderAIPolicy(),
     ))

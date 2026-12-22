@@ -275,9 +275,7 @@ class NianJadeFlashSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        for target in battle.units_at_cells(cells):
-            if target.unit_id == actor.unit_id:
-                continue
+        for target in battle.effect_units_at_cells(cells, ignore=actor):
             apply_piercing_status_effect(
                 battle,
                 actor,
@@ -293,8 +291,8 @@ class NianJadeFlashSkill(Skill):
         cell_keys = {(cell["x"], cell["y"]) for cell in preview["cells"]}
         targets = [
             unit.unit_id
-            for unit in battle.all_units()
-            if unit.unit_id != actor.unit_id and any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
+            for unit in battle.effect_units(battle.all_units(), ignore=actor)
+            if any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
         ]
         preview.update({"target_unit_ids": targets, "secondary_cells": [], "requires_target": True})
         return preview
@@ -303,7 +301,7 @@ class NianJadeFlashSkill(Skill):
         return self.chosen_cells(battle, actor, payload)
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
-        return [unit for unit in battle.units_at_cells(self.chosen_cells(battle, actor, payload)) if unit.unit_id != actor.unit_id]  # type: ignore[list-item]
+        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload), ignore=actor)  # type: ignore[return-value]
 
     def ignores_shield_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
         return True

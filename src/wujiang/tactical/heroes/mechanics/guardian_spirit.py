@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import ActionError, Battle, Position, Skill, StatusEffect, Trait, Unit
 from wujiang.tactical.heroes.common import payload_position
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
@@ -71,6 +72,8 @@ class GuardianSummonerTrait(Trait):
 class GuardianTetherTrait(Trait):
     """A 13×13 square follows the summoner's current body position."""
 
+    public_summary = "离开召唤者周围 13×13 时破坏，守护灵破坏时召唤者也破坏。"
+
     def __init__(self) -> None:
         super().__init__("守护灵范围", "离开召唤者周围13×13时立即破坏。")
 
@@ -113,6 +116,10 @@ def adjacent_legal_cells(battle: Battle, unit: Unit, anchor: Unit) -> list[Posit
 class SummonGuardianSkill(Skill):
     """The shared once-per-battle entry rule; each summoner supplies its guardian."""
 
+    @property
+    def public_summon_type(self):
+        return self.guardian_type
+
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
@@ -125,9 +132,11 @@ class SummonGuardianSkill(Skill):
         if any(unit.summoner_id == actor.unit_id and unit.hero_code == self.guardian_type.hero_code
                and unit.alive for unit in battle.all_units()):
             return []
-        return [cell for cell in square_around_cells(battle, battle.unit_cells(actor), radius=1)
-                if cell not in battle.unit_cells(actor)
-                and battle.can_place_unit(actor, cell, mover=actor)]
+        with isolated_ids():
+            guardian = self.guardian_type(actor.player_id)
+        body = battle.unit_cells(actor)
+        return [cell for cell in square_around_cells(battle, body, radius=1)
+                if cell not in body and battle.can_place_unit(guardian, cell)]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         return {"cells": [cell.to_dict() for cell in self.available_cells(battle, actor)],

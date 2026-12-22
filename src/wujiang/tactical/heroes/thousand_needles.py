@@ -189,7 +189,7 @@ class NeedleChangeSkill(Skill):
         assert trait is not None
         trait.enabled = not trait.enabled
         state = "生效" if trait.enabled else "暂停"
-        battle.log_public_event(f"{actor.name} 使用改变，残影特性{state}。", source=actor)
+        battle.log_public_event(f"{actor.name} 使用【改变】，{trait.display_label()}{state}。", source=actor)
 
 
 class NeedleAiPolicy(HeroAIPolicy):

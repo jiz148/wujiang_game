@@ -61,38 +61,44 @@ class MirrorScoreAudit(GreatGodChoices):
         self.assertEqual(before['action_code'], 'light_wall')
         self.assertEqual(after['action_code'], 'mirror_reaction')
 
-    def available_enemy_protection_preserves_the_reliable_light_wall_choice(self):
+    def enemy_speed_two_protection_cannot_answer_mirror(self):
+        from dataclasses import replace
+
         counter = self.saved_board()
         mage_id = counter.pending_chain.current_unit_id()
         caster_id = counter.pending_chain.queued_action.actor_id
+        mage = counter.get_unit(mage_id)
         caster = counter.get_unit(caster_id)
-        caster_mana, caster_hp = caster.current_mana, caster.current_hp
         mirror = dict(type='chain_react', unit_id=mage_id, action_code='mirror_reaction',
                       copied_payload={'cells': [dict(x=x, y=5) for x in range(6, 16)]})
+        wrapper = mage.get_skill('mirror_reaction')
+        _, _, declared = wrapper.declared_copy(counter, mage, counter.pending_chain.queued_action, mirror)
+        protection = caster.get_skill('protection')
+        self.assertEqual((declared.speed, protection.reaction_chain_speed), (2, 2))
+        self.assertIn(caster_id, declared.target_unit_ids)
+        self.assertTrue(protection.can_react_to(counter, caster, replace(declared, speed=1))[0])
+        self.assertFalse(protection.can_react_to(counter, caster, declared)[0])
         counter.perform_action(mirror)
-        while counter.pending_chain and (counter.pending_chain.queued_action.actor_id == caster_id
-                                         or counter.pending_chain.current_unit_id() != caster_id):
+        while counter.pending_chain and counter.pending_chain.queued_action.actor_id == caster_id:
             counter.perform_action({'type': 'chain_skip'})
-        self.assertIsNotNone(counter.pending_chain)
-        self.assertEqual(counter.pending_chain.queued_action.actor_id, mage_id)
-        self.assertEqual(counter.pending_chain.current_unit_id(), caster_id)
-        self.assertIn('protection', {option['action_code']
-                                    for option in counter.reaction_snapshot_for(caster)['actions']})
-        protection = dict(type='chain_react', unit_id=caster_id, action_code='protection')
-        counter.perform_action(protection)
+        self.assertIsNone(counter.pending_chain)
         self.settle(counter)
-        self.assertIn(caster_id, counter.units)
-        self.assertEqual((caster.current_mana, caster.current_hp), (caster_mana - 1, caster_hp))
-        self.assertNotIn(mage_id, counter.units)
+        self.assertNotIn(caster_id, counter.units)
+        self.assertIn(mage_id, counter.units)
+        self.assertEqual((mage.current_hp, mage.current_mana), (0.25, 1))
 
         battle = self.saved_board()
         mage = battle.get_unit(battle.pending_chain.current_unit_id())
         options = battle.reaction_snapshot_for(mage)['actions']
         chosen = ai.choose_chain_reaction(battle, mage, options, 'standard')
-        self.assertEqual(chosen.get('action_code'), 'light_wall')
+        self.assertEqual(chosen.get('action_code'), 'mirror_reaction')
         battle.perform_action(chosen)
         self.settle(battle)
-        self.assertEqual((mage.current_hp, mage.current_mana), (0.25, 0))
+        self.assertNotIn(caster_id, battle.units)
+        self.assertIn(mage_id, battle.units)
+        self.assertEqual((mage.current_hp, mage.current_mana), (0.25, 1))
         atomic_json(Path('outcome.json'), dict(choice=chosen, mage_hp=mage.current_hp, mage_mana=mage.current_mana,
-                    manual_mirror=mirror, opposing_reaction=protection, opposing_hp=caster.current_hp,
-                    opposing_mana=caster.current_mana, mage_destroyed_after_manual=mage_id not in counter.units))
+                    manual_mirror=mirror, copy_speed=declared.speed, protection_speed=protection.reaction_chain_speed,
+                    caster_destroyed_after_manual=caster_id not in counter.units,
+                    caster_destroyed_after_ai=caster_id not in battle.units,
+                    mage_destroyed_after_manual=mage_id not in counter.units))

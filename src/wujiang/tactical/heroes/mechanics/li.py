@@ -73,6 +73,8 @@ class LiAreaScoring:
 
 
 class ChainPullSkill(LiAreaScoring, Skill):
+    pulls_mount = True
+    target_cells_are_geometry_only = True
     is_displacement_skill = True
 
     def moves_owner_on_use(self, battle: Battle, actor: Unit,
@@ -126,11 +128,13 @@ class ChainPullSkill(LiAreaScoring, Skill):
     def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:
         return {"declared_chain_cells": positions_to_dict(self.chosen_line(battle, actor, payload))}
 
-    def first_hit(self, battle: Battle, actor: HeroUnit, cells: list[Position]) -> HeroUnit | None:
+    def first_hit(self, battle: Battle, actor: HeroUnit, cells: list[Position]) -> Unit | None:
+        source = battle.mount_or_self(actor)
         for cell in cells:
-            for unit in battle.units_at(cell):
-                if unit.unit_id != actor.unit_id:
-                    return unit  # type: ignore[return-value]
+            for occupant in battle.units_at(cell):
+                unit = battle.mount_or_self(occupant)
+                if unit is not source:
+                    return unit
         return None
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
@@ -148,32 +152,20 @@ class ChainPullSkill(LiAreaScoring, Skill):
                                     source=actor, target=target)
             return
         self.on_hit_target(battle, actor, target)
-        target_cells = battle.unit_cells(target)
-        try_cells = [cell for cell in cells if any(cell.distance_to(actor_cell) <= 1 for actor_cell in battle.unit_cells(actor))]
-        for destination in try_cells:
-            if any(destination == occupied for occupied in target_cells):
-                battle.log(f"{target.name} 已经在 {actor.name} 周围。")
-                return
-            if battle.can_place_unit(target, destination, ignore=target):
-                try:
-                    moved = battle.move_unit(
-                        target,
-                        destination,
-                        via_skill=True,
-                        forced=True,
-                        max_distance=battle.width + battle.height,
-                        tags={"chain_pull"},
-                    )
-                except ActionError as exc:
-                    if str(exc) != "找不到可行的移动路径。":
-                        raise
-                    continue
-                if not moved.cancelled:
-                    battle.log(f"{actor.name} 用链条将 {target.name} 拉到身边。")
-                return
-        battle.log(f"{actor.name} 的链条击中了 {target.name}，但没有合法落点。")
+        destination = battle.chain_pull_destination(actor, target, cells)
+        if destination is None:
+            battle.log(f"{actor.name} 的链条击中了 {target.name}，但无法继续拉近。")
+            return
+        try:
+            moved = battle.move_unit(target, destination, via_skill=True, forced=True,
+                                     straight_only=True, max_distance=len(cells), tags={"chain_pull"})
+        except ActionError as exc:
+            battle.log(str(exc))
+            return
+        if not moved.cancelled:
+            battle.log(f"{actor.name} 用链条拉近了 {target.name}。")
 
-    def on_hit_target(self, battle: Battle, actor: HeroUnit, target: HeroUnit) -> None:
+    def on_hit_target(self, battle: Battle, actor: HeroUnit, target: Unit) -> None:
         """Subclass-owned effects after the shared chain successfully hits."""
         return None
 
@@ -193,9 +185,9 @@ class ChainPullSkill(LiAreaScoring, Skill):
         target = self.first_hit(battle, actor, cells)
         return [cell for cell in cells if target is not None and cell in battle.unit_cells(target)]
 
-    def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
+    def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Unit]:
         target = self.first_hit(battle, actor, self.chosen_line(battle, actor, payload))
-        return [target] if target is not None else []  # type: ignore[list-item]
+        return [target] if target is not None else []
 
 
 class WhirlwindAttackSkill(LiAreaScoring, Skill):

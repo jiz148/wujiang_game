@@ -68,6 +68,8 @@ class TianshaHardenSkill(HardenSkill):
 
 
 class TianshaGuardian(AbstractHero):
+    public_skill_text = "龙息、变硬、天河吼、生魂吼、占星术。离"
+    public_trait_text = GuardianTetherTrait.public_summary + "召唤者供魔，每回合可攻击 2 次。"
     hero_code = "guardian_tiansha"
     hero_name = "守护灵。天杀"
     role = "召唤物"
@@ -104,8 +106,8 @@ class HeavenlyRiverRoarSkill(Skill):
 
     def recipients(self, battle: Battle, actor: Unit) -> list[Unit]:
         result = [actor]
-        for unit in battle.all_units():
-            if unit is actor or unit.player_id != actor.player_id or not _adjacent(battle, actor, unit):
+        for unit in battle.effect_units(battle.player_units(actor.player_id), ignore=actor):
+            if not _adjacent(battle, actor, unit):
                 continue
             if "守护灵" in unit.name or unit.unit_id == actor.summoner_id:
                 result.append(unit)
@@ -151,8 +153,8 @@ class LivingSoulRoarSkill(Skill):
                          max_uses_per_turn=1, target_mode="self")
 
     def recipients(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.all_units()
-                if unit is not actor and unit.player_id == actor.player_id and _adjacent(battle, actor, unit)]
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id), ignore=actor)
+                if _adjacent(battle, actor, unit)]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         units = self.recipients(battle, actor)
@@ -194,7 +196,7 @@ class StarDepartureSkill(Skill):
                          max_uses_per_battle=1, target_mode="unit")
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.all_units() if unit is not actor and _adjacent(battle, actor, unit)
+        return [unit for unit in battle.effect_units(battle.all_units(), ignore=actor) if _adjacent(battle, actor, unit)
                 and ("守护灵" in unit.name or unit.unit_id == actor.summoner_id)]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:

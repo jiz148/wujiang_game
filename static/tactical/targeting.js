@@ -1,10 +1,13 @@
 // Target selection, range preview and action legality on the grid.
 import { battleTeamLabel } from './teams.js';
 import { boardChoice, isBoardChoice } from './board-choices.js';
-import { allUnits, backstepFollowUpTargetIds, backstepSelectionCanComplete, canInteract, currentRespawnPrompt, isChainMode, isGameOver, isRespawnMode, selectedUnit, stagedBackstepRetreatCell, stagedTarget, unitById, unitFootprintCellsAt, unitOccupiedCells, unitsAtCell, unitsCanOverlapOnBoard, viewerPlayerId, viewerTeamId } from '../core/net.js';
+import { allUnits, backstepFollowUpTargetIds, backstepSelectionCanComplete, canInteract, currentRespawnPrompt, isChainMode, isGameOver, isRespawnMode, selectedUnit, stagedBackstepRetreatCell, sharedBodyCell, stagedTarget, unitById, unitFootprintCellsAt, unitHasLargeFootprint, unitOccupiedCells, unitsAtCell, unitsCanOverlapOnBoard, viewerPlayerId, viewerTeamId } from '../core/net.js';
 import { state } from '../core/state.js';
+import { choiceHeading } from './compass.js';
+import { rectangleOptions } from './range-shapes.js';
+import { planMove } from './move-routes.js';
 import { effectiveProfileName } from '../platform/auth.js';
-import { fieldEffects, hoveredAction, positionKey, positionsToSet, selectedAction, targetIdsToSet, trimNumber } from '../tactical/vfx.js';
+import { fieldEffects, positionKey, positionsToSet, selectedAction, targetIdsToSet, trimNumber } from '../tactical/vfx.js';
 
 function viewerOwnsUnit(unit) {
   return Boolean(unit) && viewerTeamId() !== null && unit.player_id === viewerTeamId();
@@ -22,6 +25,16 @@ export function unitIsSelectableTarget(unit) {
     && !unit.cannot_be_targeted
     && (!unit.statuses.some((status) => status.name === "隐身")
       || unit.stealth_revealed || actingSideCanSeeUnit(unit));
+}
+
+// A rider can cover a legal mount target. Keep explicit rider targets and
+// only consider the seat on this cell, even on a multi-passenger ship.
+export function skillTargetAtCell(action, targetIds, occupant, unitsHere) {
+  if (action?.kind !== "skill" || !occupant || !targetIds.size || targetIds.has(occupant.id)) {
+    return occupant;
+  }
+  return unitsHere.find(unit => targetIds.has(unit.id) && !unit.banished
+    && (occupant.mounted_on_unit_id === unit.id || unit.mounted_on_unit_id === occupant.id)) || occupant;
 }
 
 function previewCellsForTargetIds(targetIds = []) {
@@ -197,10 +210,24 @@ export function cellDirectionSelection(action) {
 
 export function cellDirectionOptions(action, cell) {
   const selection = cellDirectionSelection(action);
-  if (selection?.directions_by_cell && cell) {
-    return selection.directions_by_cell[positionKey(cell)] || [];
+  const options = selection?.directions_by_cell && cell
+    ? selection.directions_by_cell[positionKey(cell)] || [] : selection?.directions || [];
+  if (!cell) return options;
+  return options.filter(entry => directionArea(action, cell, entry)?.length !== 0);
+}
+
+// null means no footprint was supplied. Never guess an attack's area from
+// its heading. An explicitly empty clipped area is outside the board.
+export function directionArea(action, cell, entry) {
+  if (!cell || !entry) return null;
+  if (entry.code && action.preview?.direction_destinations) {
+    return action.preview.direction_destinations.filter(item =>
+      sameCell(item.landing, cell) && item.choice_code === entry.code).flatMap(item => item.destination_cells || []);
   }
-  return selection?.directions || [];
+  const skill = selectedUnit()?.skills?.find(item => item.code === action.code);
+  const offsets = skill?.direction_offsets?.[entry.dx + "," + entry.dy];
+  if (!offsets) return null;
+  return offsets.map(offset => ({x: cell.x + offset.x, y: cell.y + offset.y})).filter(cellInBounds);
 }
 
 export function directionOnlySelection(action) {
@@ -239,7 +266,9 @@ export function stagedCellDirectionCode(action = selectedAction()) {
 export function setStagedCellDirectionCell(cell) {
   const action = selectedAction();
   const sameLanding = sameCell(cell, stagedCellDirectionCell(action));
-  const direction = stagedCellDirection();
+  const current = stagedCellDirection();
+  const direction = current && cellDirectionOptions(action, cell).some(option =>
+    Number(option.dx) === current.dx && Number(option.dy) === current.dy) ? current : null;
   const code = sameLanding ? stagedCellDirectionCode(action) : "";
   const paymentCode = stagedSkillPaymentCode(action);
   state.stagedPayload = { cell: { x: Number(cell.x), y: Number(cell.y) },
@@ -291,6 +320,26 @@ export function optionSelection(action) {
   return action?.preview?.selection?.mode === "option" ? action.preview.selection : null;
 }
 
+export function usesTargetOptions(action) {
+  const selection = optionSelection(action);
+  return Boolean(selection?.requires_unit && selection.options_by_target && !selection.options?.length);
+}
+
+// Some skills supply full choices per unit. Others supply a shared list
+// with only the allowed codes per unit (e.g. changing a unit's race).
+export function optionEntries(action) {
+  const selection = optionSelection(action);
+  if (!selection) return [];
+  const target = stagedOptionTargetId(action);
+  const allowed = selection.options_by_target?.[target];
+  if (usesTargetOptions(action)) return target && Array.isArray(allowed) ? allowed : [];
+  const entries = selection.options || [];
+  if (!target || !selection.options_by_target) return entries;
+  return entries.map(entry => ({
+    ...entry, disabled: entry.disabled || !allowed?.includes(entry.code),
+  }));
+}
+
 export function stagedOptionCode(action = selectedAction()) {
   if (!action || state.selectedActionCode !== action.code || !optionSelection(action)) return "";
   return String(state.stagedPayload?.optionCode || "");
@@ -303,10 +352,55 @@ export function stagedOptionTargetId(action = selectedAction()) {
 
 export function setStagedOptionCode(code) {
   state.stagedPayload = { ...(state.stagedPayload || {}), optionCode: String(code || "") };
+  delete state.stagedPayload.growthCell;
 }
 
-export function setStagedOptionTargetId(id) {
-  state.stagedPayload = { ...(state.stagedPayload || {}), targetUnitId: String(id || "") };
+// The unit's anchor can be anywhere inside its current square. The new
+// corner is the extreme point of the actual added cells in this direction.
+export function growthPlan(action) {
+  const selection = optionSelection(action);
+  if (!selection?.cells_by_option || selection.requires_unit || !selection.options?.length) return null;
+  const choices = [];
+  const cells = new Map();
+  const body = positionsToSet(unitOccupiedCells(selectedUnit()));
+  for (const entry of selection.options) {
+    const heading = choiceHeading(entry);
+    const added = selection.cells_by_option[entry.code];
+    if (!heading?.dx || !heading.dy || !added?.length) return null;
+    const score = p => p.x * heading.dx + p.y * heading.dy;
+    const corner = added.reduce((a, b) => score(a) > score(b) ? a : b);
+    const choice = {code:entry.code, heading, added, corner};
+    choices.push(choice);
+    const inner = {x:corner.x - heading.dx, y:corner.y - heading.dy};
+    const clickable = body.size > 1 && body.has(positionKey(inner)) ? [...added, inner] : added;
+    for (const p of clickable) {
+      const key = positionKey(p);
+      const distance = Math.abs(p.x - corner.x) + Math.abs(p.y - corner.y);
+      const previous = cells.get(key);
+      if (!previous || distance < previous.distance) cells.set(key, {distance, choices:[choice]});
+      else if (distance === previous.distance) previous.choices.push(choice);
+    }
+  }
+  const tied = cells.get(state.stagedPayload?.growthCell)?.choices || [];
+  return {cells, choices, tied};
+}
+
+export function selectGrowthCell(plan, key) {
+  const choices = plan.cells.get(key)?.choices;
+  if (!choices?.length) return false;
+  if (choices.length === 1) setStagedOptionCode(choices[0].code);
+  else state.stagedPayload = {...state.stagedPayload, optionCode:"", growthCell:key};
+  return true;
+}
+
+export function setStagedOptionTargetId(id, action = selectedAction()) {
+  const target = String(id || "");
+  if (target === stagedOptionTargetId(action)) return;
+  state.stagedPayload = { ...(state.stagedPayload || {}), targetUnitId: target };
+  if (usesTargetOptions(action)) {
+    const choices = optionEntries(action).filter(entry => !entry.disabled);
+    setStagedOptionCode(choices.length === 1 ? choices[0].code : "");
+  }
 }
 
 export function bodyDirectionSelection(action) {
@@ -336,7 +430,7 @@ export function normalizedPatternCells(cells = []) {
   return normalized;
 }
 
-function selectionPatterns(action) {
+export function selectionPatterns(action) {
   const selection = patternSelection(action);
   if (!selection) return [];
   if (Number(selection.required_cells || 0) > 0 && (!Array.isArray(selection.patterns) || !selection.patterns.length)) {
@@ -606,8 +700,8 @@ function cellBlockedForMover(unit, cell, action = null) {
   const footprintCells = unitFootprintCellsAt(unit, cell);
   if (!footprintCells.every(cellInBounds)) return true;
   // Only ordinary move previews contain legal landing anchors. They include
-  // mounts the rider may board even before the two units have a riding link.
-  if (!unit.is_mount && movePathSelection(action)
+  // both walking onto a mount and a mount picking up a passenger.
+  if (movePathSelection(action)
       && action.preview.cells?.some((anchor) => sameCell(anchor, cell))) return false;
   const occupants = footprintCells.flatMap((footprintCell) => unitsAtCell(footprintCell.x, footprintCell.y))
     .filter((other, index, list) => other.id !== unit.id && list.findIndex((entry) => entry.id === other.id) === index);
@@ -615,26 +709,77 @@ function cellBlockedForMover(unit, cell, action = null) {
   return blockingOccupants.length > 0;
 }
 
-function moveFootprintCellsForAnchors(action, anchors = []) {
-  const unit = selectedUnit();
-  if (!movePathSelection(action) || !unit) return [];
-  return anchors.flatMap((anchor) => unitFootprintCellsAt(unit, anchor));
+// Only the point the player aims at changes. Each staged step stays in the
+// engine's coordinates, including when the body has negative offsets or holes.
+export function moveReference(unit) {
+  const free = sharedBodyCell(unit);
+  if (free) return {x: free.x - unit.position.x, y: free.y - unit.position.y};
+  const cells = unitFootprintCellsAt(unit, {x: 0, y: 0});
+  const xs = cells.map(p => p.x);
+  const ys = cells.map(p => p.y);
+  const x = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const y = (Math.min(...ys) + Math.max(...ys)) / 2;
+  const distance = p => (p.x - x) ** 2 + (p.y - y) ** 2;
+  // On an even body, tie-break towards the top left. Always use an occupied cell.
+  return cells.sort((a, b) => distance(a) - distance(b) || a.y - b.y || a.x - b.x)[0];
+}
+
+function largeMovePlan(action, unit, chosen, search = false) {
+  const origin = unit.position;
+  const ref = moveReference(unit);
+  const aim = anchor => ({x: anchor.x + ref.x, y: anchor.y + ref.y});
+  const head = movePathHead(action, chosen);
+  const max = movePathMaxSteps(action);
+  const plan = planMove(action.preview, origin, chosen, aim, search);
+  if (plan) return {unit, origin, head, chosen, aim, max, ...plan};
+  // Reachable positions omit the start. An explicit route can return to it.
+  const stops = positionsToSet(action.preview.cells || []);
+  stops.add(positionKey(origin));
+  const canStop = anchor => stops.has(positionKey(anchor));
+  const terrain = positionsToSet(state.battle.board.terrain || []);
+  const steps = [];
+  if (chosen.length < max) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      for (let dx = -1; dx <= 1; dx += 1) {
+        if (!dx && !dy) continue;
+        const anchor = {x: head.x + dx, y: head.y + dy};
+        const body = unitFootprintCellsAt(unit, anchor);
+        if (!cellInBounds(anchor) || !body.every(cellInBounds)) continue;
+        const landing = canStop(anchor);
+        if (!landing) {
+          // A pass-through step is only useful in the middle of a path. A
+          // movement effect can restrict the final position alone.
+          if (chosen.length + 1 >= max) continue;
+          if (unit.can_cross_terrain === false && body.some(p => terrain.has(positionKey(p))
+              || unitsAtCell(p.x, p.y).some(other => other.id !== unit.id && other.standable_terrain))) continue;
+          if (!unit.ignore_units_while_moving && cellBlockedForMover(unit, anchor, action)) continue;
+        }
+        steps.push({anchor, point: aim(anchor), dx, dy, canStop: landing});
+      }
+    }
+  }
+  return {
+    unit, origin, head, steps, chosen, aim, max,
+    canStop: chosen.length > 0 && chosen.length <= max && canStop(head),
+  };
 }
 
 export function movePathAnchorForClickedCell(action, clickedCell, chosen = stagedMovePath(action)) {
   if (!movePathSelection(action)) return null;
-  const candidates = nextMovePathCells(action, chosen);
-  const direct = candidates.find((anchor) => sameCell(anchor, clickedCell));
-  if (direct) return direct;
-  return candidates.find((anchor) => unitFootprintCellsAt(selectedUnit(), anchor).some((cell) => sameCell(cell, clickedCell))) || null;
+  const unit = selectedUnit();
+  if (unit?.position && unitHasLargeFootprint(unit)) {
+    return largeMovePlan(action, unit, chosen).steps.find(step => sameCell(step.point, clickedCell))?.anchor || null;
+  }
+  return nextMovePathCells(action, chosen).find(anchor => sameCell(anchor, clickedCell)) || null;
 }
 
 export function movePathIndexForClickedCell(action, clickedCell, chosen = stagedMovePath(action)) {
-  if (!movePathSelection(action)) return -1;
+  // Multi-cell bodies have an explicit undo button. A cell under a body
+  // must never silently rewind the path or pick a different direction.
+  if (!movePathSelection(action) || unitHasLargeFootprint(selectedUnit())) return -1;
   for (let index = chosen.length - 1; index >= 0; index -= 1) {
     const anchor = chosen[index];
-    if (sameCell(anchor, clickedCell)
-      || unitFootprintCellsAt(selectedUnit(), anchor).some((cell) => sameCell(cell, clickedCell))) return index;
+    if (sameCell(anchor, clickedCell)) return index;
   }
   return -1;
 }
@@ -644,6 +789,8 @@ function nextMovePathCells(action, chosen = stagedMovePath(action)) {
   const head = movePathHead(action, chosen);
   const maxSteps = movePathMaxSteps(action);
   if (!unit?.position || !head || !state.battle || chosen.length >= maxSteps) return [];
+  const plan = planMove(action.preview, unit.position, chosen, undefined, false);
+  if (plan) return plan.steps.map(step => step.anchor);
   const next = [];
   for (let dx = -1; dx <= 1; dx += 1) {
     for (let dy = -1; dy <= 1; dy += 1) {
@@ -660,16 +807,22 @@ function nextMovePathCells(action, chosen = stagedMovePath(action)) {
 export function nextUnitPathCells(action, chosen = stagedUnitPath(action)) {
   const unit = unitById(stagedUnitPathTargetId(action));
   const head = chosen.length ? chosen[chosen.length - 1] : unit?.position;
-  const limit = Number(unitPathSelection(action)?.max_steps || 0);
-  const region = positionsToSet(action.preview?.cells || []);
-  if (!unit?.position || !head || chosen.length >= limit) return [];
+  const selection = unitPathSelection(action);
+  const limit = Number(selection?.max_steps || 0);
+  if (!unit?.position || !head || chosen.length >= limit || !action.preview.target_unit_ids.includes(unit.id)) return [];
+  const region = positionsToSet(selection.path_cells ?? action.preview.cells ?? []);
+  const terrain = positionsToSet(state.battle.board.terrain || []);
+  const blockedTerrain = p => unit.can_cross_terrain === false && (terrain.has(positionKey(p))
+    || unitsAtCell(p.x, p.y).some(other => other.id !== unit.id && other.standable_terrain));
+  if (unitFootprintCellsAt(unit, head).some(blockedTerrain)) return [];
   const next = [];
   for (let dx = -1; dx <= 1; dx += 1) {
     for (let dy = -1; dy <= 1; dy += 1) {
       if (!dx && !dy) continue;
       const candidate = { x: head.x + dx, y: head.y + dy };
-      if (!unitFootprintCellsAt(unit, candidate).every((cell) => cellInBounds(cell) && region.has(positionKey(cell)))) continue;
-      if (cellBlockedForMover(unit, candidate) && !unit.ignore_units_while_moving) continue;
+      if (!unitFootprintCellsAt(unit, candidate).every(cell =>
+          cellInBounds(cell) && region.has(positionKey(cell)) && !blockedTerrain(cell))) continue;
+      if ((!unit.ignore_units_while_moving || chosen.length + 1 === limit) && cellBlockedForMover(unit, candidate)) continue;
       next.push(candidate);
     }
   }
@@ -701,6 +854,11 @@ export function nextSkillPathCells(action, chosen = stagedSkillPath(action)) {
 
 function movePathCanComplete(action, chosen = stagedMovePath(action)) {
   const unit = selectedUnit();
+  const plan = planMove(action.preview, unit?.position, chosen, undefined, false);
+  if (plan) return plan.canStop;
+  if (unit?.position && unitHasLargeFootprint(unit)) {
+    return largeMovePlan(action, unit, chosen).canStop;
+  }
   return Boolean(movePathSelection(action) && chosen.length && unit
     && !cellBlockedForMover(unit, chosen[chosen.length - 1], action));
 }
@@ -708,6 +866,7 @@ function movePathCanComplete(action, chosen = stagedMovePath(action)) {
 function multiUnitSelectionCanComplete(action, chosen = stagedMultiTargetIds(action)) {
   const selection = multiUnitSelection(action);
   if (!selection) return false;
+  if (isChainMode() && chosen.some(id => !action.preview.target_unit_ids?.includes(id))) return false;
   const minTargets = Number(selection.min_targets || 1);
   const maxTargets = Number(selection.max_targets || chosen.length || minTargets);
   const directions = selection.directions || [];
@@ -736,7 +895,7 @@ function matchingSelectionPatterns(action, chosen = stagedPatternCells(action)) 
   });
 }
 
-function nextPatternSelectionCells(action, chosen = stagedPatternCells(action)) {
+export function nextPatternSelectionCells(action, chosen = stagedPatternCells(action)) {
   const selection = patternSelection(action);
   const required = Number(selection?.required_cells || 0);
   if (required > 0 && (!Array.isArray(selection?.patterns) || !selection.patterns.length)) {
@@ -797,12 +956,33 @@ export function fieldEffectsByCell() {
       map.get(key).push(effect);
     });
   });
+  for (const [cell, effects] of map) map.set(cell, cellFieldEffects(effects));
   return map;
 }
 
 export function fieldEffectMarker(effect) {
+  if (isCrowPressure(effect)) return "威压";
   const marker = String(effect?.board_marker || effect?.name || "").trim();
   return marker ? marker.slice(0, 2) : "场";
+}
+
+function isCrowPressure(effect) {
+  return effect?.name === "超级信鸦威压" || effect?.name === "报信乌鸦威压";
+}
+
+// A single tile badge indicates coverage, not a stack count. The hero and
+// its summons may contribute differently. Keep the original field list intact.
+export function cellFieldEffects(effects) {
+  const pressure = effects.filter(isCrowPressure);
+  if (!pressure.length) return effects;
+  const marker = {
+    board_marker:"威压",
+    name:[...new Set(pressure.map(effect => effect.name))].join("、"),
+    description:[...new Set(pressure.map(effect => effect.description).filter(Boolean))].join("\n"),
+  };
+  const markers = effects.filter(effect => !isCrowPressure(effect));
+  markers.splice(effects.indexOf(pressure[0]), 0, marker);
+  return markers;
 }
 
 export function actionManaLabel(action) {
@@ -839,12 +1019,14 @@ export function actionLimitLabel(action) {
   return `每回合最多 ${action.max_uses_per_turn} 次`;
 }
 
-export function currentPreview() {
+// Board input must always use the staged action. A button's hover is an
+// explicit, read-only query and must never change which clicks are legal.
+export function currentPreview(action = selectedAction()) {
   if (isGameOver()) {
     return { cellKeys: new Set(), targetIds: new Set(), secondaryCellKeys: new Set(), destinationCellKeys: new Set() };
   }
   const placement = boardChoice(state.battle?.pending_damage_choice);
-  if (placement && canInteract()) {
+  if (placement && (canInteract() || state.battleSubmitting)) {
     const tied = placement.cells.get(state.stagedPayload?.choiceCell) || [];
     return {
       cellKeys: new Set(placement.cells.keys()),
@@ -862,7 +1044,6 @@ export function currentPreview() {
       destinationCellKeys: new Set(),
     };
   }
-  const action = hoveredAction();
   if (action && skillPaymentPending(action)) {
     return { cellKeys: new Set(), targetIds: new Set(), secondaryCellKeys: new Set(), destinationCellKeys: new Set() };
   }
@@ -978,16 +1159,30 @@ export function currentPreview() {
   }
   if (movePathSelection(action)) {
     const chosenCells = stagedMovePath(action);
-    const activeCells = nextMovePathCells(action, chosenCells);
+    const unit = selectedUnit();
+    const interactive = state.selectedActionCode === action.code && canInteract();
+    if (unit?.position && unitHasLargeFootprint(unit)) {
+      const plan = largeMovePlan(action, unit, chosenCells, interactive);
+      return {
+        cellKeys: positionsToSet(plan.steps.map(step => step.point)), targetIds: new Set(),
+        secondaryCellKeys: new Set(),
+        destinationCellKeys: positionsToSet(chosenCells.length ? unitFootprintCellsAt(unit, plan.head) : []),
+        largeMove: interactive ? plan : null,
+        moveRoutes: plan.routes, moveSpent: plan.spent,
+      };
+    }
+    const plan = planMove(action.preview, unit?.position, chosenCells, undefined, interactive);
+    const activeCells = plan ? plan.steps.map(step => step.anchor) : nextMovePathCells(action, chosenCells);
     const secondaryCells = chosenCells.length
       ? chosenCells
       : (selectedUnit()?.position ? [selectedUnit().position] : []);
     const finalAnchors = chosenCells.length ? [chosenCells[chosenCells.length - 1]] : activeCells;
     return {
       cellKeys: positionsToSet(activeCells),
+      moveRoutes: plan?.routes, moveSpent: plan?.spent,
       targetIds: new Set(),
       secondaryCellKeys: positionsToSet(secondaryCells),
-      destinationCellKeys: positionsToSet(moveFootprintCellsForAnchors(action, finalAnchors)),
+      destinationCellKeys: positionsToSet(finalAnchors),
     };
   }
   if (unitPathSelection(action)) {
@@ -1065,14 +1260,12 @@ export function currentPreview() {
   if (cellDirectionSelection(action)) {
     const cell = stagedCellDirectionCell(action);
     const choiceCode = stagedCellDirectionCode(action);
-    const hitCells = choiceCode ? (action.preview?.direction_destinations || [])
-      .filter((entry) => sameCell(entry.landing, cell) && entry.choice_code === choiceCode)
-      .flatMap((entry) => entry.destination_cells || []) : [];
+    const hitCells = directionArea(action, cell, choiceCode ? {code: choiceCode} : stagedCellDirection(action));
     return {
       cellKeys: positionsToSet(action.preview?.cells || []),
       targetIds: new Set(),
       secondaryCellKeys: positionsToSet(cell ? [cell] : []),
-      destinationCellKeys: positionsToSet(hitCells),
+      destinationCellKeys: positionsToSet(hitCells || []),
     };
   }
   if (directionOnlySelection(action)) {
@@ -1094,6 +1287,15 @@ export function currentPreview() {
     };
   }
   if (optionSelection(action)) {
+    const rectangles = rectangleOptions(optionSelection(action));
+    if (rectangles) {
+      return {cellKeys:rectangles.cellKeys, targetIds:new Set(), secondaryCellKeys:new Set(), destinationCellKeys:new Set()};
+    }
+    const growth = growthPlan(action);
+    if (growth) {
+      return {growth, cellKeys:new Set(growth.cells.keys()), targetIds:new Set(),
+        secondaryCellKeys:new Set(), destinationCellKeys:new Set()};
+    }
     const chosen = stagedOptionTargetId(action);
     return {
       cellKeys: positionsToSet(previewCellsForTargetIds(filteredTargetIds)),
@@ -1175,13 +1377,15 @@ export function actionNeedsTarget(action) {
   if (!action) return false;
   if (isChainMode()) return Boolean(action.preview?.requires_target);
   if (action.kind === "move" || action.kind === "attack") return true;
-  return Boolean(action.preview?.requires_target || skillPaymentOptions(action));
+  // Self casts can still require an option (e.g. which trait to suspend).
+  // Keep this in the player input path, independent of AI target generation.
+  return Boolean(action.preview?.requires_target || optionSelection(action) || skillPaymentOptions(action));
 }
 
 export function hasCancelableTargetSelection() {
   if (!canInteract() || isRespawnMode()) return false;
   const action = selectedAction();
-  return Boolean(action && actionNeedsTarget(action));
+  return Boolean(action && (actionNeedsTarget(action) || (isChainMode() && !state.battle.pending_damage_choice)));
 }
 
 export function isBoardTargetSelectionActive() {
@@ -1196,6 +1400,16 @@ export function canCompleteTargetSelection() {
   const action = selectedAction();
   if (!action) return false;
   if (skillPaymentPending(action)) return false;
+  if (isChainMode()) {
+    if (state.battle.pending_damage_choice || state.selectedUnitId !== state.battle.pending_chain.current_unit_id) return false;
+    if (!actionNeedsTarget(action)) return action.kind !== "chain_skip";
+    const target = state.stagedPayload?.chainTarget;
+    if (target) {
+      const preview = currentPreview();
+      return target.target_unit_id ? preview.targetIds.has(target.target_unit_id)
+        : preview.cellKeys.has(positionKey(target));
+    }
+  }
   if (skillPaymentOnly(action)) return true;
   if (action.code === "backstep_shot" && isChainMode()) return backstepSelectionCanComplete(action);
   if (action.code === "heaven_punishment") {
@@ -1213,7 +1427,7 @@ export function canCompleteTargetSelection() {
     const target = unitById(stagedUnitPathTargetId(action));
     const chosen = stagedUnitPath(action);
     return Boolean(target && chosen.length === Number(unitPathSelection(action).max_steps)
-      && !cellBlockedForMover(target, chosen[chosen.length - 1]));
+      && nextUnitPathCells(action, chosen.slice(0, -1)).some(cell => sameCell(cell, chosen.at(-1))));
   }
   if (crowFormationSelection(action)) {
     const target = stagedCrowFormationTargetId(action);
@@ -1263,11 +1477,8 @@ export function canCompleteTargetSelection() {
     const selection = optionSelection(action);
     const option = stagedOptionCode(action);
     const target = stagedOptionTargetId(action);
-    if (!(selection.options || []).some((entry) => String(entry.code) === option)) return false;
-    if (!selection.requires_unit) return true;
-    if (!(action.preview?.target_unit_ids || []).includes(target)) return false;
-    const allowed = selection.options_by_target?.[target];
-    return !Array.isArray(allowed) || allowed.includes(option);
+    if (selection.requires_unit && !(action.preview?.target_unit_ids || []).includes(target)) return false;
+    return Boolean(option) && optionEntries(action).some(entry => !entry.disabled && String(entry.code) === option);
   }
   if (bodyDirectionSelection(action)) return bodyDirectionSelectionCanComplete(action);
   if (reviveUnitCellSelection(action)) return reviveUnitCellSelectionCanComplete(action);
@@ -1278,8 +1489,7 @@ export function actionLabel(action) {
   if (action.kind === "move") return "\u79fb";
   if (action.kind === "attack") return "\u653b";
   if (action.kind === "chain_skip") return "\u5426";
-  if (action.action_name) return action.action_name.length <= 2 ? action.action_name : action.action_name.slice(0, 2);
-  return action.name.length <= 2 ? action.name : action.name.slice(0, 2);
+  return actionTitle(action) || action.code || "技能";
 }
 
 export function actionTitle(action) {

@@ -27,9 +27,32 @@ def _ring(battle: Battle, actor: Unit) -> list[Position]:
 class CrocodilePresenceMarker(StatusEffect):
     """Recipient-side preview and movement rule for one crocodile's live aura."""
 
+    checks_each_move_step = True
+
     def __init__(self, source_id: str) -> None:
-        super().__init__("巨鳄近身边界", "巨鳄之怒中不得位移出外邻范围；近身敌人的回避不位移。")
+        super().__init__("巨鳄近身边界", "近身敌人回避时不位移。仅在「巨鳄之怒」期间，周围单位不能移出范围。")
         self.source_id = source_id
+
+    @property
+    def public_status_description(self) -> str:
+        owner = self.owner
+        battle_ref = getattr(owner, "_battle_ref", None)
+        battle = battle_ref() if battle_ref is not None else None
+        if battle is None or not _present(owner) or owner.unit_id == self.source_id:
+            return ""
+        limits = []
+        if self.evasion_stays_in_place(battle, owner):
+            limits.append("仍可使用回避，但不会位移。")
+        if self.rage_boundary(battle) and self.inside(battle, owner.position):
+            limits.append("「巨鳄之怒」期间不能移出鳄鱼周围。")
+        return "".join(limits)
+
+    @property
+    def hidden(self) -> bool:
+        return not self.public_status_description
+
+    def to_public_dict(self, battle: Battle) -> dict[str, Any]:
+        return {**super().to_public_dict(battle), "description": self.public_status_description}
 
     def source(self, battle: Battle) -> Unit | None:
         source = battle.units.get(self.source_id)
@@ -94,6 +117,9 @@ class CrocodilePresenceMarker(StatusEffect):
 
 
 class CrocodilePresence(BattleFieldEffect):
+    # Tracks later entrants for the innate trait, without announcing a field spell.
+    hidden = True
+
     def __init__(self, source_id: str) -> None:
         super().__init__("巨鳄近身", "动态限制巨鳄之怒边界，并令近身敌人的回避没有位移。")
         self.source_unit_id = source_id
@@ -247,6 +273,7 @@ class CrocodileRage(Skill):
 
 
 class CrocodileHookPrey(Skill):
+    pulls_mount = True
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
@@ -280,11 +307,12 @@ class CrocodileHookPrey(Skill):
         for index, cell in enumerate(route):
             if (cell.x, cell.y) in battle.blocked_cells:
                 break
-            for unit in battle.units_at(cell):
+            for occupant in battle.units_at(cell):
+                unit = battle.mount_or_self(occupant)
                 if (viewer_player_id is not None and unit.player_id != viewer_player_id
                         and unit.is_stealthed()):
                     continue
-                if unit is not actor and _present(unit):
+                if unit is not battle.mount_or_self(actor) and _present(unit):
                     return unit, index
         return None
 
@@ -439,7 +467,7 @@ class CrocodileDominion(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Unit]:
-        return [unit for unit in battle.all_units() if _present(unit)]
+        return [unit for unit in battle.effect_units(battle.all_units()) if _present(unit)]
 
     def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any]) -> list[Position]:

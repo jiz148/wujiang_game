@@ -14,6 +14,7 @@ _STAT_COST = {"attack": 36.0, "defense": 38.0, "speed": 27.0, "attack_range": 31
 
 
 class SpiritAxeSkill(Skill):
+    public_option_text = "{choice}，立即对该方向弧形内的单位造成半破魔伤害。"
     ai_payload_value_owned = True
     target_cells_are_geometry_only = True
 
@@ -156,12 +157,15 @@ class RewoundAbilities(StatusEffect):
 
 
 class ForbiddenMagusSinSkill(Skill):
+    public_option_text = "{choice}。能力永久降低，最低为 1，重置限于本轮。"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    # The cost and reset apply to the caster directly, never to occupants of its tile.
+    target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
         super().__init__("forbidden_magus_sin", "禁忌。魔法使之罪",
-                         "牺牲攻守速范之一永久-1（最低1），重置本轮普攻或普通移动次数。",
+                         "自身的攻、守、速、范任选一项永久降低1点（最低1），重置自身本轮普攻或普通移动次数。",
                          target_mode="self")
 
     def options(self, actor: Unit) -> list[dict[str, str]]:
@@ -179,6 +183,9 @@ class ForbiddenMagusSinSkill(Skill):
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
+        if payload and ((payload.get("target_unit_id") and payload["target_unit_id"] != actor.unit_id)
+                        or any(uid != actor.unit_id for uid in battle.payload_target_unit_ids(payload))):
+            return False, "禁忌。魔法使之罪只能对自身使用。"
         options = {entry["code"] for entry in self.options(actor)}
         if not options:
             return False, "须先消耗一次普攻或普通移动，且有可牺牲的非魔能力。"

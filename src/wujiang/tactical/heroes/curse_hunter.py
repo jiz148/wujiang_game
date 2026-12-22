@@ -74,7 +74,8 @@ class SilverBulletSkill(Skill):
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.enemy_units(actor.player_id)
-                if _present(unit) and battle.unit_target_in_range_and_line(actor, unit, 3)
+                if _present(unit) and battle.skill_can_select_rider(actor, self, unit)
+                and battle.unit_target_in_range_and_line(actor, unit, 3)
                 and battle.unit_can_be_selected(unit, actor=actor)[0]]
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -127,8 +128,8 @@ class SilverBulletSkill(Skill):
             source=actor, target=target, attack_power=actor.stat("attack"),
             is_skill=True, action_name=self.name, tags={"skill", "silver_bullet"},
         ))
-        if ctx.actual_damage > 0 and target.alive:
-            target.add_status(FlagStatus("银质封技", "cannot_use_skills", duration=1,
+        if ctx.actual_damage > 0 and ctx.target.alive:
+            ctx.target.add_status(FlagStatus("银质封技", "cannot_use_skills", duration=1,
                                          description="下一个本人进攻轮结束前不能使用技能。"), source=actor)
 
 

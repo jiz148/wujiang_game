@@ -44,10 +44,23 @@ def _burrow_routes(battle: Battle, owner: Unit) -> dict[Position, tuple[Position
 class DrillBurrowStatus(StatusEffect):
     requires_damage_choice = True
     ai_optional_choice_owned = True
+    movement_text = ("潜伏期间不能普通移动或使用位移技能。自身前两次回合结束时各钻行 5 步，"
+                     "可重复经过同一格，无合法路径则原地停留。自身第 3 回合开始时发动破魔突袭。")
 
     def __init__(self) -> None:
-        super().__init__("钢钻甲潜伏", "前两次本人轮末须钻行五步，可重复经过同一格。无合法路径则原地停留。第三次本人轮初破魔突袭。")
+        super().__init__("钢钻甲潜伏", "无敌 2 轮（物免和魔免）。" + self.movement_text)
         self.turns_ended = 0
+
+    @property
+    def public_status_description(self) -> str:
+        # Weather and other statuses can suppress either half of the protection.
+        if self.owner is None:
+            return self.description
+        physical, magic = self.owner.physical_immunity, self.owner.magic_immunity
+        if physical and magic:
+            return "无敌 2 轮（物理免疫和魔法免疫）。" + self.movement_text
+        protection = "仅物理免疫" if physical else "仅魔法免疫" if magic else "物免和魔免均已失效"
+        return f"当前{protection}。" + self.movement_text
 
     def on_removed(self, battle: Battle) -> None:
         # Older saved battles stored the drill's immunity as a base flag.
@@ -198,7 +211,8 @@ class DrillUndergroundSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("drill_underground", "钻地",
-                         "费1魔。潜伏的两次本人轮末须钻行五步，可重复经过同一格，无合法路径则留在原地。第三轮初破魔袭击并近身。",
+                         "费1魔。无敌 2 轮（物免和魔免）。" + DrillBurrowStatus.movement_text
+                         + "突袭范围为周围 7×7，攻击后可落在目标身边的合法格。",
                          mana_cost=1, max_uses_per_turn=1, target_mode="self")
 
     def can_use(self, battle: Battle, actor: Unit,

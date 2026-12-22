@@ -10,18 +10,23 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import positions_to_dict
-from wujiang.tactical.heroes.mechanics.masamune import RideableMountTrait
+from wujiang.tactical.heroes.mechanics.knight_mount import start_mount_cooldown, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
+
+
+MOTORCYCLE_COOLDOWN = "摩托车重召冷却"
 
 
 def _present(unit: Unit | None) -> bool:
     return unit is not None and unit.alive and not unit.banished and unit.position is not None
 
 
-class StreetRideableTrait(RideableMountTrait):
-    """The standard ride relation, without another mount's special recall delay."""
+class StreetRideableTrait(Trait):
+    def __init__(self) -> None:
+        super().__init__("可乘骑", "乘骑时由摩托车承受伤害和技能效果，骑士仍可替它连锁。")
 
     def on_owner_removed(self, battle: Battle) -> None:
-        pass
+        start_mount_cooldown(battle, self.owner, MOTORCYCLE_COOLDOWN)
 
 
 def _motorcycle_crossing_damage(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
@@ -79,6 +84,7 @@ class StreetMotorcycle(AbstractHero):
 
     def __init__(self, player_id: int) -> None:
         super().__init__(player_id, is_summon=True)
+        self.is_mount = True
 
     def build_skills(self) -> list[Skill]:
         return []
@@ -87,46 +93,27 @@ class StreetMotorcycle(AbstractHero):
         return [StreetRideableTrait(), StreetMotorcycleCrossing()]
 
 
-def _owned_motorcycle(battle: Battle, actor: Unit) -> StreetMotorcycle | None:
-    return next((unit for unit in battle.player_units(actor.player_id)
-                 if isinstance(unit, StreetMotorcycle) and _present(unit)
-                 and unit.mount_owner_id == actor.unit_id), None)
+class StreetMountedStartTrait(Trait):
+    def __init__(self) -> None:
+        super().__init__("骑士开场坐骑", "出场时已召唤出自己的摩托车，并已乘骑。坐骑纵向占1×2格。")
+
+    def on_enter_battle(self, battle: Battle) -> None:
+        rider = self.owner
+        if rider is not None:
+            start_mounted(battle, rider, StreetMotorcycle(rider.player_id))
 
 
-class StreetMotorcycleSkill(Skill):
+class StreetMotorcycleSkill(KnightRecallSkill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    mount_type = StreetMotorcycle
+    cooldown_name = MOTORCYCLE_COOLDOWN
 
     def __init__(self) -> None:
         super().__init__("street_motorcycle_summon", "摩托车",
-                         "召唤并乘骑纵向1×2摩托车，攻1守3速8范1魔0；移动穿人按攻3造成破魔伤害。",
+                         "开场乘骑纵向1×2摩托车，攻1守3速8范1魔0。移动穿人按攻3造成破魔伤害。"
+                         "摩托车被破坏后隔一本人回合，可在脚下重召并立即乘骑。",
                          target_mode="self")
-
-    def can_use(self, battle: Battle, actor: Unit,
-                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if actor.position is None or _owned_motorcycle(battle, actor) is not None:
-            return False, "摩托车已经在场或本体不在战场。"
-        if battle.mounted_unit_for(actor) is not None:
-            return False, "当前已乘骑其他坐骑。"
-        probe = StreetMotorcycle(actor.player_id)
-        probe.mount_owner_id, probe.is_mount = actor.unit_id, True
-        if not battle.can_place_unit(probe, actor.position, ignore=probe, mover=probe):
-            return False, "当前格放不下完整摩托车。"
-        return True, ""
-
-    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        return {"cells": [actor.position.to_dict()] if actor.position else [],
-                "target_unit_ids": [actor.unit_id], "secondary_cells": [], "requires_target": False}
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code}]
-
-    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
-        return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         if not self.can_use(battle, actor, payload)[0]:
@@ -136,15 +123,6 @@ class StreetMotorcycleSkill(Skill):
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
-
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionError("本体不在战场。")
-        mount = StreetMotorcycle(actor.player_id)
-        mount.mount_owner_id, mount.is_mount = actor.unit_id, True
-        battle.summon_unit(mount, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, mount)
-        battle.log_public_event(f"{actor.name} 召唤并乘骑摩托车。", source=actor, target=mount)
 
 
 class ShadowChainStatus(StatusEffect):

@@ -1,0 +1,74 @@
+/* Keep the board interactive outside the caption and acknowledgement. */
+#lesson-spotlight {
+  pointer-events:none; user-select:none;
+  position:fixed; inset:0; z-index:145; overflow:hidden; --lesson-light:#ffdc85;
+}
+#lesson-spotlight[hidden], #lesson-spotlight [hidden], body:not(.screen-battle) #lesson-spotlight,
+body:has(dialog[open],#lesson-results:not(.hidden)) #lesson-spotlight { display:none; }
+#lesson-spotlight[data-mode=read] { --lesson-light:#89f4e2; }
+#lesson-spotlight:not([data-mode=drag]) .lesson-swipe { display:none; }
+.lesson-frame {
+  position:absolute; box-sizing:border-box; border:2px solid var(--lesson-light);
+  box-shadow:0 0 0 1px #08131e,0 0 14px #ffcf693b;
+}
+[data-mode=read] .lesson-frame { box-shadow:0 0 0 1px #08131e,0 0 14px #6bfff144; }
+.lesson-hand { position:absolute; width:0; height:0; transform:rotate(var(--turn)); }
+.lesson-hand svg {
+  position:absolute; left:-10px; top:0;
+  filter:drop-shadow(0 1px 2px #020a15ba);
+  transform-origin:10px 0;
+  transform:scaleX(var(--facing)) rotate(-9deg);
+}
+.lesson-callout {
+  position:absolute; box-sizing:border-box; width:max-content; max-width:min(218px,70vw); padding:8px 11px;
+  background:linear-gradient(112deg,#173749,#0b1e2a); border:1px solid var(--lesson-light);
+  box-shadow:0 4px 14px #0009; border-radius:8px;
+  line-height:1.5; color:#e8f4ff; font-size:13px; font-variant-numeric:tabular-nums;
+}
+.lesson-callout strong { display:block; color:var(--lesson-light); font-size:14px; }
+.lesson-callout #lesson-detail { display:block; margin-top:2px; }
+.lesson-callout .lesson-caption { pointer-events:auto; cursor:pointer; }
+.lesson-callout .lesson-comparison { display:block; }
+.lesson-callout span > div {
+  display:flex; justify-content:space-between; gap:18px;
+  padding:2px 6px; margin:0 -5px; color:#cadbe6;
+}
+.lesson-callout span > div:last-child { margin-bottom:4px; }
+.lesson-callout span > .is-answer { background:#574529; color:#ffe19d; border-radius:4px; font-weight:700; }
+#lesson-spotlight .lesson-callout button {
+  pointer-events:auto; touch-action:manipulation; display:block; margin:7px 0 0 auto;
+  min-width:76px; min-height:32px; padding:5px 12px; border-radius:6px;
+  font:700 13px/1.35 var(--font-ui,sans-serif); color:#0b222a;
+  background:var(--lesson-light); border:1px solid #ffffff60; box-shadow:0 2px 5px #0004;
+}
+#lesson-spotlight .lesson-callout button:hover { filter:brightness(1.09); }
+#lesson-spotlight .lesson-callout button:active { filter:brightness(.9); }
+#lesson-spotlight .lesson-callout button:focus-visible { outline:2px solid white; outline-offset:2px; }
+@media (pointer:coarse) {
+  #lesson-spotlight .lesson-callout button { min-height:40px; min-width:88px; }
+}
+.lesson-callout.is-compact {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+  width:min(370px,100vw - 16px); max-width:none; padding:4px 8px; column-gap:6px;
+  line-height:1.25;
+}
+.lesson-callout.is-compact strong { font-size:13px; }
+.lesson-callout.is-compact span:not(:empty) { margin:0; }
+#lesson-spotlight .lesson-callout.is-compact button { grid-area:1/2/3; margin:0; }
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.reduce-motion) #lesson-spotlight:not([data-mode=drag]) .lesson-hand {
+    animation:lesson-tap 2s ease-in-out infinite;
+  }
+  body:not(.reduce-motion) #lesson-spotlight[data-mode=drag] .lesson-hand {
+    animation:lesson-drag 2.3s ease-in-out infinite;
+  }
+}
+@keyframes lesson-tap {
+  0%,55%,100% { transform:rotate(var(--turn)) translateY(3px); }
+  22%,32% { transform:rotate(var(--turn)) translateY(0); }
+}
+@keyframes lesson-drag {
+  0%,12% { transform:rotate(var(--turn)); opacity:1; }
+  64%,79% { transform:translate(var(--drag-x),var(--drag-y)) rotate(var(--turn)); opacity:1; }
+  88%,100% { transform:translate(var(--drag-x),var(--drag-y)) rotate(var(--turn)); opacity:0; }
+}

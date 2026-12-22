@@ -26,6 +26,7 @@ def _step_is_adjacent_to_actor(battle: Battle, actor: Unit, cell: Position) -> b
 
 
 class CrocodileHookSkill(Skill):
+    pulls_mount = True
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
@@ -79,8 +80,9 @@ class CrocodileHookSkill(Skill):
         for index, cell in enumerate(cells):
             if (cell.x, cell.y) in battle.blocked_cells:
                 break
-            for unit in battle.units_at(cell):
-                if unit is not actor and _present(unit):
+            for occupant in battle.units_at(cell):
+                unit = battle.mount_or_self(occupant)
+                if unit is not battle.mount_or_self(actor) and _present(unit):
                     return unit, index
         return None
 

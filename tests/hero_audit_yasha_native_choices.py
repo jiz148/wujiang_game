@@ -59,7 +59,7 @@ class YashaNativeChoices(LucunChoices):
                                        (rider, decoy, south_left, south_right, reserve))
         decoy.current_hp, decoy.current_mana, decoy.physical_immunity = 1, 0, True
         for foe in (south_left, south_right):
-            foe.current_hp, foe.base_stats.defense, foe.current_mana = 0.5, 5, 0
+            foe.current_hp, foe.base_stats.defense, foe.current_mana = 0.5, 4, 0
         board.blocked_cells.add((4, 11))
         south, east = self.rush(ship, 4, 11), self.rush(ship, 10, 4)
         south_shot, east_shot = self.cannon(ship, 8, 11), self.cannon(ship, 10, 4)
@@ -253,7 +253,7 @@ class YashaNativeChoices(LucunChoices):
         original.current_hp = 0.5
         shooter.current_mana, shooter.base_stats.attack, shooter.physical_immunity = 0, 8, True
         for enemy in (east_first, east_second):
-            enemy.current_hp, enemy.base_stats.defense, enemy.current_mana = 0.5, 5, 0
+            enemy.current_hp, enemy.base_stats.defense, enemy.current_mana = 0.5, 4, 0
         self.advance(board, shooter)
         old_hp = rider.current_hp
         self.play(board, self.strike(shooter, rider))
@@ -323,7 +323,7 @@ class YashaNativeChoices(LucunChoices):
                                        (rider, east, other, reserve))
         rider.current_mana = 0
         for foe in (east, other):
-            foe.current_hp, foe.current_mana, foe.base_stats.defense = 0.5, 0, 5
+            foe.current_hp, foe.current_mana, foe.base_stats.defense = 0.5, 0, 4
         east.base_stats.attack, east.base_stats.attack_range = 7, 5
         east.base_stats.speed = 2
         ship.current_hp = ship.max_health = 8

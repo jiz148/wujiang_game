@@ -1,20 +1,24 @@
 ﻿// Room lifecycle calls: create, join, seats, ready and actions.
 import { confirmDialog, openAppOverlay } from '../core/dialog.js';
-import { battleTeamLabel, roomTeamFormat, roomTeamIds } from './teams.js';
+import { chainKey } from './chain-order.js';
+import { battleTeamLabel, roomLineupFormat, roomTeamIds } from './teams.js';
 import { showConnectionNotice } from '../core/connection.js';
 import { $ } from '../core/dom.js';
 import { fallbackRoomModes } from '../core/events.js';
-import { canInteract, fetchJson, hasBattle, hasRoom, isAiTakeover, isChainMode, isGameOver, isReplayMode, recordProductEvent, replayMeta, roomQueryId, syncLocation, unitsAtCell, viewerPlayerId, viewerTeamId } from '../core/net.js';
+import { canInteract, fetchJson, hasBattle, hasRoom, isAiTakeover, isChainMode, isGameOver, isReplayMode, recordProductEvent, replayMeta, roomQueryId, syncLocation, unitsAtCell, viewerHasTurn, viewerPlayerId, viewerTeamId } from '../core/net.js';
 import { refreshState, render } from '../core/render.js';
-import { LAST_COMPLETED_MATCH_KEY, LAST_TUTORIAL_ROOM_KEY, RECORDED_MATCH_ENDS_KEY, state, ui } from '../core/state.js';
+import { LAST_COMPLETED_MATCH_KEY, RECORDED_MATCH_ENDS_KEY, state, ui } from '../core/state.js';
+import { courses, lessonRoomKey } from '../platform/academy-progress.js';
+import { renderTraining } from './lesson-guide.js';
 import { setScreen, syncScreen } from '../core/ui.js';
 import { effectiveProfileName, openProfileModal, renderProfilePanel, requireAuthForRoomEntry } from '../platform/auth.js';
-import { clearResumableTutorial, refreshRecentMatches } from '../platform/home.js';
+import { clearResumableTutorial } from '../platform/home.js';
 import { roomStateLabel, syncAiPreview } from '../tactical/battle-ui.js';
-import { clearActionSelection, clearStoredIdentity, loadStoredIdentity, resetRoomSession, saveStoredIdentity, syncSelectedUnitAfterStateChange } from '../tactical/session.js';
+import { clearActionSelection, clearRoomView, clearStoredIdentity, loadStoredIdentity, pendingChoiceKey, resetRoomSession, saveStoredIdentity, syncSelectedUnitAfterStateChange } from '../tactical/session.js';
 import { actionNeedsTarget, controllerTypeLabel, currentPreview, currentRoomSeat, randomRoomRosterSize, roomSummaries, unitIsSelectableTarget } from '../tactical/targeting.js';
 import { maxVisualEventId, positionKey, selectedAction, syncBattleVfxState, tutorialState, visualEvents, wrapCopiedActionPayload } from '../tactical/vfx.js';
 import { describeCombatAction } from './combat-cues.js';
+import { syncAdviceEvent } from './hero-advice.js';
 import { adoptBattleLaunchFromRoom, currentBattleLaunch, exitBattle, rememberBattleLaunch } from '../bridge/battle-launch.js';
 import { loadRecordedMatchEnds, syncStrategyCampaignFromRoomPayload } from '../bridge/campaign-battle.js';
 
@@ -101,6 +105,7 @@ export function applyRoomPayload(payload, { preserveScreen = false } = {}) {
   const previousMatchId = String(state.room?.match_id || "");
   const previousChessPhase = state.room?.autochess?.phase || "";
   const previousBattle = state.liveBattle;
+  const previousChoice = pendingChoiceKey();
   const previousViewer = state.room?.viewer_player_id;
   const wasReplay = state.replayMode;
   // 对局进行中，轮询带来的新棋盘会盖掉本地棋盘。
@@ -126,11 +131,6 @@ export function applyRoomPayload(payload, { preserveScreen = false } = {}) {
   }
   state.room = payload.room || null;
   state.historicalMatchId = state.room?.historical ? String(state.room.match_id || state.historicalMatchId || "") : "";
-  const finishedMatchId = !state.room?.historical && state.room?.status === "finished" ? String(state.room.match_id || "") : "";
-  if (finishedMatchId && finishedMatchId !== state.lastHistorySyncMatchId) {
-    state.lastHistorySyncMatchId = finishedMatchId;
-    refreshRecentMatches({renderAfter: false}).then(() => render());
-  }
   state.lastTurnTimeoutAt = Math.max(
     state.lastTurnTimeoutAt,
     Number(state.room?.turn_timer?.last_timeout?.occurred_at || 0),
@@ -220,6 +220,12 @@ export function applyRoomPayload(payload, { preserveScreen = false } = {}) {
     );
   }
   state.lastSyncAt = Date.now();
+  const frameDelay = state.room?.simulation?.pending_action?.next_frame_ms;
+  if (Number.isFinite(frameDelay) && !document.hidden && !state.replayMode && !state.connectionLostAt) {
+    // A path can advance every 180 ms. Waiting a full normal poll per tile
+    // makes long chases stall. No faster polling while players are deciding.
+    ui.nextRoomPollAt = state.lastSyncAt + Math.max(200, Math.min(800, frameDelay));
+  }
   const autoEnterBattle = Boolean(state.liveBattle)
     && Boolean(state.room?.viewer_player_id)
     && (!hadBattle || previousScreen === "battle");
@@ -245,9 +251,15 @@ export function applyRoomPayload(payload, { preserveScreen = false } = {}) {
       (previousRoomId !== state.room.room_id || previousChessPhase === "lobby")) {
     setScreen("autochess", { renderAfter: false });
   }
-  syncSelectedUnitAfterStateChange();
+  if ((previousBattle?.pending_chain || state.battle?.pending_chain) &&
+      (!sameRoom || previousViewer !== state.room?.viewer_player_id || nextFight ||
+       chainKey(previousBattle) !== chainKey(state.battle) || state.room?.viewer_ai_takeover)) {
+    clearActionSelection();
+  }
+  syncSelectedUnitAfterStateChange(previousChoice);
   const sameBattle = sameRoom && previousMatchId === nextMatchId && previousViewer === state.room?.viewer_player_id
     && nextBoardKey === previousBoardKey && !wasReplay;
+  syncAdviceEvent(sameBattle ? previousBattle : null);
   if (!state.replayMode) syncBattleVfxState({ hadBattle, boardChanged: !sameBattle, previousBattle });
   const previousVisualEventId = maxVisualEventId(previousBattle?.visual_events || []);
   const feedbackEvents = previousBattle && sameBattle
@@ -437,6 +449,7 @@ async function restartRoomDraft() {
 }
 
 export async function leaveFinishedBattle() {
+  if (state.room?.tutorial || state.room?.practice) return exitTutorial();
   state.holdBattleView = false;
   state.settlementPostgame = null;
   state.settlementSeats = null;
@@ -573,7 +586,7 @@ export async function setAiTakeover(enabled) {
 
 export async function toggleAiTakeover() {
   if (!hasRoom() || !hasBattle() || !state.playerToken || isGameOver() || isReplayMode()) return;
-  if (state.room?.experience_kind === "tutorial") return;
+  if (state.room?.experience_kind === "tutorial" || state.room?.practice) return;
   if (isAiTakeover()) {
     await setAiTakeover(false);
     return;
@@ -669,7 +682,15 @@ export const setBpSettings = ({teamSize, levelCap, showWinCount, format, tierPoo
   rule_pool: rulePool,
 });
 export const setBpCaptain = (teamId, seatId) => postBpAction("captain", {team_id: teamId, seat_id: seatId});
-export const bpChoose = (heroCode) => postBpAction("choose", {hero_code: heroCode});
+// Send the step that rendered this button. A late click must never inherit
+// a newer step from a poll or from a second tab using the same seat.
+export const bpChoose = (heroCode, bp) => postBpAction("choose", {
+  hero_code: heroCode,
+  draft_id: bp.draft_id,
+  step_index: bp.step_index,
+  kind: bp.current_kind,
+  participant_id: bp.current_team_id,
+});
 export const openBpAssign = () => postBpAction("open-assign", {});
 export const setBpTeamAi = (teamId, enabled) => postBpAction("team-ai", {team_id: teamId, enabled});
 export const bpAssign = (heroCode, controller) => postBpAction("assign", {hero_code: heroCode, controller});
@@ -699,7 +720,7 @@ export async function setRandomRosterSize(rosterSize) {
   }
 }
 
-export async function setRoomSeatCount(seatCount) {
+export async function setRoomSeatCount(seatCount, randomRosterSize) {
   if (!hasRoom() || !state.playerToken || !state.room?.viewer_is_host) return;
   const normalized = Math.max(Number(state.room?.seat_count_min || 2), Math.min(Number(state.room?.seat_count_max || 4), Number.parseInt(seatCount, 10) || 2));
   if (normalized === Number(state.room?.seat_count || 2)) return;
@@ -710,6 +731,7 @@ export async function setRoomSeatCount(seatCount) {
         room_id: state.room.room_id,
         player_token: state.playerToken,
         seat_count: normalized,
+        random_roster_size: randomRosterSize,
       }),
     });
     applyRoomPayload(payload, { preserveScreen: true });
@@ -891,7 +913,8 @@ export async function setRoomChessPrep(seconds) {
 
 export async function autoConfigureRoom(options = {}) {
   if (!hasRoom() || !state.playerToken || !state.room?.viewer_is_host || state.room?.status !== "lobby") return;
-  const method = options.method === "points" ? "points" : "count";
+  const method = options.method === "team" && state.room.mode === "classic"
+    ? "team" : options.method === "points" ? "points" : "count";
   try {
     const payload = await fetchJson("/api/rooms/auto-configure", {
       method: "POST",
@@ -915,17 +938,19 @@ export async function autoConfigureRoom(options = {}) {
   }
 }
 
-export async function setRoomHeroLimit(heroLimit) {
+export async function setRoomHeroLimit(heroLimit, byTeam = false) {
   if (!hasRoom() || !state.playerToken || !state.room?.viewer_is_host) return;
   const normalized = Math.max(0, Math.min(20, Number.parseInt(heroLimit, 10) || 0));
-  if (normalized === Number(state.room?.hero_limit || 0)) return;
+  if (byTeam
+    ? !state.room.hero_limit && normalized === Number(state.room.classic_team_size || 0)
+    : !state.room.classic_team_size && normalized === Number(state.room.hero_limit || 0)) return;
   try {
     const payload = await fetchJson("/api/rooms/set-hero-limit", {
       method: "POST",
       body: JSON.stringify({
         room_id: state.room.room_id,
         player_token: state.playerToken,
-        hero_limit: normalized,
+        ...(byTeam ? { classic_team_size: normalized } : { hero_limit: normalized }),
       }),
     });
     applyRoomPayload(payload, { preserveScreen: true });
@@ -1131,7 +1156,7 @@ export function renderRoomListActive() {
     const hostSeat = (room.seats || []).find((seat) => seat.is_host);
     const meta = document.createElement("div");
     meta.className = "room-list-meta";
-    const format = roomTeamFormat(room);
+    const format = roomLineupFormat(room);
     meta.textContent = `房主 ${hostSeat?.name || "—"} · ${room.occupied_seat_count}/${room.seat_count} 席位${format ? " · " + format : ""}`;
     main.append(head, meta);
 
@@ -1206,37 +1231,67 @@ function roomModeFace(room) {
   return { tone: "battle", title: "战场对战", hint: "选将" };
 }
 
-export async function startTutorialBattle() {
-  if (state.quickStartBusy) return;
-  if (!requireAuthForRoomEntry()) return;
+export async function startTutorialBattle(lessonId = "", options = {}) {
+  if (state.quickStartBusy || !requireAuthForRoomEntry()) return false;
+  if (typeof lessonId !== "string") lessonId = "";
   if (!state.profileReady) {
     openProfileModal();
     render();
-    return;
+    return false;
   }
   state.quickStartBusy = true;
+  state.roomError = "";
+  ui.roomRequestEpoch += 1;
   render();
   try {
     const payload = await fetchJson("/api/rooms/tutorial-start", {
       method: "POST",
-      body: JSON.stringify({player_name: effectiveProfileName()}),
+      body: JSON.stringify({...options, player_name: effectiveProfileName(), lesson_id: lessonId}),
     });
+    clearRoomView();
+    state.holdBattleView = state.gameOverDismissed = false;
     state.playerToken = payload.player_token;
     saveStoredIdentity(payload.room.room_id, payload.player_token, payload.room.viewer_name || effectiveProfileName());
-    localStorage.setItem(LAST_TUTORIAL_ROOM_KEY, payload.room.room_id);
-    state.resumableTutorial = null;
-    state.tutorialResumeError = "";
+    if (lessonId !== "practice") {
+      localStorage.setItem(lessonRoomKey(), payload.room.room_id);
+      state.resumableTutorial = null;
+      state.tutorialResumeError = "";
+    }
     syncLocation("battle", payload.room.room_id);
     applyRoomPayload(payload, {preserveScreen: false});
-    await recordProductEvent("tutorial_start", {tutorial_id: "first_battle"});
-    await recordProductEvent("match_start", {match_id: payload.room.room_id, mode: "tutorial"});
-    render();
+    recordProductEvent("tutorial_start", {tutorial_id: lessonId || "first_battle"});
+    return true;
   } catch (error) {
-    // 页头说明位是这一屏唯一常驻的文字位置，失败信息落在那里；下一次
-    // /api/heroes 拉取成功会自行清掉它。
-    state.homeLoadError = error.error || "新手教学创建失败，请重试。";
+    state.roomError = error.error || "创建练习失败，请重试。";
+    return false;
   } finally {
     state.quickStartBusy = false;
+    render();
+  }
+}
+
+async function practiceCommand(command) {
+  if (!state.room?.practice || state.battleSubmitting || state.practiceBusy) return false;
+  const roomId = state.room.room_id;
+  state.practiceBusy = true;
+  ui.roomRequestEpoch += 1;
+  try {
+    const payload = await fetchJson("/api/rooms/practice", {
+      method: "POST",
+      body: JSON.stringify({...command, room_id: roomId, player_token: state.playerToken,
+        input_version: state.room.input_version}),
+    });
+    if (roomId !== state.room?.room_id) return false;
+    state.holdBattleView = state.gameOverDismissed = false;
+    state.roomError = "";
+    clearActionSelection();
+    applyRoomPayload(payload, {preserveScreen: false});
+    return true;
+  } catch (error) {
+    if (roomId === state.room?.room_id) state.roomError = error.error || "操作失败，请重试。";
+    return false;
+  } finally {
+    state.practiceBusy = false;
     render();
   }
 }
@@ -1311,11 +1366,13 @@ export async function resumeTutorialBattle() {
       clearResumableTutorial();
       throw {error: "上次教学的席位凭据已失效，请重新开始教学。"};
     }
+    clearRoomView();
+    state.holdBattleView = state.gameOverDismissed = false;
     state.playerToken = remembered.player_token;
     syncLocation("battle", remembered.room_id);
     applyRoomPayload(payload, {preserveScreen: false});
-    await recordProductEvent("tutorial_step", {
-      tutorial_id: "first_battle",
+    recordProductEvent("tutorial_step", {
+      tutorial_id: tutorial.lesson_id || "first_battle",
       step_id: tutorial.step_id,
       status: "resumed",
     });
@@ -1330,6 +1387,8 @@ export async function resumeTutorialBattle() {
 
 export async function completeTutorialUnitSelection(unitId) {
   if (tutorialState()?.step_id !== "select_unit" || !unitId) return;
+  const roomId = state.room.room_id;
+  ui.roomRequestEpoch += 1;
   try {
     const previousStep = tutorialState()?.step_id;
     const payload = await fetchJson("/api/rooms/tutorial-select-unit", {
@@ -1340,11 +1399,16 @@ export async function completeTutorialUnitSelection(unitId) {
         unit_id: unitId,
       }),
     });
+    if (roomId !== state.room?.room_id) return;
     applyRoomPayload(payload, {preserveScreen: true});
-    await recordProductEvent("tutorial_step", {tutorial_id: "first_battle", step_id: previousStep, status: "completed"});
-    await recordProductEvent("tutorial_step", {tutorial_id: "first_battle", step_id: tutorialState()?.step_id, status: "started"});
+    recordProductEvent("tutorial_step", {tutorial_id: tutorialState()?.lesson_id || "first_battle", step_id: previousStep, status: "completed"});
+    if (!tutorialState()?.lesson_id) recordProductEvent("tutorial_step", {tutorial_id: "first_battle", step_id: tutorialState()?.step_id, status: "started"});
     render();
-  } catch {
+  } catch (error) {
+    if (roomId === state.room?.room_id) {
+      state.roomError = error.error || "请再点一次己方武将。";
+      render();
+    }
   }
 }
 
@@ -1465,11 +1529,12 @@ export async function copyInviteLink() {
 }
 
 export function leaveReplayMode({ renderAfter = true } = {}) {
+  const previousChoice = pendingChoiceKey();
   state.replayMode = false;
   state.replayStepIndex = replayMeta().last_step_index || 0;
   state.battle = state.liveBattle;
   syncBattleVfxState();
-  syncSelectedUnitAfterStateChange();
+  syncSelectedUnitAfterStateChange(previousChoice);
   if (renderAfter) render();
 }
 
@@ -1484,6 +1549,7 @@ export async function loadReplayStep(stepIndex, { omniscient = state.replayOmnis
     const endpoint = state.historicalMatchId ? "/api/matches/replay" : "/api/rooms/replay";
     const payload = await fetchJson(`${endpoint}?${query.toString()}`);
     const previousBattle = state.battle;
+    const previousChoice = pendingChoiceKey();
     if (!state.replayMode) globalThis.WujiangBattleFeedback?.clear?.();
     const adjacent = state.replayMode && Number(payload.replay?.step_index) === state.replayStepIndex + 1
       && Boolean(payload.replay?.omniscient) === Boolean(state.replayOmniscient);
@@ -1502,7 +1568,7 @@ export async function loadReplayStep(stepIndex, { omniscient = state.replayOmnis
     }
     state.battle = incoming;
     syncBattleVfxState({hadBattle:adjacent, previousBattle});
-    syncSelectedUnitAfterStateChange();
+    syncSelectedUnitAfterStateChange(previousChoice);
     render();
   } catch {
   }
@@ -1533,23 +1599,57 @@ export async function controlSimulation(action, speed = null) {
   }
 }
 
-export async function performAction(payload) {
+function canRetrySubmission() {
+  const pending = state.battleRetry;
+  return pending && pending.roomId === state.room?.room_id && pending.token === state.playerToken
+    && pending.version === state.room.input_version && viewerHasTurn() && canInteract();
+}
+
+export function reconcileBattleSubmission() {
+  if (!state.battleRetry) return;
+  if (canRetrySubmission()) {
+    const description = state.battleRetry.payload.type === "end_turn" ? "结束回合" : "连锁响应";
+    showConnectionNotice("战局未推进，可重试「" + description + "」。", "resubmit", 12000);
+  } else {
+    state.battleRetry = null;
+    showConnectionNotice("已同步最新战局，未重复提交。", "ok", 3000);
+  }
+}
+
+export function retryBattleSubmission() {
+  if (canRetrySubmission()) return performAction(state.battleRetry.payload, true);
+  state.battleRetry = null;
+  showConnectionNotice("战局已变化，请查看当前回合。", "ok", 3000);
+}
+
+export async function performAction(payload, retry = false) {
   if (!canInteract()) return;
-  if (state.effectSourceChoiceId
+  if (!retry && state.effectSourceChoiceId
       && ((payload.type === "skill" && payload.skill_code === state.selectedActionCode)
         || (payload.type === "chain_react" && payload.action_code === state.selectedActionCode))) {
     payload = { ...payload, effect_source_unit_id: state.effectSourceChoiceId };
   }
-  payload = wrapCopiedActionPayload(payload, selectedAction());
+  if (!retry) payload = wrapCopiedActionPayload(payload, selectedAction());
+  if (state.battleRetry) showConnectionNotice();
+  state.battleRetry = null;
+  const phase = {end_turn:"结束回合", chain_skip:"跳过响应", chain_react:"提交响应"}[payload.type];
+  const version = phase && state.room.input_version;
+  const action = version ? {...payload, _input_version:version} : payload;
   const previousTutorial = tutorialState();
   const roomId = state.room.room_id;
   const token = state.playerToken;
   const stillHere = () => state.room?.room_id === roomId && state.playerToken === token;
   state.battleSubmitting = true;
+  state.battleSubmission = phase || "提交操作";
   ui.roomRequestEpoch += 1;
-  const pending = setTimeout(() => {
-    if (stillHere() && !state.connectionLostAt) showConnectionNotice("正在提交操作…");
-  }, 250);
+  const started = Date.now();
+  const showWait = () => {
+    if (!stillHere() || state.connectionLostAt) return;
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    showConnectionNotice(state.battleSubmission + " · 等待服务器 " + seconds + " 秒");
+    pending = setTimeout(showWait, 1000);
+  };
+  let pending = setTimeout(showWait, 1000);
   try {
     render();
     const response = await fetchJson("/api/rooms/action", {
@@ -1557,33 +1657,47 @@ export async function performAction(payload) {
       body: JSON.stringify({
         room_id: state.room?.room_id,
         player_token: state.playerToken,
-        action: payload,
+        action,
       }),
     });
     if (!stillHere()) return;
     if (!state.connectionLostAt) showConnectionNotice();
     applyRoomPayload(response);
-    recordProductEvent("action_succeeded", {
-      match_id: state.room?.room_id || "",
-      mode: tutorialState() ? "tutorial" : state.room?.mode || "room",
-      action_type: payload.type || "unknown",
-    });
     const currentTutorial = tutorialState();
-    if (previousTutorial && currentTutorial && previousTutorial.step_id !== currentTutorial.step_id) {
-      recordProductEvent("tutorial_step", {tutorial_id: "first_battle", step_id: previousTutorial.step_id, status: "completed"});
-      recordProductEvent("tutorial_step", {tutorial_id: "first_battle", step_id: currentTutorial.step_id, status: "started"});
-      if (!previousTutorial.first_effective_action_at && currentTutorial.first_effective_action_at) {
-        recordProductEvent("first_effective_action", {
-          tutorial_id: "first_battle",
-          action_type: payload.type,
-          duration_ms: Math.max(0, Math.round((currentTutorial.first_effective_action_at - currentTutorial.started_at) * 1000)),
-        });
+    if (currentTutorial?.lesson_id) {
+      if (currentTutorial.completed_at) recordProductEvent("tutorial_complete", {
+        tutorial_id: currentTutorial.lesson_id,
+        duration_ms: Math.round((currentTutorial.completed_at - currentTutorial.started_at) * 1000),
+      });
+      else if (previousTutorial?.step_id !== currentTutorial.step_id) recordProductEvent("tutorial_step", {
+        tutorial_id: currentTutorial.lesson_id, step_id: previousTutorial?.step_id, status: "completed",
+      });
+    } else if (!state.room?.practice) {
+      recordProductEvent("action_succeeded", {
+        match_id: state.room?.room_id || "",
+        mode: currentTutorial ? "tutorial" : state.room?.mode || "room",
+        action_type: payload.type || "unknown",
+      });
+      if (previousTutorial && currentTutorial && previousTutorial.step_id !== currentTutorial.step_id) {
+        recordProductEvent("tutorial_step", {tutorial_id: "first_battle", step_id: previousTutorial.step_id, status: "completed"});
+        recordProductEvent("tutorial_step", {tutorial_id: "first_battle", step_id: currentTutorial.step_id, status: "started"});
       }
+    }
+    if (previousTutorial && !previousTutorial.first_effective_action_at && currentTutorial?.first_effective_action_at) {
+      recordProductEvent("first_effective_action", {
+        tutorial_id: currentTutorial.lesson_id || "first_battle",
+        action_type: payload.type,
+        duration_ms: Math.max(0, Math.round((currentTutorial.first_effective_action_at - currentTutorial.started_at) * 1000)),
+      });
     }
     clearActionSelection();
   } catch (error) {
     if (error instanceof Error) throw error;
-    if (!stillHere() || error.transport) return;
+    if (!stillHere()) return;
+    if (error.transport) {
+      if (version) state.battleRetry = {roomId, token, payload, version};
+      return;
+    }
     if (error.state) {
       applyRoomPayload(error.state, { preserveScreen: true });
     }
@@ -1598,6 +1712,7 @@ export async function performAction(payload) {
     clearTimeout(pending);
     if (stillHere()) {
       state.battleSubmitting = false;
+      state.battleSubmission = "";
       render();
     }
   }
@@ -1623,8 +1738,9 @@ export function renderTutorialGuide() {
   const guide = $("tutorial-guide");
   if (!guide) return;
   const tutorial = tutorialState();
-  guide.classList.toggle("hidden", !tutorial);
-  if (!tutorial) return;
+  renderTraining({retry:retryTutorialStep, exit:exitTutorial, start:startTutorialBattle, command:practiceCommand});
+  guide.classList.toggle("hidden", !tutorial || !!tutorial.lesson_id);
+  if (!tutorial || tutorial.lesson_id) return;
   const ids = Object.keys(TUTORIAL_STEP_LABELS);
   const currentIndex = Math.max(0, ids.indexOf(tutorial.step_id));
   const reviewIndex = Math.max(0, currentIndex - state.tutorialHistoryOffset);
@@ -1651,40 +1767,60 @@ export function renderTutorialGuide() {
 
 export async function retryTutorialStep() {
   const tutorial = tutorialState();
-  if (!tutorial) return;
+  if (!tutorial || !tutorial.can_retry_checkpoint || state.quickStartBusy) return;
+  const roomId = state.room.room_id;
   clearActionSelection();
-  if (!tutorial.can_retry_checkpoint) {
-    render();
-    return;
-  }
+  state.quickStartBusy = true;
+  ui.roomRequestEpoch += 1;
   try {
     const payload = await fetchJson("/api/rooms/tutorial-retry", {
       method: "POST",
-      body: JSON.stringify({room_id: state.room.room_id, player_token: state.playerToken}),
+      body: JSON.stringify({room_id: roomId, player_token: state.playerToken}),
     });
+    if (roomId !== state.room?.room_id) return;
+    state.holdBattleView = state.gameOverDismissed = false;
+    state.roomError = "";
     applyRoomPayload(payload, {preserveScreen: false});
-    recordProductEvent("tutorial_step", {tutorial_id: "first_battle", step_id: tutorial.step_id, status: "retried"});
+    if (tutorial.lesson_id) localStorage.setItem(lessonRoomKey(), roomId);
+    recordProductEvent("tutorial_step", {tutorial_id: tutorial.lesson_id || "first_battle", step_id: tutorial.step_id, status: "retried"});
+  } catch (error) {
+    if (roomId === state.room?.room_id) state.roomError = error.error || "重试失败，请稍后再试。";
+  } finally {
+    state.quickStartBusy = false;
     render();
-  } catch {
   }
 }
 
-export function exitTutorial() {
+export function exitTutorial(destination) {
   const tutorial = tutorialState();
-  if (!tutorial) return;
-  recordProductEvent("tutorial_exit", {
-    tutorial_id: "first_battle",
-    step_id: tutorial.step_id,
-    reason: "player_exit",
-    duration_ms: Math.max(0, Math.round((Date.now() / 1000 - tutorial.started_at) * 1000)),
-  });
-  state.room = null;
-  state.battle = null;
-  state.liveBattle = null;
-  state.playerToken = "";
-  state.screen = "draft";
-  state.homeFlow = "tutorial";
+  if (!tutorial && !state.room?.practice) return;
+  if (tutorial) {
+    if (!tutorial.completed_at) recordProductEvent("tutorial_exit", {
+      tutorial_id: tutorial.lesson_id || "first_battle", step_id: tutorial.step_id,
+      reason: "player_exit", duration_ms: Math.max(0, Math.round((Date.now()/1000 - tutorial.started_at)*1000)),
+    });
+    state.resumableTutorial = tutorial.completed_at || state.battle?.winner ? null : {
+      room_id: state.room.room_id, player_token: state.playerToken, step_title: tutorial.step?.title,
+      step_id: tutorial.step_id, lesson_id: tutorial.lesson_id,
+    };
+  }
+  if (state.room?.practice || tutorial?.completed_at) {
+    const room_id = state.room.room_id;
+    const player_token = state.playerToken;
+    clearStoredIdentity(room_id);
+    // A lesson in progress retains its seat and checkpoint for resuming.
+    fetchJson("/api/rooms/delete", {method:"POST", body:JSON.stringify({room_id, player_token})}).catch(()=>{});
+  }
+  state.academyPage = !tutorial ? "practice" :
+    courses.findIndex(item => item[0] === tutorial.lesson_id) >= 6 ? "special" : "start";
+  clearRoomView();
+  state.holdBattleView = false;
+  state.battleLaunch = null;
+  const play = destination === "skirmish" && tutorial?.completed_at;
+  state.homeFlow = play ? "skirmish" : "tutorial";
+  state.modePickerOpen = !!play;
   syncLocation("draft", "");
+  setScreen("draft");
   refreshState({preserveScreen: false});
 }
 
@@ -1703,7 +1839,7 @@ export function restartFromGameOver() {
   else retryTutorialStep();
 }
 
-export function onActionClick(action, effectSourceId = "") {
+export function onActionClick(action, effectSourceId = "", shieldSelfId = "") {
   if (!canInteract()) return;
   const previousEffectSourceId = state.effectSourceChoiceId || "";
   if (action.kind === "hell_dragon_return") {
@@ -1718,34 +1854,12 @@ export function onActionClick(action, effectSourceId = "") {
   state.sidebarExpanded = "command";
   state.mimicChoice = null;
   state.effectSourceChoiceId = effectSourceId;
-  if (isChainMode()) {
-    if (action.code === "chain_skip") {
-      performAction({ type: "chain_skip" });
-      return;
-    }
-    if (actionNeedsTarget(action)) {
-      if (state.selectedActionCode === action.code && previousEffectSourceId === effectSourceId) {
-        clearActionSelection();
-      } else {
-        state.selectedActionCode = action.code;
-        state.selectedActionSnapshot = action;
-        state.hoveredActionCode = "";
-        state.hoveredBoardCell = null;
-        state.stagedPayload = null;
-      }
-      render();
-      return;
-    }
-    performAction({
-      type: "chain_react",
-      unit_id: state.selectedUnitId,
-      action_code: action.code,
-      ...(effectSourceId ? { effect_source_unit_id: effectSourceId } : {}),
-    });
+  if (isChainMode() && action.code === "chain_skip") {
+    performAction({ type: "chain_skip" });
     return;
   }
 
-  if (!actionNeedsTarget(action)) {
+  if (!isChainMode() && !actionNeedsTarget(action)) {
     if (action.kind === "skill") {
       performAction({
         type: "skill",
@@ -1765,7 +1879,8 @@ export function onActionClick(action, effectSourceId = "") {
     state.selectedActionSnapshot = action;
     state.hoveredActionCode = "";
     state.hoveredBoardCell = null;
-    state.stagedPayload = null;
+    state.stagedPayload = shieldSelfId && isChainMode() && shieldSelfId === state.selectedUnitId
+      ? {targetUnitIds:[shieldSelfId]} : null;
   }
   render();
 }
@@ -1783,7 +1898,4 @@ export function attackTargetIdAtCell(action, x, y, occupant) {
   return unitsAtCell(x, y)
     .filter((unit) => preview.targetIds.has(unit.id) && unitIsSelectableTarget(unit))
     .map((unit) => unit.id)[0] || "";
-}
-
-export function explainInvalidBoardChoice(_action = null, _occupant = null) {
 }

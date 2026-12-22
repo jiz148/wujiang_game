@@ -105,10 +105,71 @@ class MultigroupRoomTests(unittest.TestCase):
         self.assertEqual(room.battle.winner, 3)
         self.assertEqual(room.serialize_state(tokens[2])["room"]["postgame"]["winner_team_name"], "绿队")
 
+    def test_default_seats_and_quotas_follow_both_paths_into_a_room(self):
+        for mode in ("classic", "random"):
+            for count, teams, quotas in ((2, [1, 2], [1, 1]), (3, [1, 1, 2], [1, 1, 2]),
+                                         (4, [1, 1, 2, 2], [1, 1, 1, 1])):
+                with self.subTest(mode=mode, count=count):
+                    room = GameRoom("TEAMS", mode=mode, seat_count=count)
+                    _, host = room.create_host("A")
+                    _, guest = room.join("B")
+                    for target in (count, 2, 3, 4, 2):
+                        plan = room.serialize_state(host)["room"]["seat_layouts"][target]
+                        room.set_seat_count(host, target)
+                        view = room.serialize_state(guest)["room"]
+                        actual = [s["team_id"] for s in view["seats"]]
+                        shares = [s[mode + "_quota"] for s in view["seats"]]
+                        self.assertEqual(actual, plan["teams"])
+                        self.assertEqual(view["viewer_team_id"], actual[1])
+                        if target == count:
+                            self.assertEqual((actual, shares), (teams, quotas))
+                        if mode == "random":
+                            self.assertEqual(view["random_roster_size"], plan["random_size"])
+                        self.assertTrue(all(not s["hero_total_count"] for s in view["seats"]))
+
+    def test_random_resize_preserves_explicit_size_and_rejects_partial_changes(self):
+        room = GameRoom("TEAMS", mode="random")
+        _, host = room.create_host("A")
+        version = room.version
+        with self.assertRaises(RoomError):
+            room.set_seat_count(host, 4, random_roster_size=999)
+        self.assertEqual((len(room.seats), room.version), (2, version))
+        room.set_seat_count(host, 4, random_roster_size=2)
+        self.assertEqual(room.version, version + 1)
+        self.assertEqual([s.random_quota for s in room.seats.values()], [1, 1, 1, 1])
+        room.remove_seat(host, 2)
+        self.assertEqual([s.random_quota for s in room.seats.values()], [1, 1, 2])
+        room.remove_seat(host, 3)
+        self.assertEqual([s.random_quota for s in room.seats.values()], [2, 2])
+        room.set_seat_count(host, 4)
+        room.set_random_roster_size(host, 3)
+        self.assertEqual([s.random_quota for s in room.seats.values()], [2, 1, 2, 1])
+        room.set_random_quota(host, 1, 1)
+        room.set_random_quota(host, 2, 2)
+        room.join("B")
+        room.set_seat_team(host, 4, 3)
+        self.assertEqual([s.random_quota for s in room.seats.values()], [1, 2, 3, 3])
+        room.set_seat_team(host, 4, 2)
+        room.auto_configure(host)
+        self.assertEqual([s.random_quota for s in room.seats.values()], [1, 2, 2, 1])
+
+    def test_random_default_recovers_after_an_intermediate_three_against_one(self):
+        room = GameRoom("TEAMS", mode="random", seat_count=4)
+        _, host = room.create_host("A")
+        room.set_seat_team(host, 2, 2)
+        self.assertEqual([s.random_quota for s in room.seats.values()], [3, 1, 1, 1])
+        room.set_seat_team(host, 3, 1)
+        self.assertEqual([s.random_quota for s in room.seats.values()], [1, 1, 1, 1])
+        room.set_seat_team(host, 3, 3)
+        room.set_seat_count(host, 3)
+        self.assertEqual([s.team_id for s in room.seats.values()], [1, 2, 3])
+        self.assertEqual([s.random_quota for s in room.seats.values()], [1, 1, 1])
+
     def test_random_allocates_each_teams_quota_without_duplicates(self):
         room, tokens = self.room([4, 3, 1, 4], mode="random")
         room.set_random_roster_size(tokens[1], 2)
-        room.set_random_quota(tokens[1], 4, 1)
+        self.assertEqual([room.seats[i].random_quota for i in tokens], [1, 2, 2, 1])
+        room.set_random_quota(tokens[1], 1, 2)
         with self.assertRaisesRegex(RoomError, "紫队"):
             room.start_battle(tokens[1])
         room.set_random_quota(tokens[1], 1, 1)

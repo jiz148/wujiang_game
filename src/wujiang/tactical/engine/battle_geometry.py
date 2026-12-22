@@ -82,19 +82,38 @@ class BattleGeometryMixin:
         mover: Optional[Unit] = None,
         ignore_units: bool = False,
         allow_stealth_overlap: bool = False,
+        summoning: bool = False,
     ) -> bool:
-        for cell in self.unit_cells_at(unit, position):
+        cells = self.unit_cells_at(unit, position)
+        for cell in cells:
             if not self.in_bounds(cell):
                 return False
             if (cell.x, cell.y) in self.blocked_cells:
                 return False
-            if not ignore_units and self.is_occupied(
-                cell,
-                ignore=ignore,
-                mover=mover or unit,
-                allow_stealth_overlap=allow_stealth_overlap,
-            ):
-                return False
+        if not ignore_units:
+            # Check all new passengers together. Pairwise overlap alone would
+            # let both ends of a single-seat mount pick up different riders.
+            new_passenger = None
+            occupants = self.units_at(cells[0]) if len(cells) == 1 else self.units_at_cells(cells)
+            for other in occupants:
+                if ignore is not None and other.unit_id == ignore.unit_id:
+                    continue
+                if self.blocks_position_for(other, mover=mover or unit, summoning=summoning,
+                                            allow_stealth_overlap=allow_stealth_overlap):
+                    return False
+                if other.mounted_on_unit_id == unit.unit_id or not self.can_board_mount(other, unit):
+                    continue
+                if other.mounted_on_unit_id or not set(cells).issuperset(self.unit_cells(other)):
+                    return False
+                if not unit.allows_multiple_riders:
+                    if new_passenger is not None:
+                        return False
+                    new_passenger = other
+                elif unit.position is not None:
+                    # Match the pickup square to the same seat before the move.
+                    source = other.position.offset(unit.position.x - position.x, unit.position.y - position.y)
+                    if any(rider.position == source for rider in self.riders_for(unit)):
+                        return False
         if any(not effect.allows_unit_position(self, unit, position)
                for effect in self.field_effects):
             return False
@@ -135,6 +154,24 @@ class BattleGeometryMixin:
         # anchor, just as the previous fallback to unit_cells_at did.
         return min(max(abs(x + dx), abs(y + dy)) for dx, dy in unit.footprint_offsets)
 
+
+    def chain_pull_destination(self, source: Unit, target: Unit,
+                               line: list[Position]) -> Position | None:
+        """Move the whole footprint back along the hit line, not its anchor onto the hit cell."""
+        if target.position is None or self.distance_between_units(source, target) <= 1:
+            return None
+        body = set(self.unit_cells(target))
+        hit = next((i for i, cell in enumerate(line) if cell in body), 0)
+        landing = None
+        origin = self.unit_cells(source)
+        for cell in reversed(line[:hit]):
+            step = target.position.offset(cell.x - line[hit].x, cell.y - line[hit].y)
+            if not self.can_place_unit(target, step, ignore=target, mover=target):
+                break
+            landing = step
+            if any(a.distance_to(b) <= 1 for a in origin for b in self.unit_cells_at(target, step)):
+                break
+        return landing
 
     def distance_between_units(self, left: Unit, right: Unit) -> int:
         if (left.position is None or right.position is None
@@ -206,13 +243,18 @@ class BattleGeometryMixin:
         *,
         mover: Optional[Unit] = None,
         allow_stealth_overlap: bool = False,
+        summoning: bool = False,
     ) -> bool:
+        # Landing a new summon requires every occupied cell to be vacant.
+        # Movement permissions (terrain, boarding a ship, impact on contact)
+        # apply only after entry. Independent heroes can also be summoned.
+        if mover is not None and (summoning or (mover.is_summon and mover.unit_id not in self.units)):
+            if allow_stealth_overlap and occupant.is_stealthed():
+                return False
+            return not (mover.is_mount and mover.mount_owner_id == occupant.unit_id
+                        and self.can_board_mount(occupant, mover))
         if getattr(occupant, "attached_to_unit_id", None):
             return False
-        if (mover is not None and getattr(occupant, "allows_multiple_riders", False)
-                and mover.player_id == occupant.player_id and not mover.is_mount
-                and len(mover.footprint_offsets) == 1):
-            return False  # An allied unit may board an empty ship cell.
         if mover is not None and getattr(occupant, "standable_terrain", False) and not getattr(mover, "standable_terrain", False):
             return False
         if mover is not None and self.units_can_overlap(occupant, mover):

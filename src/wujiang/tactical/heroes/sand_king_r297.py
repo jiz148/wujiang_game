@@ -27,7 +27,7 @@ def _present(unit: Unit | None) -> bool:
 def _aura_targets(battle: Battle, owner: Unit) -> list[Unit]:
     cells = {(cell.x, cell.y) for cell in square_around_cells(
         battle, battle.unit_cells(owner), radius=5)}
-    return [unit for unit in battle.enemy_units(owner.player_id)
+    return [unit for unit in battle.effect_units(battle.enemy_units(owner.player_id))
             if _present(unit) and not unit.is_summon and not unit.is_clone
             and any((cell.x, cell.y) in cells for cell in battle.unit_cells(unit))]
 
@@ -36,7 +36,7 @@ def _resolve_sand_king_drain(battle: Battle, actor: Unit, queued: QueuedAction) 
     target = battle.units.get(str(queued.payload.get("sand_king_drain_target_id") or ""))
     from_flow = bool(queued.payload.get("sand_king_flow"))
     flow_cells = set(battle.payload_positions(queued.payload, "sand_king_flow_cells")) if from_flow else set()
-    if not _present(actor) or not _present(target) or (
+    if not _present(actor) or not _present(target) or battle.effect_recipient(target) is not target or (
         not from_flow and target not in _aura_targets(battle, actor)
     ) or (from_flow and not flow_cells.intersection(battle.unit_cells(target))):
         return
@@ -139,8 +139,8 @@ class SandKingGustStatus(StatusEffect):
     def on_owner_turn_end(self, battle: Battle) -> None:
         owner = self.owner
         if _present(owner):
-            for target in list(battle.all_units()):
-                if (target is owner or not _present(target)
+            for target in battle.effect_units(battle.all_units(), ignore=owner):
+                if (not _present(target)
                         or battle.distance_between_units(owner, target) > 1):
                     continue
                 battle.queue_skill_effect_action(
@@ -190,8 +190,8 @@ class SandKingGustSkill(Skill):
         if actor.has_status("巨蝎的突风"):
             return -1000.0
         value = -20.0
-        for unit in battle.all_units():
-            if unit is actor or not _present(unit):
+        for unit in battle.effect_units(battle.all_units(), ignore=actor):
+            if not _present(unit):
                 continue
             if battle.distance_between_units(actor, unit) > 1:
                 continue
@@ -252,7 +252,7 @@ class SandKingInducementSkill(Skill):
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         area = set(square_around_cells(battle, battle.unit_cells(actor), 5))
-        return [unit for unit in battle.all_units() if _present(unit) and unit is not actor
+        return [unit for unit in battle.effect_units(battle.all_units(), ignore=actor) if _present(unit)
                 and battle.unit_can_be_selected(unit, actor=actor)[0]
                 and any(cell in area for cell in battle.unit_cells(unit))]
 
@@ -435,7 +435,7 @@ class SandKingVoidFlow(BattleFieldEffect):
             battle.remove_field_effect(self)
             return
         if ended_player_id == owner.player_id:
-            for target in battle.enemy_units(owner.player_id):
+            for target in battle.effect_units(battle.enemy_units(owner.player_id)):
                 if not self.contains(battle, target) or target.is_summon or target.is_clone:
                     continue
                 battle.queue_skill_effect_action(
@@ -554,7 +554,7 @@ class SandKingVoidFlowSkill(Skill):
             cells = set(self.selected_cells(battle, actor, payload))
         except (ActionError, ValueError, TypeError):
             return -1000.0
-        targets = [unit for unit in battle.enemy_units(actor.player_id)
+        targets = [unit for unit in battle.effect_units(battle.enemy_units(actor.player_id))
                    if _present(unit) and cells.intersection(battle.unit_cells(unit))
                    and not unit.magic_immunity]
         return sum(50.0 + unit.current_mana * 12.0 for unit in targets) - 18.0
@@ -583,7 +583,7 @@ class SandKingSameTravelSkill(Skill):
         return True
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        targets = [unit for unit in battle.enemy_units(actor.player_id)
+        targets = [unit for unit in battle.effect_units(battle.enemy_units(actor.player_id))
                    if _present(unit) and battle.unit_target_in_range_and_line(
                        actor, unit, actor.targeting_range())]
         return {"cells": positions_to_dict([cell for unit in targets for cell in battle.unit_cells(unit)]),
@@ -644,7 +644,7 @@ class SandKingDeathReprisal(Trait):
                 or not owner.last_destroyed_cells):
             return
         area = set(square_around_cells(battle, owner.last_destroyed_cells, 7))
-        for target in list(battle.all_units()):
+        for target in battle.effect_units(battle.all_units()):
             if (not _present(target) or target.is_summon or target.is_clone
                     or not area.intersection(battle.unit_cells(target))
                     or not any(isinstance(status, SandKingCounterPoint)

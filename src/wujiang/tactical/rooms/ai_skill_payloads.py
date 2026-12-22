@@ -39,6 +39,22 @@ class SkillPayloadBuilder:
             battle, actor, action, self.services._SHARED_CANDIDATE_GEOMETRY, self))
 
     def skill_payloads_for_action(self, battle: Battle, actor: Unit, action: dict[str, Any]) -> list[dict[str, Any]]:
+        payloads = self._candidate_payloads(battle, actor, action)
+        if not payloads:
+            return payloads
+        # Custom candidate providers may enumerate the raw roster rather than the public preview.
+        restricted = battle.turn_target_rules(actor)
+        if not restricted and not any(p.get("target_unit_id") or p.get("target_unit_ids") for p in payloads):
+            return payloads
+        skill = self.skill_from_ai_action(actor, action, str(action.get("code") or ""))
+        normalized = [battle.mounted_skill_payload(actor, skill, p) for p in payloads]
+        if restricted:
+            return self.dedupe_payloads([p for p in normalized if not battle.skill_target_rejection(actor, skill, p)])
+        if any(new is not old for new, old in zip(normalized, payloads)):
+            return self.dedupe_payloads(normalized)
+        return payloads
+
+    def _candidate_payloads(self, battle: Battle, actor: Unit, action: dict[str, Any]) -> list[dict[str, Any]]:
         preview = action.get("preview", {}) or {}
         code = str(action.get("code") or "")
         target_mode = str(action.get("target_mode") or "none")
@@ -223,7 +239,7 @@ class SkillPayloadBuilder:
     def copied_skill_action(self, battle: Battle, actor: Unit, copied: Any) -> dict[str, Any]:
         preview = battle.filter_preview_targets(
             actor,
-            copied.preview(battle, actor),
+            battle.mounted_skill_preview(actor, copied, copied.preview(battle, actor)),
             ignore_stealth=copied.ignores_stealth_for_payload(battle, actor, {}),
             replace_cells=copied.target_mode in {"ally", "enemy", "unit"},
             require_line_targeting=copied.target_mode in {"ally", "enemy", "unit"} and copied.requires_direct_unit_target_line,

@@ -6,6 +6,8 @@ from typing import Any
 
 from wujiang.tactical.engine.core import ActionError, Battle, HealContext, Skill, Stats, StatusEffect, Trait, Unit
 from wujiang.tactical.heroes.base import AbstractHero
+from wujiang.tactical.heroes.mechanics.knight_mount import start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 from wujiang.tactical.heroes.common import StatModifierStatus, positions_to_dict
 from wujiang.tactical.heroes.special_force_energy import (
     add_energy, energy_capacity, energy_of, spend_energy,
@@ -27,6 +29,7 @@ class AaronRideableTrait(Trait):
 
 
 class AaronElectronicHorse(AbstractHero):
+    public_trait_text = "可乘骑，仅亚伦可通过重合移动乘上自己的电子马。"
     hero_code = "aaron_electronic_horse"
     hero_name = "电子马"
     role = "坐骑"
@@ -48,27 +51,14 @@ class AaronElectronicHorse(AbstractHero):
         return [AaronRideableTrait()]
 
 
-def _owned_horse(battle: Battle, actor: Unit) -> Unit | None:
-    return next((unit for unit in battle.all_units() if _present(unit)
-                 and unit.hero_code == AaronElectronicHorse.hero_code
-                 and unit.summoner_id == actor.unit_id), None)
-
-
 class AaronHorseStartTrait(Trait):
     def __init__(self) -> None:
         super().__init__("亚伦电子马开局", "按骑士通则开局已骑乘1×2电子马。")
         self.owner_turns_after_loss: int | None = None
 
     def on_enter_battle(self, battle: Battle) -> None:
-        actor = self.owner
-        if not _present(actor) or _owned_horse(battle, actor) is not None:
-            return
-        horse = AaronElectronicHorse(actor.player_id)
-        horse.summoner_id = horse.mount_owner_id = actor.unit_id
-        horse.can_act_on_entry_turn = True
-        horse.turn_ready = True
-        battle.add_unit(horse, actor.position)
-        battle.set_mounted_state(actor, horse)
+        if self.owner is not None:
+            start_mounted(battle, self.owner, AaronElectronicHorse(self.owner.player_id))
 
     def on_unit_destroyed(self, battle: Battle, destroyed_unit: Unit) -> None:
         if self.owner is not None and destroyed_unit.hero_code == AaronElectronicHorse.hero_code \
@@ -83,55 +73,23 @@ class AaronHorseStartTrait(Trait):
         return self.owner_turns_after_loss is None or self.owner_turns_after_loss >= 2
 
 
-class AaronHorseSkill(Skill):
+class AaronHorseSkill(KnightRecallSkill):
+    mount_type = AaronElectronicHorse
     ai_payload_value_owned = True
-    ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
         super().__init__("aaron_electronic_horse", "电子马", "开局已骑乘；坐骑被破坏后隔一个本人回合可重新召回并骑乘。",
                          target_mode="self")
 
-    def can_use(self, battle: Battle, actor: Unit,
-                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if _owned_horse(battle, actor) is not None:
-            return False, "电子马仍在场。"
+    def recall_cooldown_active(self, actor: Unit) -> bool:
         trait = next((trait for trait in actor.traits if isinstance(trait, AaronHorseStartTrait)), None)
-        if trait is None or not trait.may_resummon():
-            return False, "电子马被破坏后须隔一个本人回合。"
-        if actor.position is None:
-            return False, "骑士不在场。"
-        horse = AaronElectronicHorse(actor.player_id)
-        horse.mount_owner_id = actor.unit_id
-        return (True, "") if battle.can_place_unit(horse, actor.position, mover=horse) else (False, "当前站位无法召回电子马。")
-
-    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        return {"cells": positions_to_dict(battle.unit_cells(actor)),
-                "target_unit_ids": [actor.unit_id], "secondary_cells": [], "requires_target": False}
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code}]
-
-    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
-        return self.ai_payload_candidates(context.battle, context.actor, context.action)
+        return trait is None or not trait.may_resummon()
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         return 95.0 if self.can_use(battle, actor, payload)[0] else -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
-
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionError("骑士不在场。")
-        horse = AaronElectronicHorse(actor.player_id)
-        horse.summoner_id = horse.mount_owner_id = actor.unit_id
-        battle.summon_unit(horse, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, horse)
-        battle.log_public_event(f"{actor.name} 重新骑乘电子马。", source=actor, target=horse)
 
 
 class AaronWaveAttackStatus(StatusEffect):
@@ -253,8 +211,9 @@ class AaronSwitchWaveSkill(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         if not spend_energy(actor, self.energy_cost):
             raise ActionError("切换波动的新能源不足。")
-        _wave(actor).mode = self.mode
-        battle.log_public_event(f"{actor.name} 将第二项特性切换为{self.name}。", source=actor)
+        trait = _wave(actor)
+        trait.mode = self.mode
+        battle.log_public_event(f"{actor.name} 将{trait.display_label()}切换为{self.name}。", source=actor)
 
 
 class AaronHealingWaveSkill(AaronSwitchWaveSkill):

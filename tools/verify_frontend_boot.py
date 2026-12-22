@@ -92,14 +92,51 @@ MOUNT_GRID_ALIGNED = """(() => {
             <span class="piece-footprint-cell" style="grid-area:3/3"></span>
           </div>
         </div>`;
-    world.append(board, pieces);
+    // Losing an overlay stylesheet must never add an implicit grid row.
+    // The unstyled graphic also covers future layers added to this grid.
+    const overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    overlay.setAttribute('viewBox', '0 0 864 594');
+    world.append(board, pieces, overlay);
     document.body.append(world);
     try {
         const a = board.firstElementChild.getBoundingClientRect();
         const b = pieces.querySelector('.piece-footprint-cell').getBoundingClientRect();
-        return a.width > 0 && ['left','top','right','bottom'].every(k => Math.abs(a[k] - b[k]) < 0.5);
+        return a.width > 0 && getComputedStyle(overlay).position === 'absolute'
+            && Math.abs(world.offsetHeight - board.offsetHeight) < 1
+            && ['left','top','right','bottom'].every(k => Math.abs(a[k] - b[k]) < 0.5);
     } finally {
         world.remove();
+    }
+})()"""
+
+
+# A starting unit need not have a timed effect. The overview and skill view
+# must still work, without changing which action or target is staged.
+STATUS_INSPECTION = """(async () => {
+    const {state} = await import('/core/state.js');
+    const selection = () => JSON.stringify([state.selectedUnitId, state.selectedActionCode, state.stagedPayload]);
+    const before = selection();
+    const canvas = document.querySelector('.battle-canvas');
+    const panel = canvas.querySelector('.unit-inspector');
+    const toggle = canvas.querySelector('[data-unit-overview]');
+    if (!panel || !toggle || !panel.hidden) return false;
+    try {
+        toggle.click();
+        const rows = [...panel.querySelectorAll('.unit-row')];
+        if (!rows.length || rows.some(row => row.scrollHeight > row.clientHeight + 1)) return false;
+        rows[0].click();
+        panel.querySelectorAll('.unit-tabs button')[1].click();
+        const skills = panel.querySelector('.unit-body').textContent;
+        if (!skills) return false;
+        for (const type of ['keydown', 'keyup']) {
+            document.body.dispatchEvent(new KeyboardEvent(type, {key:'v', bubbles:true, cancelable:true}));
+            if (Boolean(panel.querySelector('.unit-overview')) !== (type === 'keydown')) return false;
+        }
+        if (panel.querySelector('.unit-body').textContent !== skills) return false;
+        panel.querySelector('.unit-close').click();
+        return panel.hidden && before === selection();
+    } finally {
+        if (!panel.hidden) panel.querySelector('.unit-close')?.click();
     }
 })()"""
 
@@ -607,7 +644,9 @@ def main() -> int:
         if not page.evaluate("!!document.getElementById('board-world')"):
             problems.append("棋盘没有镜头层")
         elif not page.evaluate(MOUNT_GRID_ALIGNED):
-            problems.append("存在坐骑时多格单位与棋盘错位")
+            problems.append("存在坐骑或未加载样式的连锁标记时，多格单位与棋盘错位")
+        elif not page.evaluate(STATUS_INSPECTION):
+            problems.append("全场状态、技能切换或松开 V 后返回异常")
         if not page.evaluate("!!document.getElementById('battle-chain-bar')"):
             problems.append("顶栏没有连锁状态")
         if page.evaluate("!!document.querySelector('#board-alert.is-chain')"):

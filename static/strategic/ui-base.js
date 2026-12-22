@@ -1,13 +1,9 @@
 // Campaign shell: map, panels and shared campaign widgets.
 import { createHint } from '../core/components.js';
 import { $ } from '../core/dom.js';
-import { fetchJson, syncLocation } from '../core/net.js';
-import { render } from '../core/render.js';
 import { state } from '../core/state.js';
-import { userLoggedIn } from '../platform/auth.js';
 import { closeStrategyMonthDeadline, focusStrategySelectedCityCommand, grantStrategyOfficeTakeover, inspectStrategyCityOnMap, openStrategyBattleRoom, queueStrategyAction, requestStrategyOfficeChange, respondStrategyOfficeChange, restartStrategyBattleFromSnapshot, revokeStrategyJoinCode, revokeStrategyOfficeTakeover, rotateStrategyJoinCode, setStrategyMonthReady } from '../strategic/api.js';
 import { appendTextLine, createStrategyHeroDeploymentPicker, renderStrategyPanel, strategyCityRebellionForce, strategyCityStateLabels, strategyDeployableHeroes, strategyHeroDeploymentLimit, strategyNumber, strategyQueuedActionLabel } from '../strategic/workbench.js';
-import { actionTitle, applyRoomPayload, syncSelectedUnitAfterStateChange } from '../bridge/campaign-battle.js';
 
 export function connectionStatusLabel(status) {
   return ({online: "在线", unstable: "连接不稳", offline: "已掉线", ai: "AI 在线", open: "开放"})[status] || "未知";
@@ -17,42 +13,6 @@ export function readyStateLabel(seat) {
   if (!seat?.occupied) return "未占用";
   if (seat.is_ai) return "自动准备";
   return seat.ready ? "已准备" : "未准备";
-}
-
-function recentMatchRosterText(match) {
-  return globalThis.WujiangHomeUi?.rosterText(match) || "";
-}
-
-export function renderRecentMatches() {
-  globalThis.WujiangHomeUi?.renderRecentMatches({
-    document,
-    state,
-    loggedIn: userLoggedIn(),
-    onOpenReplay: openRecentReplay,
-  });
-}
-
-async function openRecentReplay(matchId) {
-  if (!matchId || !userLoggedIn()) return;
-  try {
-    const query = new URLSearchParams({match_id: matchId, step_index: "-1"});
-    const payload = await fetchJson(`/api/matches/replay?${query.toString()}`);
-    state.historicalMatchId = matchId;
-    state.playerToken = "";
-    applyRoomPayload(payload, {preserveScreen: false});
-    state.historicalMatchId = matchId;
-    state.replayMode = true;
-    state.replayStepIndex = Number(payload.replay?.step_index || 0);
-    state.replayOmniscient = true;
-    state.battle = payload.battle || null;
-    state.screen = "battle";
-    syncLocation("battle", "");
-    syncSelectedUnitAfterStateChange();
-    render();
-  } catch (error) {
-    state.recentMatchesError = error.error || "历史回放加载失败。";
-    renderRecentMatches();
-  }
 }
 
 function strategyMember(campaign = state.strategyCampaign) {

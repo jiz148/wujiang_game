@@ -131,6 +131,12 @@ class SwordEquipSkill(PuppetEquipSkill):
 
 
 class SwordSummonSkill(Skill):
+    public_summon_type = LivingSword
+
+    def public_summon_overrides(self, actor):
+        name, stats = SWORD_DATA[self.kind]
+        return {"name": name, "stats": stats.to_dict(), "skill_text": "重现" if self.kind == "phoenix" else "装备"}
+
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     is_ultimate = True

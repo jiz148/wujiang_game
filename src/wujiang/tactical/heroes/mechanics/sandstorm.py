@@ -25,7 +25,7 @@ def apply_local_sandstorm_end(battle: Battle, area_keys: set[tuple[int, int]]) -
     """Apply the shared sandstorm weather tick once to the ending unit."""
     if any(isinstance(effect, SandstormWeatherEffect) for effect in battle.field_effects):
         return
-    for unit in list(battle.all_units()):
+    for unit in battle.effect_units(battle.all_units()):
         if not unit.alive or unit.banished or unit.position is None:
             continue
         if not battle.unit_belongs_to_current_turn(unit):
@@ -78,7 +78,7 @@ class SandstormWeatherEffect(BattleFieldEffect):
         return "沙"
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
-        for unit in list(battle.all_units()):
+        for unit in battle.effect_units(battle.all_units()):
             if not unit.alive or unit.banished or unit.position is None:
                 continue
             if not battle.unit_belongs_to_current_turn(unit):
@@ -144,7 +144,7 @@ class WindSandSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = battle.payload_positions(payload, "declared_area_cells") if "declared_area_cells" in payload else self.chosen_cells(battle, actor, payload)
-        targets = battle.units_at_cells(cells)
+        targets = battle.effect_units_at_cells(cells)
         for unit in targets:
             battle.resolve_damage(
                 DamageContext(
@@ -174,7 +174,7 @@ class WindSandSkill(Skill):
         cell_keys = {(cell["x"], cell["y"]) for cell in preview["cells"]}
         targets = [
             unit.unit_id
-            for unit in battle.all_units()
+            for unit in battle.effect_units(battle.all_units())
             if any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
         ]
         preview.update({"target_unit_ids": targets, "secondary_cells": [], "requires_target": True})
@@ -184,7 +184,7 @@ class WindSandSkill(Skill):
         return self.chosen_cells(battle, actor, payload)
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
-        return [unit for unit in battle.units_at_cells(self.chosen_cells(battle, actor, payload))]  # type: ignore[list-item]
+        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))  # type: ignore[return-value]
 
 
 class CrazySandSkill(Skill):
@@ -267,9 +267,7 @@ class CrazySandSkill(Skill):
             destination = Position(int(payload["crazy_sand_dest_x"]), int(payload["crazy_sand_dest_y"]))
         else:
             line, destination = self.chosen_line_and_destination(battle, actor, payload)
-        for unit in battle.units_at_cells(line):
-            if unit.unit_id == actor.unit_id:
-                continue
+        for unit in battle.effect_units_at_cells(line, ignore=actor):
             battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -303,8 +301,8 @@ class CrazySandSkill(Skill):
         cell_keys = {(cell["x"], cell["y"]) for cell in preview["cells"]}
         targets = [
             unit.unit_id
-            for unit in battle.all_units()
-            if unit.unit_id != actor.unit_id and any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
+            for unit in battle.effect_units(battle.all_units(), ignore=actor)
+            if any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
         ]
         preview["pattern_destinations"] = [
             {"pattern": positions_to_dict(line), "destination": destination.to_dict(),
@@ -320,7 +318,7 @@ class CrazySandSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
         line, _ = self.chosen_line_and_destination(battle, actor, payload)
-        return [unit for unit in battle.units_at_cells(line) if unit.unit_id != actor.unit_id]  # type: ignore[list-item]
+        return battle.effect_units_at_cells(line, ignore=actor)  # type: ignore[return-value]
 
 
 

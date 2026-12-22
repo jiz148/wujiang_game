@@ -5,15 +5,37 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>武将</title>
     <link rel="stylesheet" href="/theme.css?v=r27" />
-    <link rel="stylesheet" href="/styles.css?v=r132" />
+    <link rel="stylesheet" href="/styles.css?v=r141" data-layout="--layout-board" />
     <link rel="stylesheet" href="/platform/lobby.css?v=2" />
-    <link rel="stylesheet" href="/tactical/draft.css?v=4" />
-    <link rel="stylesheet" href="/tactical/arena.css?v=3" />
+    <link rel="stylesheet" href="/platform/profile.css?v=1" />
+    <link rel="stylesheet" href="/platform/profile-friends.css?v=1" />
+    <link rel="stylesheet" href="/tactical/draft.css?v=6" />
+    <link rel="stylesheet" href="/platform/academy.css?v=5" />
+    <link rel="stylesheet" href="/tactical/lesson-spotlight.css?v=4" />
+    <link rel="stylesheet" href="/tactical/practice.css?v=1" />
+    <link rel="stylesheet" href="/tactical/mode-academy.css?v=4" />
+    <link rel="stylesheet" href="/tactical/arena.css?v=4" />
+    <link rel="stylesheet" href="/tactical/hero-advice.css?v=8" />
     <link rel="stylesheet" href="/tactical/stat-allocation.css?v=1" />
-    <link rel="stylesheet" href="/tactical/attack-preview.css?v=1" />
+    <link rel="stylesheet" href="/tactical/attack-preview.css?v=3" />
     <link rel="stylesheet" href="/tactical/deployment-drag.css?v=1" />
-    <link rel="stylesheet" href="/tactical/combat-cues.css?v=2" />
-    <link rel="stylesheet" href="/core/connection.css?v=1" />
+    <link rel="stylesheet" href="/tactical/combat-cues.css?v=6" />
+    <link rel="stylesheet" href="/tactical/action-readability.css?v=2" />
+    <link rel="stylesheet" href="/tactical/action-resources.css?v=1" />
+    <link rel="stylesheet" href="/tactical/unit-status.css?v=2" />
+    <link rel="stylesheet" href="/tactical/large-move.css?v=5" />
+    <link rel="stylesheet" href="/tactical/direction-picker.css?v=4" />
+    <link rel="stylesheet" href="/tactical/chain-board.css?v=5" data-layout="--layout-chain-board" />
+    <link rel="stylesheet" href="/tactical/chain-response.css?v=8" data-layout="--layout-response" />
+    <link rel="stylesheet" href="/tactical/chain-result.css?v=2" data-layout="--layout-chain-result" />
+    <link rel="stylesheet" href="/tactical/turn-bar.css?v=9" data-layout="--layout-turn-bar" />
+    <link rel="stylesheet" href="/tactical/tactical-peek.css?v=5" data-layout="--layout-peek" />
+    <link rel="stylesheet" href="/tactical/unit-details.css?v=7" data-layout="--layout-details" />
+    <link rel="stylesheet" href="/tactical/selection-tools.css?v=7" />
+    <link rel="stylesheet" href="/tactical/action-aim.css?v=2" />
+    <link rel="stylesheet" href="/tactical/choice-info.css?v=3" />
+    <link rel="stylesheet" href="/core/connection.css?v=2" />
+    <link rel="stylesheet" href="/tactical/battle-controls.css?v=1" />
   </head>
   <!-- 哪一屏该显示，要等 /api/auth/me 回来才知道。在那之前先什么都不显示，
        否则标记里默认可见的那一屏会先闪出来，再被换掉。 -->
@@ -80,54 +102,32 @@
               </div>
             </section>
 
-            <!-- 只有一个动作，标题由页头承担，这里不再重复一遍。 -->
-            <section id="quick-start-panel" class="flow-panel hidden">
-              <div class="flow-option">
-                <div class="flow-option__text">
-                  <p id="tutorial-resume-note">固定阵容和地图，依次练习选中、移动、普攻、技能、连锁响应和结束回合。</p>
-                </div>
-                <div class="flow-option__form">
-                  <button id="resume-tutorial" class="primary hidden" type="button">继续未完成教学</button>
-                  <button id="start-tutorial" class="primary" type="button">进入新手教学</button>
-                </div>
-              </div>
-            </section>
+            <section id="quick-start-panel" class="flow-panel hidden" aria-label="训练与查询"></section>
             <section id="settings-panel" class="flow-panel settings-panel hidden" aria-labelledby="settings-title">
               <h3 id="settings-title" class="visually-hidden">设置</h3>
+              <div class="settings-row">
+                <span class="settings-row__label">新手教学</span>
+                <label class="academy-hint-switch"><input id="settings-coach" type="checkbox" />首次遇到战斗机制时显示提示</label>
+              </div>
+              <div class="settings-row">
+                <label class="settings-row__label" for="settings-advice">手动对战 · 武将提示</label>
+                <select id="settings-advice">
+                  <option value="auto">常驻 · 随战况更新</option>
+                  <option value="inspect">仅查看武将时</option>
+                  <option value="off">关闭</option>
+                </select>
+              </div>
               <div class="settings-row">
                 <span class="settings-row__label">本机偏好</span>
                 <div class="settings-seg">
                   <button type="button" class="ghost" id="settings-sound">声音</button>
                   <button type="button" class="ghost" id="settings-motion">动态效果</button>
+                  <button type="button" class="ghost" id="settings-speed" title="切换战斗动画速度">动画 1×</button>
                   <button type="button" class="ghost" id="settings-contrast">色弱高对比</button>
                 </div>
               </div>
-              <p class="settings-row__hint">以下 AI 和录像设置仅用于本账号新建的房间。已创建或加入的房间沿用原设置。</p>
-              <div class="settings-row">
-                <span class="settings-row__label">本场回看</span>
-                <div id="settings-replay" class="settings-seg" role="group" aria-label="本场回看"></div>
-              </div>
-              <div class="settings-row">
-                <div class="settings-row__text">
-                  <span class="settings-row__label">自走棋本场回看</span>
-                  <p class="settings-row__hint">默认关闭。上方选择「关闭」时，自走棋也不录像。离开或开始下一场即释放录像，不保存文件。完整回看会增加战斗中的内存和计算负担。</p>
-                </div>
-                <div id="settings-chess-replay" class="settings-seg" role="group" aria-label="自走棋录像"></div>
-              </div>
-              <div class="settings-row">
-                <div class="settings-row__text">
-                  <span class="settings-row__label">AI 决策</span>
-                  <p class="settings-row__hint">完整沿用原来的评分。简化按固定顺序挑一步。倾向先决定想做什么，再收成一步合法行动。模型按当前这个武将读取已经训好的网络，在合法行动里排序。没有这个武将的网络时，用回完整 AI。步兵、弓兵、守备兵仍走原来的军队算法。</p>
-                </div>
-                <div id="settings-ai" class="settings-seg" role="group" aria-label="AI 决策"></div>
-              </div>
-              <p id="settings-message" class="meta-note"></p>
             </section>
             <section id="library-panel" class="library-panel flow-panel hidden">
-              <aside class="library-nav" aria-label="数据库">
-                <button id="library-tab-heroes" class="library-nav__item is-on" type="button">武将列表</button>
-                <button id="library-tab-replays" class="library-nav__item" type="button">战绩</button>
-              </aside>
               <div class="library-main">
                 <div id="library-heroes" class="library-heroes">
                   <div class="library-toolbar">
@@ -162,24 +162,6 @@
                   </div>
                   <div id="library-hero-list" class="library-hero-list"></div>
                   <article id="library-hero-detail" class="library-hero-detail"></article>
-                </div>
-                <div id="recent-matches-panel" class="library-replays recent-matches-panel hidden">
-              <!-- 标题由页头承担。这一层只留操作与一条补充说明的悬浮提示。 -->
-              <div class="section-head recent-matches-head">
-                <h3 id="recent-matches-title" class="visually-hidden">最近战绩与回放</h3>
-                <button type="button" class="hint" aria-label="战绩说明">i<span class="hint__bubble">这里保留比赛结果；逐步回看只在当前房间可用。</span></button>
-                <button id="refresh-recent-matches" class="ghost" type="button">刷新战绩</button>
-              </div>
-              <div id="recent-matches-message" class="meta-note"></div>
-              <div id="recent-matches-list" class="recent-matches-list"></div>
-              <section id="mastery-overview" class="mastery-overview" aria-labelledby="mastery-overview-title">
-                <div class="mastery-overview-head">
-                  <h4 id="mastery-overview-title">武将熟练度</h4>
-                  <span id="mastery-summary" class="meta-note">正在读取熟练度...</span>
-                </div>
-                <div id="mastery-next-goal" class="mastery-next-goal"></div>
-                <div id="mastery-hero-list" class="mastery-hero-list"></div>
-              </section>
                 </div>
               </div>
             </section>
@@ -265,12 +247,16 @@
                   <strong id="room-random-size-label" class="room-setup__value">1</strong>
                 </span>
                 <span id="room-hero-limit-fact" class="room-setup__fact hidden">
-                  <span class="room-setup__label">武将上限</span>
+                  <span id="room-hero-limit-caption" class="room-setup__label">武将上限</span>
                   <strong id="room-hero-limit-label" class="room-setup__value">5</strong>
                 </span>
                 <span class="room-setup__fact">
-                  <span id="room-time-fact-label" class="room-setup__label">回合时限</span>
+                  <span id="room-time-fact-label" class="room-setup__label">操作时限</span>
                   <strong id="room-turn-timeout-label" class="room-setup__value">无限</strong>
+                </span>
+                <span id="room-round-fact" class="room-setup__fact hidden">
+                  <span class="room-setup__label">对局上限</span>
+                  <strong id="room-round-limit" class="room-setup__value"></strong>
                 </span>
                 <span class="room-setup__fact">
                   <span class="room-setup__label">战场大小</span>
@@ -378,14 +364,29 @@
 
           <div class="battle-field">
             <div class="battle-hud">
+              <nav id="turn-bar" aria-label="回合顺序" hidden>
+                <div class="turn-round">
+                  <strong id="turn-number"></strong>
+                  <small id="turn-remaining" hidden></small>
+                  <small id="turn-phase" role="status"></small>
+                  <small id="turn-clock" aria-hidden="true"></small>
+                </div>
+                <div id="turn-track"></div>
+                <button type="button" id="turn-expand" aria-label="查看完整回合顺序" aria-expanded="false" aria-controls="turn-order">
+                  <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 4h2m2 0h10M2 9h2m2 0h8M2 14h2m2 0h6"/></svg>
+                  <span>顺序</span>
+                </button>
+                <div id="turn-order" hidden>
+                  <div class="turn-order-head"><strong>预计行动顺序</strong><small id="turn-limit"></small></div>
+                  <p id="turn-round-rule" hidden></p>
+                  <div id="turn-list"></div>
+                  <small>点击武将查看详情 · 顺序随战况更新</small>
+                </div>
+              </nav>
               <div class="battle-hud__lead">
                 <div class="unit-strip-block">
                   <span id="unit-strip-label" class="unit-strip-label hidden">当前操作武将</span>
                   <div id="unit-strip" class="unit-strip"></div>
-                </div>
-                <div class="battle-hud__targets">
-                  <button id="complete-targeting" class="primary hidden">完成选择</button>
-                  <button id="cancel-targeting" class="ghost hidden">取消选择</button>
                 </div>
               </div>
               <div id="battle-chain-bar" class="battle-chain-bar hidden" role="status">
@@ -395,7 +396,6 @@
               <div class="battle-hud__actions">
                 <div id="battle-turn-banner" class="battle-turn-banner hidden" role="status" aria-live="polite"></div>
                 <div id="battle-turn-timer" class="battle-turn-timer hidden" role="timer" aria-live="polite"></div>
-                <button id="skip-chain" class="ghost hidden">放弃连锁</button>
                 <section id="bp-battle-mode" class="bp-battle-mode hidden" aria-label="本局特殊模式"></section>
                 <button id="end-turn" class="primary">结束回合</button>
                 <button id="toggle-battle-console" type="button" class="ghost" aria-expanded="false" title="展开控制">展开控制</button>
@@ -403,6 +403,9 @@
             </div>
 
             <div class="battle-canvas">
+              <div id="practice-guide" hidden></div>
+              <section id="lesson-guide" class="tutorial-guide hidden" aria-label="教学目标"></section>
+              <section id="lesson-results" class="hidden" aria-label="练习结果"></section>
               <section id="tutorial-guide" class="tutorial-guide hidden" aria-live="polite">
                 <div class="tutorial-progress"><span id="tutorial-step-count">步骤 1/7</span><span id="tutorial-objective">目标：完成第一次教学战</span></div>
                 <h3 id="tutorial-title">选中你的武将</h3>
@@ -422,20 +425,34 @@
               <div id="battle-announcer" class="visually-hidden" role="status" aria-live="assertive" aria-atomic="true"></div>
               <div id="battle-stage-row" class="battle-stage-row">
                 <div id="board-stage" class="board-stage">
+                  <div id="turn-advice" hidden></div>
                   <div id="board-world" class="board-world">
                     <div id="board" class="board"></div>
                     <div id="board-pieces" class="board-pieces"></div>
                   </div>
                   <div id="battle-vfx" class="battle-vfx"></div>
                   <div id="battle-readouts" class="combat-readouts" aria-hidden="true"></div>
+                  <div id="chain-playback" class="chain-playback" role="status" hidden></div>
                   <div id="action-wheel" class="action-wheel"></div>
                   <div id="attack-focus" aria-hidden="true" hidden></div>
                   <div id="attack-preview" role="status" aria-live="polite" aria-atomic="true" hidden>
                     <div class="attack-preview__head"><span></span><strong></strong><small></small></div>
+                    <div class="attack-preview__stats"></div>
+                    <div class="attack-preview__status"></div>
                     <div class="attack-preview__values"><b></b><span></span></div>
                     <div class="attack-preview__note"></div>
                   </div>
                   <div id="board-alert" class="board-alert board-hint hidden"></div>
+                  <div id="selection-tools" role="group" aria-label="当前选择" hidden>
+                    <span id="selection-outcome" hidden></span>
+                    <span id="selection-note" role="status"></span>
+                    <button type="button" id="selection-mode" hidden></button>
+                    <button type="button" id="selection-cycle" hidden></button>
+                    <button type="button" id="switch-action" aria-controls="action-wheel" aria-expanded="false" aria-keyshortcuts="Q" title="切换行动 (Q)" hidden>换招</button>
+                    <button type="button" id="selection-undo" hidden>撤回</button>
+                    <button type="button" id="complete-targeting" class="primary hidden" aria-keyshortcuts="Enter">完成选择</button>
+                    <button type="button" id="cancel-targeting" class="ghost hidden" aria-keyshortcuts="Escape" title="取消选择 (Esc)">取消选择</button>
+                  </div>
                   <div id="game-over-overlay" class="game-over-overlay hidden">
                     <div class="game-over-card">
                       <div class="game-over-card__head">
@@ -448,6 +465,7 @@
                             <strong id="postgame-reason">胜负原因待生成</strong>
                             <span id="postgame-meta"></span>
                           </div>
+                          <div id="postgame-chain" hidden></div>
                           <div id="postgame-team-stats" class="postgame-team-stats"></div>
                           <article id="postgame-mvp" class="postgame-mvp"></article>
                         </div>
@@ -485,11 +503,40 @@
                     </div>
                   </div>
                 </div>
+                <section id="chain-response" aria-label="连锁响应" hidden>
+                  <header class="cr-head">
+                    <div class="cr-turn" role="status"></div>
+                    <div class="cr-threat"></div>
+                  </header>
+                  <div class="cr-scroll">
+                    <div class="cr-targets" hidden>
+                      <label hidden>查看目标<select aria-label="查看本段受影响单位"></select></label>
+                      <button type="button" class="cr-target-summary" aria-controls="chain-unit-details" aria-expanded="false"></button>
+                    </div>
+                    <div class="cr-source"></div>
+                    <div class="cr-actor"></div>
+                    <div class="cr-options" role="group" aria-label="可选响应"></div>
+                    <div class="cr-order" id="chain-order"></div>
+                  </div>
+                  <footer>
+                    <button type="button" class="cr-sequence" aria-expanded="false" aria-controls="chain-order"></button>
+                    <div class="cr-hint" role="status"></div>
+                    <div class="cr-actions">
+                      <button id="skip-chain" type="button" class="ghost hidden">本次不响应</button>
+                      <button type="button" id="chain-confirm" disabled>确认响应</button>
+                    </div>
+                  </footer>
+                  <div class="cr-reader" hidden>
+                    <button type="button" class="cr-back">‹ 返回连锁</button>
+                    <div id="chain-unit-details"></div>
+                  </div>
+                </section>
               </div>
 
               <aside id="battle-right-rail" class="battle-dock is-collapsed" aria-label="战场信息">
                 <nav class="battle-dock__tabs" role="tablist">
-                  <button type="button" class="battle-dock__tab is-active" data-battle-tab="info" role="tab" aria-selected="true">信息</button>
+                  <button type="button" class="battle-dock__tab is-active" data-battle-tab="info" role="tab" aria-selected="true">详情</button>
+                  <button type="button" class="battle-dock__tab" data-unit-overview aria-expanded="false" title="全场状态（按住 V 快速查看）">状态</button>
                   <button type="button" class="battle-dock__tab" data-battle-tab="field" role="tab" aria-selected="false">战场</button>
                   <button type="button" class="battle-dock__tab" data-battle-tab="queue" role="tab" aria-selected="false">行动</button>
                   <button type="button" class="battle-dock__tab hidden" data-battle-tab="army" role="tab" aria-selected="false">军队</button>
@@ -499,7 +546,7 @@
                 </nav>
                 <div class="battle-dock__body">
                   <div id="battle-left-rail" class="battle-dock__page" data-battle-page="info">
-                    <div id="battle-connection-summary" class="battle-connection-summary hidden" role="status" aria-live="polite"></div>
+                    <button type="button" id="close-unit-details" class="ghost">收起详情</button>
                     <div id="selected-card" class="selected-card"></div>
                   </div>
                   <div class="battle-dock__page hidden" data-battle-page="field">
@@ -515,15 +562,19 @@
                     <div id="army-order-panel" class="army-order-panel" aria-label="军队指令"></div>
                   </div>
                   <div class="battle-dock__page hidden" data-battle-page="log">
+                    <div id="recent-actions" aria-label="最近行动" hidden></div>
+                    <div id="chain-last-result" hidden></div>
                     <div id="logs" class="logs"></div>
                   </div>
                   <div class="battle-dock__page hidden" data-battle-page="more">
+                    <div id="battle-connection-summary" class="battle-connection-summary hidden" role="status" aria-live="polite"></div>
                     <div id="battle-team-legend" class="legend" aria-label="阵营与玩家"></div>
                     <div class="battle-accessibility-toolbar" aria-label="战斗反馈与无障碍设置">
                       <button id="toggle-battle-sound" class="ghost" type="button" aria-pressed="false">声音：关</button>
                       <button id="toggle-colorblind-mode" class="ghost" type="button" aria-pressed="false">色弱高对比：关</button>
                       <button id="toggle-combat-feed" class="ghost" type="button" aria-pressed="true">行动记录：开</button>
                       <button id="toggle-reduced-motion" class="ghost" type="button" aria-pressed="false">动态：跟随系统</button>
+                      <button id="toggle-battle-speed" class="ghost" type="button" title="切换战斗动画速度">动画 1×</button>
                       <button id="open-keyboard-help" class="ghost" type="button" aria-haspopup="dialog">键盘帮助</button>
                     </div>
                     <section id="ai-takeover-panel" class="ai-takeover-panel hidden">
@@ -570,6 +621,10 @@
         <p id="keyboard-help-description" class="meta-note">焦点会停留在此窗口中；按 Esc 可关闭并返回原来的控件。</p>
         <dl>
           <div><dt><kbd>?</kbd></dt><dd>打开或关闭这份键盘帮助</dd></div>
+          <div><dt>按住 <kbd>V</kbd></dt><dd>查看全场状态，松开返回。按 Esc 可先收起状态详情。</dd></div>
+          <div><dt>查看武将</dt><dd>点击回合条上的武将或右键点击棋子。选目标时用 Alt + 右键查看棋子。</dd></div>
+          <div><dt>右键</dt><dd>在棋盘上撤回一步。选区内拖动可整体平移，松手后仍可修改。</dd></div>
+          <div><dt><kbd>Q</kbd></dt><dd>选目标时切换行动，收起菜单会保留之前的选择。</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>取消当前选取；帮助打开时先关闭帮助</dd></div>
           <div><dt><kbd>Enter</kbd></dt><dd>完成当前多目标或路径选择</dd></div>
           <div><dt><kbd>E</kbd></dt><dd>当前允许时结束回合</dd></div>
@@ -596,9 +651,17 @@
             <span class="field__label">席位数</span>
             <input id="room-seat-count-input" class="input" type="number" min="2" max="4" step="1" value="2" />
           </label>
-          <label id="random-roster-size-control" class="field hidden" for="random-roster-size-input">
+          <label id="classic-team-size-control" class="field setup-span hidden" for="classic-team-size-select">
+            <span class="field__label">武将分配</span>
+            <select id="classic-team-size-select" class="select" aria-describedby="classic-team-size-hint">
+              <option value="0">自动 · 按席位均分</option>
+            </select>
+            <span id="classic-team-size-hint" class="field__hint"></span>
+          </label>
+          <label id="random-roster-size-control" class="field setup-span hidden" for="random-roster-size-input">
             <span class="field__label">每队随机武将数</span>
-            <input id="random-roster-size-input" class="input" type="number" min="1" step="1" value="1" />
+            <input id="random-roster-size-input" class="input" type="number" min="1" step="1" value="1" aria-describedby="random-roster-size-hint" />
+            <span id="random-roster-size-hint" class="field__hint"></span>
           </label>
           </div>
           <section id="setup-block-bp" class="setup-block hidden">
@@ -686,7 +749,7 @@
             </select>
           </label>
           <label class="field" for="room-turn-timeout-select">
-            <span class="field__label">回合时限</span>
+            <span class="field__label">操作时限</span>
             <select id="room-turn-timeout-select" class="select">
               <option value="0" selected>无限</option>
               <option value="30">30 秒</option>
@@ -722,6 +785,10 @@
           <div class="field">
             <span class="field__label" id="auto-configure-method-label">分配方式</span>
             <div class="choice-toggle" role="radiogroup" aria-labelledby="auto-configure-method-label">
+              <label id="auto-configure-team-option" class="choice-toggle__option hidden">
+                <input id="auto-configure-method-team" type="radio" name="auto-configure-method" value="team" />
+                <span>按名额补齐</span>
+              </label>
               <label class="choice-toggle__option">
                 <input id="auto-configure-method-count" type="radio" name="auto-configure-method" value="count" />
                 <span>按数量</span>
@@ -732,21 +799,22 @@
               </label>
             </div>
           </div>
+          <p id="auto-configure-team-hint" class="field__hint hidden">保留已选武将，只补齐各席空缺。</p>
           <label id="auto-configure-count-control" class="field" for="auto-configure-count-input">
             <span class="field__label">武将数量</span>
             <input id="auto-configure-count-input" class="input" type="number" min="1" max="12" step="1" value="3" />
-            <span class="field__hint">每个席位随机分配这么多名武将。默认 3，范围 1–12。</span>
+            <span id="auto-configure-count-hint" class="field__hint">按数量重新随机分配每席阵容，会替换已选武将。</span>
           </label>
           <label id="auto-configure-points-control" class="field hidden" for="auto-configure-points-input">
             <span class="field__label">点数</span>
             <input id="auto-configure-points-input" class="input" type="number" min="10" max="50" step="1" value="15" />
-            <span class="field__hint">所选武将的等级之和不超过这个点数。默认 15，范围 10–50。</span>
+            <span class="field__hint">按等级总和上限重新随机分配，会替换已选武将。范围 10–50。</span>
           </label>
           <label class="field field--switch" for="auto-configure-allow-duplicates">
             <span class="field__label">允许重复武将</span>
             <input id="auto-configure-allow-duplicates" type="checkbox" />
           </label>
-          <p class="field__hint">空席位会改成 AI。随机选人模式下只填席位，不改阵容。</p>
+          <p id="auto-configure-seat-hint" class="field__hint">空席位会改成 AI。</p>
         </div>
         <div class="modal-card__actions">
           <button id="auto-configure-cancel" class="ghost" type="button">取消</button>
@@ -796,6 +864,36 @@
     <!-- 用户信息。既是首次登录时设昵称的那一步，也是之后从账号菜单进来查看与
          修改账号的地方——两者是同一件事的两个时机，不必是两个弹窗。改密码等
          后续项会加在昵称下面。 -->
+    <dialog id="player-profile" class="player-profile" aria-labelledby="pp-title">
+      <header class="pp-head">
+        <div class="pp-seal" aria-hidden="true"></div>
+        <div class="pp-identity">
+          <h2 id="pp-title">个人主页</h2>
+          <strong class="pp-username"></strong>
+        </div>
+        <button type="button" class="pp-quiet" data-pp-action="edit">修改昵称</button>
+        <button type="button" class="pp-quiet" data-pp-action="refresh">刷新</button>
+        <button type="button" aria-label="关闭个人主页" class="pp-close" data-pp-action="close" autofocus>×</button>
+      </header>
+      <div class="pp-nav">
+        <nav aria-label="个人主页栏目">
+          <button type="button" data-pp-tab="overview">战绩总览</button>
+          <button type="button" data-pp-tab="heroes">我的武将</button>
+          <button type="button" data-pp-tab="matches">对局记录</button>
+          <button type="button" data-pp-tab="friends">好友</button>
+        </nav>
+        <div class="pp-filters">
+          <select aria-label="对局模式" data-pp-filter="mode">
+            <option value="all">全部模式</option><option value="classic">标准对局</option>
+            <option value="random">随机选人</option><option value="bp">BP 模式</option>
+          </select>
+          <select aria-label="统计时段" data-pp-filter="days">
+            <option value="0">全部时间</option><option value="30">近 30 天</option><option value="7">近 7 天</option>
+          </select>
+        </div>
+      </div>
+      <div class="pp-content"></div>
+    </dialog>
     <div id="profile-modal" class="profile-modal hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="profile-modal-title" aria-describedby="profile-modal-text">
       <div class="profile-modal-card">
         <h2 id="profile-modal-title">用户信息</h2>
@@ -815,9 +913,10 @@
       </div>
     </div>
 
-    <script src="/platform/home-ui.js?v=r14" defer></script>
-    <script src="/tactical/replay-ui.js?v=r14" defer></script>
-    <script src="/tactical/battle-feedback.js?v=r16" defer></script>
-    <script type="module" src="/app.js?v=r123"></script>
+    <div id="round-rule-tooltip" role="tooltip" hidden></div>
+    <script src="/platform/home-ui.js?v=r17" defer></script>
+    <script src="/tactical/replay-ui.js?v=r16" defer></script>
+    <script src="/tactical/battle-feedback.js?v=r17" defer></script>
+    <script type="module" src="/app.js?v=r173"></script>
   </body>
 </html>

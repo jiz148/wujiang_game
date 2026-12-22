@@ -8,6 +8,7 @@ from wujiang.bridge.battle_bridge import recover_strategy_battle_room
 from wujiang.bridge.battle_bridge import require_strategy_room_mutation_allowed
 from wujiang.bridge.battle_bridge import room_state_with_strategy_sync
 from wujiang.bridge.battle_bridge import strategy_room_token_for_user
+from wujiang.platform.app_settings import RoomSettings
 from wujiang.platform.auth import AuthError
 from wujiang.platform.http.runtime import auth_error_response
 from wujiang.platform.http.runtime import auth_token_from_request
@@ -39,7 +40,7 @@ from wujiang.strategic import campaign_runtime
 @get("/api/heroes")
 def get_heroes(ctx: RequestContext) -> None:
     handler = ctx.handler
-    heroes = list_heroes()
+    heroes = list_heroes(with_trait_sources=True)
     json_response(
         handler,
         HTTPStatus.OK,
@@ -64,6 +65,28 @@ def get_matches_recent(ctx: RequestContext) -> None:
         return
     json_response(handler, HTTPStatus.OK, {"matches": matches})
     return
+
+
+@get("/api/matches/profile")
+def get_match_profile(ctx: RequestContext) -> None:
+    try:
+        user = authenticated_user_from_request(ctx.handler, query=ctx.query)
+        profile = runtime.MATCH_HISTORY_STORE.profile(
+            user.user_id,
+            mode=ctx.query_value("mode", "all"),
+            days=ctx.query_value("days", "0"),
+            hero=ctx.query_value("hero"),
+            result=ctx.query_value("result", "all"),
+            page=ctx.query_value("page", "1"),
+            page_size=ctx.query_value("page_size", "10"),
+        )
+    except AuthError as exc:
+        auth_error_response(ctx.handler, exc)
+        return
+    except MatchHistoryError as exc:
+        json_response(ctx.handler, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        return
+    json_response(ctx.handler, HTTPStatus.OK, profile)
 
 
 @get("/api/progression/overview")
@@ -170,6 +193,12 @@ def get_rooms_state(ctx: RequestContext) -> None:
                 },
             )
             return
+    if room.experience_kind in ("practice", "tutorial") and (
+        not room.seat_for_token(player_token)
+        or (auth_user is not None and room.owner_user_id != auth_user.user_id)
+    ):
+        json_response(handler, HTTPStatus.NOT_FOUND, {"error": "练习房间不存在。"})
+        return
     if auth_user is not None and room.mode in {"bp", "autochess"} and not is_campaign_launch(room):
         restored_token = room.resume_player_token(auth_user.user_id, player_token)
         if restored_token and restored_token != player_token:
@@ -231,6 +260,7 @@ def post_new_game(ctx: RequestContext) -> None:
         return
     try:
         SESSION.battle = create_battle(str(hero1), str(hero2))
+        SESSION.battle.use_skirmish_round_limit()
     except KeyError as exc:
         json_response(handler, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         return
@@ -267,7 +297,7 @@ def post_rooms_create(ctx: RequestContext) -> None:
             str(player_name),
             str(room_mode or DEFAULT_ROOM_MODE),
             account_user_id=auth_user.user_id,
-            room_settings=runtime.AUTH_STORE.room_settings(auth_user.user_id),
+            room_settings=RoomSettings.player_defaults(),
         )
     except AuthError as exc:
         auth_error_response(handler, exc)
@@ -289,31 +319,62 @@ def post_rooms_tutorial_start(ctx: RequestContext) -> None:
     auth_user = ctx.auth_user
     assert auth_user is not None
     player_name = payload.get("player_name") or auth_user.username
+    lesson_id = str(payload.get("lesson_id") or "")
+    practice = lesson_id == "practice"
+    room = None
     try:
         room, player_id, player_token = ROOMS.create_room(
             str(player_name),
             "classic",
             account_user_id=auth_user.user_id,
-            room_settings=runtime.AUTH_STORE.room_settings(auth_user.user_id),
+            room_settings=RoomSettings.player_defaults(),
+            experience_kind="practice" if practice else "tutorial",
         )
-        room.experience_kind = "tutorial"
         room.launch_context = make_launch_context("tutorial")
-        room.select_hero(player_token, "fire_funeral", 1, seat_id=1)
-        room.set_seat_controller(player_token, 2, "ai")
-        room.select_hero(player_token, "ellie", 1, seat_id=2)
-        room.start_battle(player_token)
-        room.configure_tutorial()
+        if practice:
+            from .rooms.tutorial_practice import start_practice
+            start_practice(room, player_token, payload)
+        elif lesson_id:
+            room.start_tutorial_lesson(player_token, lesson_id)
+        else:
+            room.select_hero(player_token, "fire_funeral", 1, seat_id=1)
+            room.set_seat_controller(player_token, 2, "ai")
+            room.select_hero(player_token, "ellie", 1, seat_id=2)
+            room.start_battle(player_token)
+            room.configure_tutorial()
     except AuthError as exc:
         auth_error_response(handler, exc)
         return
-    except RoomError as exc:
+    except (RoomError, ActionError) as exc:
+        if room is not None:
+            ROOMS.discard_room(room.room_id)
         json_response(handler, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         return
-    response = room.serialize_state(player_token, base_url=request_base_url(handler))
+    response = room.serialize_state(player_token, base_url=request_base_url(handler), advance_due=False)
+    ROOMS.retire_training_rooms(room, auth_user.user_id)
     response["player_token"] = player_token
     response["joined_player_id"] = player_id
     json_response(handler, HTTPStatus.OK, response)
     return
+
+
+@post("/api/rooms/practice")
+def post_rooms_practice(ctx: RequestContext) -> None:
+    from .rooms.tutorial_practice import practice_command
+    token = str(ctx.payload.get("player_token") or "")
+    try:
+        room = ROOMS.get_room(str(ctx.payload.get("room_id") or ""))
+        with room._lock:
+            if room.experience_kind != "practice":
+                raise RoomError("这不是自由练习。")
+            if room.require_host(token).account_user_id != ctx.auth_user.user_id:
+                raise RoomError("只能操作自己的练习。")
+            practice_command(room, token, ctx.payload)
+            response = room.serialize_state(token, base_url=request_base_url(ctx.handler), advance_due=False)
+    except (RoomError, ActionError) as exc:
+        json_response(ctx.handler, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        return
+    json_response(ctx.handler, HTTPStatus.OK, response)
 
 
 @post("/api/rooms/quick-ai-start")
@@ -333,7 +394,7 @@ def post_rooms_quick_ai_start(ctx: RequestContext) -> None:
             start_immediately=True,
             ai_difficulty=str(config["ai_difficulty"]),
             host_account_user_id=auth_user.user_id,
-            room_settings=runtime.AUTH_STORE.room_settings(auth_user.user_id),
+            room_settings=RoomSettings.player_defaults(),
         )
         room.experience_kind = "quick_ai"
         room.launch_context = make_launch_context("quick_ai")
@@ -555,7 +616,7 @@ def post_rooms_set_seat_count(ctx: RequestContext) -> None:
     seat_count = payload.get("seat_count", 2)
     try:
         room = ROOMS.get_room(str(room_id))
-        room.set_seat_count(str(player_token or ""), seat_count)
+        room.set_seat_count(str(player_token or ""), seat_count, random_roster_size=payload.get("random_roster_size"))
     except RoomError as exc:
         room = None
         try:
@@ -803,7 +864,7 @@ def _post_bp_room_action(ctx: RequestContext, action: str) -> None:
         elif action == "captain":
             room.set_bp_captain(token, payload.get("team_id"), payload.get("seat_id"))
         elif action == "choose":
-            room.bp_choose(token, str(payload.get("hero_code") or ""))
+            room.bp_choose(token, str(payload.get("hero_code") or ""), expected_step=payload)
         elif action == "open-assign":
             room.open_bp_assign(token)
         elif action == "team-ai":
@@ -964,7 +1025,8 @@ def post_rooms_set_hero_limit(ctx: RequestContext) -> None:
     hero_limit = payload.get("hero_limit", 0)
     try:
         room = ROOMS.get_room(str(room_id))
-        room.set_hero_limit(str(player_token or ""), hero_limit)
+        room.set_hero_limit(str(player_token or ""), hero_limit,
+                            classic_team_size=payload.get("classic_team_size"))
     except RoomError as exc:
         room = None
         try:

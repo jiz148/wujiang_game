@@ -8,6 +8,8 @@ from wujiang.platform.match_history import MatchHistoryError
 from wujiang.platform.http import runtime
 
 def record_finished_room_history(room) -> bool:
+    if getattr(room, "experience_kind", None) in ("tutorial", "practice"):
+        return False
     if getattr(room, "status", None) != "finished" or getattr(room, "battle", None) is None:
         return False
     room._finish_replay()

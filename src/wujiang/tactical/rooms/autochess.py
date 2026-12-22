@@ -13,6 +13,7 @@ from typing import Any
 
 from wujiang.platform.app_settings import RoomSettings
 from wujiang.tactical.engine.core import Battle, Position
+from wujiang.tactical.engine.status_presentation import public_unit_status_effects
 from wujiang.tactical.heroes.hero_kit import hero_kit_for
 from wujiang.tactical.heroes.registry import (
     create_hero, entry_footprint_offsets, interleaved_classic_turn_order,
@@ -78,7 +79,7 @@ def _error(message: str) -> None:
 
 @lru_cache(maxsize=1)
 def hero_catalog() -> dict[str, dict[str, Any]]:
-    return {str(hero["code"]): hero for hero in list_heroes()}
+    return {str(hero["code"]): hero for hero in list_heroes(with_trait_sources=True)}
 
 
 @lru_cache(maxsize=None)
@@ -156,10 +157,14 @@ def battle_observer_snapshot(battle: Battle) -> dict[str, Any]:
     rounds_remaining = (max(0, round_limit - battle.round_number + 1)
                         if round_limit and battle.winner is None else 0)
     units = []
+    # Passive equipment and synergies already have their own public summaries.
+    # Keep the effects they trigger, with the same filter for legacy tooltips.
+    passive_types = (SynergyStatus, EquipmentStatus)
     known_units = {unit.unit_id: unit for unit in [*battle.all_units(), *battle.destroyed_units]}
     for unit in battle.all_units():
         if not unit.alive or unit.position is None or unit.banished:
             continue
+        shields = unit.total_shields()
         units.append({"id": unit.unit_id, "name": unit.name, "player_id": unit.player_id,
                       "hero_code": str(getattr(unit, "hero_code", "") or ""),
                       "position": unit.position.to_dict(), "alive": True, "banished": False,
@@ -168,15 +173,16 @@ def battle_observer_snapshot(battle: Battle) -> dict[str, Any]:
                       "mana": unit.current_mana, "max_mana": unit.max_mana(),
                       "unbounded_mana": bool(unit.allow_unbounded_mana),
                       "stats": {key: unit.stat(key) for key in STATS},
-                      "statuses": [status.description or status.name for status in unit.statuses
-                                   if not isinstance(status, (SynergyStatus, EquipmentStatus))][-8:],
+                      "statuses": [getattr(status, "public_status_description", "") or status.description or status.name
+                                   for status in unit.statuses
+                                   if not isinstance(status, passive_types) and not getattr(status, "hidden", False)][-8:],
                       "restrictions": [label for active, label in (
                           (unit.cannot_move, "无法移动"), (unit.cannot_attack, "无法普攻"),
                           (unit.cannot_use_skills, "无法施法"), (unit.cannot_heal, "无法治疗"),
                           (unit.cannot_be_targeted, "无法成为目标"),
                           (unit.magic_immunity, "魔法免疫"),
                           (getattr(unit, "physical_immunity", False), "物理免疫"),
-                          (unit.total_shields() > 0, f"护盾 {unit.total_shields()}"),
+                          (shields > 0, f"护盾 {shields}"),
                           (unit.dodge_charges > 0, f"闪避次数 {unit.dodge_charges}")) if active],
                       "is_mount": unit.is_mount,
                       "is_summon": unit.is_summon,
@@ -185,6 +191,13 @@ def battle_observer_snapshot(battle: Battle) -> dict[str, Any]:
                       "chess_upgrades": {key: int(value) for key, value in dict(getattr(unit, "chess_upgrades", {}) or {}).items()},
                       "synergy_lines": [status.description for status in unit.statuses
                                        if isinstance(status, SynergyStatus) and status.tier]})
+        effects = public_unit_status_effects(unit, battle, exclude_types=passive_types)
+        if effects:
+            units[-1]["status_effects"] = effects
+        if shields > 0:
+            units[-1]["total_shields"] = shields
+        if unit.dodge_charges > 0:
+            units[-1]["dodge_charges"] = unit.dodge_charges
     actions = []
     for event in battle.visual_events[-24:]:
         item = event.to_public_dict()
@@ -200,7 +213,8 @@ def battle_observer_snapshot(battle: Battle) -> dict[str, Any]:
         "initial_hero_count": int(getattr(battle, "chess_starting_hero_count", 0) or 0),
         "winner": battle.winner,
         "units": units, "logs": battle.logs[-80:], "actions": actions,
-        "field_effects": [effect.to_public_dict(battle) for effect in battle.field_effects],
+        "field_effects": [effect.to_public_dict(battle) for effect in battle.field_effects
+                          if not getattr(effect, "hidden", False)],
         "visual_events": [event.to_public_dict() for event in battle.visual_events[-24:]],
     }
     # The viewer can anchor a final delta to a previously visible body.

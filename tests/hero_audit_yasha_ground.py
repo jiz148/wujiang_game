@@ -11,13 +11,13 @@ class YashaGroundChoices(YashaNativeChoices):
                                         (decoy, 1, 4), (melee, 3, 3), (reserve, 14, 10)],
                                        (rider, first, second, decoy, melee, reserve, ally))
         for target in (first, second):
-            target.current_hp, target.current_mana, target.base_stats.defense = 0.5, 0, 5
-        melee.current_hp, melee.current_mana, melee.base_stats.defense = 0.5, 0, 4
+            target.current_hp, target.current_mana, target.base_stats.defense = 0.5, 0, 4
+        melee.current_hp, melee.current_mana, melee.base_stats.defense = 0.5, 0, 3
         melee.magic_immunity = True
         decoy.current_hp, decoy.current_mana, decoy.physical_immunity = 1, 0, True
         ally.current_hp, ally.current_mana = 0.5, 0
         self.assertFalse(board.unit_in_weather('大海', ship))
-        self.assertEqual((ship.stat('attack'), ship.stat('speed'), len(board.all_units())), (5, 3, 30))
+        self.assertEqual((ship.stat('attack'), ship.stat('speed'), len(board.all_units())), (4, 3, 30))
         self.assertIn(melee.unit_id, board.basic_attack_target_ids_for_payload(rider))
         shot = self.cannon(ship, 8, 4)
         rush = self.rush(ship, 1, 4)

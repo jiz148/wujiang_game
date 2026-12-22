@@ -16,6 +16,8 @@ from wujiang.tactical.engine.core import StatusEffect
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.engine.core import Unit
 from wujiang.tactical.heroes.base import AbstractHero
+from wujiang.tactical.heroes.mechanics.knight_mount import mount_cooldown_turns, owned_mount, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.common import DashMoveSkill
 from wujiang.tactical.heroes.common import PassiveProtectionSkill
@@ -57,16 +59,7 @@ def arc_direction_cells(center: Position, code: str) -> list[Position]:
 
 
 def alive_owned_motor_horse(battle: Battle, rider: HeroUnit) -> Optional["MotorHorseSummon"]:
-    for unit in battle.all_units():
-        if (
-            isinstance(unit, MotorHorseSummon)
-            and unit.mount_owner_id == rider.unit_id
-            and unit.alive
-            and not unit.banished
-            and unit.position is not None
-        ):
-            return unit
-    return None
+    return owned_mount(battle, rider, MotorHorseSummon.hero_code)
 
 
 class MotorHorseCooldownStatus(StatusEffect):
@@ -85,12 +78,12 @@ class RideableMountTrait(Trait):
 
     def on_owner_removed(self, battle: Battle) -> None:
         owner = self.owner
-        if owner is None or not owner.mount_owner_id:
+        if owner is None or owner.alive:
             return
-        rider = battle.units.get(owner.mount_owner_id)
+        rider = battle.units.get(owner.summoner_id or owner.mount_owner_id)
         if not isinstance(rider, HeroUnit) or not rider.alive:
             return
-        duration = 2 if battle.unit_belongs_to_current_turn(rider) else 1
+        duration = mount_cooldown_turns(battle, rider)
         replace_status_by_name(battle, rider, MotorHorseCooldownStatus(duration))
 
 
@@ -419,19 +412,8 @@ class MasamuneMountedStartTrait(Trait):
         super().__init__("骑士开场坐骑", "出场时已经召唤出自己的摩托马，并且已经处于乘骑状态。")
 
     def on_enter_battle(self, battle: Battle) -> None:
-        owner = self.owner
-        if not isinstance(owner, HeroUnit) or owner.position is None:
-            return
-        if alive_owned_motor_horse(battle, owner) is not None:
-            return
-        mount = MotorHorseSummon(owner.player_id)
-        mount.summoner_id = owner.unit_id
-        mount.mount_owner_id = owner.unit_id
-        mount.is_mount = True
-        mount.can_act_on_entry_turn = True
-        mount.turn_ready = True
-        battle.add_unit(mount, owner.position)
-        battle.set_mounted_state(owner, mount)
+        if self.owner is not None:
+            start_mounted(battle, self.owner, MotorHorseSummon(self.owner.player_id))
 
 
 class MotorHorseSummon(AbstractHero):
@@ -458,7 +440,10 @@ class MotorHorseSummon(AbstractHero):
         return [RideableMountTrait()]
 
 
-class MotorHorseSkill(Skill):
+class MotorHorseSkill(KnightRecallSkill):
+    mount_type = MotorHorseSummon
+    cooldown_name = "摩托马召回冷却"
+
     def __init__(self) -> None:
         super().__init__(
             "motor_horse",
@@ -466,41 +451,6 @@ class MotorHorseSkill(Skill):
             "普通技能：召唤自己的坐骑摩托马；若已存在自己的摩托马，或仍在召回冷却中，则不能使用。",
             target_mode="self",
         )
-
-    def can_use(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if alive_owned_motor_horse(battle, actor) is not None:
-            return False, "场上已经有自己的摩托马。"
-        if actor.has_status("摩托马召回冷却"):
-            return False, "摩托马仍在召回冷却中。"
-        if actor.position is None:
-            return False, "当前不在战场上。"
-        test_mount = MotorHorseSummon(actor.player_id)
-        test_mount.mount_owner_id = actor.unit_id
-        test_mount.is_mount = True
-        if not battle.can_place_unit(test_mount, actor.position, ignore=test_mount, mover=test_mount):
-            return False, "当前位置无法召唤摩托马。"
-        return True, ""
-
-    def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionError("当前不在战场上。")
-        mount = MotorHorseSummon(actor.player_id)
-        mount.summoner_id = actor.unit_id
-        mount.mount_owner_id = actor.unit_id
-        mount.is_mount = True
-        battle.summon_unit(mount, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, mount)
-
-    def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
-        return {
-            "cells": [actor.position.to_dict()] if actor.position else [],
-            "target_unit_ids": [actor.unit_id],
-            "secondary_cells": [],
-            "requires_target": False,
-        }
 
 
 class Masamune(AbstractHero):

@@ -1,0 +1,17 @@
+#action-wheel .action-btn__heading { text-wrap:balance; }
+#action-wheel .action-btn__heading:not(.is-long) .action-btn__name { display:inline-block; }
+#action-wheel .action-allowance { display:inline-block; margin-left:6px; vertical-align:1px; }
+.action-allowance {
+  flex:none; white-space:nowrap; color:#93e2d2; font:500 12px/1.3 var(--font-body,sans-serif);
+  font-variant-numeric:tabular-nums;
+}
+#action-panel .action-allowance { margin-right:auto; align-self:center; }
+#action-panel .action-allowance + span {
+  flex:none; font-size:13px; color:#b6d7ed; font-weight:500;
+}
+/* Keep button measurements for the next frame when the drawer closes. */
+@media (max-width:760px), (max-height:520px) {
+  .battle-canvas:has(#battle-right-rail.is-open [data-battle-page="queue"]:not(.hidden)) #action-wheel {
+    visibility:hidden;
+  }
+}

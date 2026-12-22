@@ -14,6 +14,8 @@ from wujiang.tactical.engine.core import (
     HealContext, HeroUnit, Position, Skill, Stats, StatusEffect, Trait, Unit,
 )
 from wujiang.tactical.heroes.base import AbstractHero
+from wujiang.tactical.heroes.mechanics.knight_mount import start_mounted, start_mount_cooldown
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 from wujiang.tactical.heroes.ai_policy import AISkillCandidateContext, AISkillScoreContext
 from wujiang.tactical.heroes.common import (
     StatModifierStatus, match_payload_pattern, pattern_selection_preview,
@@ -224,6 +226,7 @@ class AncientFusionSkill(Skill):
                 continue
             inherited = copy(trait)
             BattleComponent.__init__(inherited, inherited.name, inherited.description)
+            inherited.inherit_source_text(trait)
             recipient.traits.append(inherited.bind(recipient))
         if selected.code not in recipient.skill_map():
             inherited_skill = copy(selected)
@@ -348,28 +351,12 @@ class AncientRustSkill(Skill):
         actor.add_status(AncientRustReadyStatus(), source=actor)
 
 
-class AncientMechanicalHorseCooldown(StatusEffect):
-    def __init__(self, duration: int) -> None:
-        super().__init__("机械马召回冷却", "坐骑被毁后隔一本人回合才能再召。",
-                         duration=duration, tick_scope="owner_turn_end")
-
-
 class AncientMechanicalHorseRideableTrait(Trait):
     def __init__(self) -> None:
         super().__init__("可乘骑", "骑乘时由机械马承受伤害与技能，骑士仍可替马连锁。")
 
     def on_owner_removed(self, battle: Battle) -> None:
-        horse = self.owner
-        if horse is None or horse.alive or not horse.mount_owner_id:
-            return
-        rider = battle.units.get(horse.mount_owner_id)
-        if rider is None or not rider.alive:
-            return
-        duration = 2 if battle.current_turn_slot_unit_id() == rider.unit_id else 1
-        previous = rider.get_status("机械马召回冷却")
-        if previous is not None:
-            rider.remove_status(previous, battle)
-        rider.add_status(AncientMechanicalHorseCooldown(duration))
+        start_mount_cooldown(battle, self.owner, AncientMechanicalHorseSkill.cooldown_name)
 
 
 class AncientMechanicalHorse(AbstractHero):
@@ -395,31 +382,19 @@ class AncientMechanicalHorse(AbstractHero):
         return [AncientMechanicalHorseRideableTrait()]
 
 
-def ancient_mechanical_horse(battle: Battle, rider: Unit) -> Unit | None:
-    return next((unit for unit in battle.all_units()
-                 if isinstance(unit, AncientMechanicalHorse) and unit.mount_owner_id == rider.unit_id
-                 and unit.alive and not unit.banished and unit.position is not None), None)
-
-
 class AncientMechanicalHorseStartTrait(Trait):
     def __init__(self) -> None:
         super().__init__("机械马开局乘骑", "骑士出场时已召唤纵向1×2机械马并乘骑。")
 
     def on_enter_battle(self, battle: Battle) -> None:
-        rider = self.owner
-        if rider is None or rider.position is None or ancient_mechanical_horse(battle, rider) is not None:
-            return
-        horse = AncientMechanicalHorse(rider.player_id)
-        horse.summoner_id = rider.unit_id
-        horse.mount_owner_id = rider.unit_id
-        horse.is_mount = True
-        horse.can_act_on_entry_turn = True
-        horse.turn_ready = True
-        battle.add_unit(horse, rider.position)
-        battle.set_mounted_state(rider, horse)
+        if self.owner is not None:
+            start_mounted(battle, self.owner, AncientMechanicalHorse(self.owner.player_id))
 
 
-class AncientMechanicalHorseSkill(Skill):
+class AncientMechanicalHorseSkill(KnightRecallSkill):
+    mount_type = AncientMechanicalHorse
+    cooldown_name = "机械马召回冷却"
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         battle, actor = context.battle, context.actor
         if battle.mounted_unit_for(actor) is not None:
@@ -428,36 +403,11 @@ class AncientMechanicalHorseSkill(Skill):
         danger = min((battle.distance_between_units(actor, enemy) for enemy in enemies
                       if enemy.position is not None), default=99)
         return 76.0 + (24.0 if danger <= 3 else 0.0) + (18.0 if actor.current_hp <= 0.5 else 0.0)
+
     def __init__(self) -> None:
         super().__init__("mechanical_horse", "机械马",
                          "召唤并乘骑攻4守5速4、纵向1×2的机械马；被毁后隔一本人回合可再召。",
                          target_mode="self")
-
-    def can_use(self, battle: Battle, actor: Unit, payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if actor.position is None or ancient_mechanical_horse(battle, actor) is not None:
-            return False, "自己的机械马仍在场。"
-        if battle.mounted_unit_for(actor) is not None:
-            return False, "当前已乘骑其他坐骑，不能再召机械马。"
-        if actor.has_status("机械马召回冷却"):
-            return False, "机械马需要隔一本人回合才能再召。"
-        probe = AncientMechanicalHorse(actor.player_id)
-        probe.mount_owner_id = actor.unit_id
-        probe.is_mount = True
-        if not battle.can_place_unit(probe, actor.position, ignore=probe, mover=probe):
-            return False, "当前位置容不下完整机械马。"
-        return True, ""
-
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionMiss("机械马召唤位置失效。")
-        horse = AncientMechanicalHorse(actor.player_id)
-        horse.mount_owner_id = actor.unit_id
-        horse.is_mount = True
-        battle.summon_unit(horse, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, horse)
 
 
 class AncientDamageModeStatus(StatusEffect):
@@ -474,7 +424,7 @@ class AncientDamageModeStatus(StatusEffect):
         if incoming is not None and incoming != self.mode:
             ctx.raw_damage = 0.0
             ctx.modifier_receipts.add("ancient_damage_mode")
-            battle.log_public_event(f"{ctx.target.name} 的古代伤害适应挡下异类生命伤害。",
+            battle.log_public_event(f"{ctx.target.name} 本回合只承受同类伤害，挡下了这次伤害。",
                                     source=ctx.source, target=ctx.target)
 
 
@@ -701,10 +651,10 @@ class AncientBeastTheftTrait(Trait):
             return
         target = ctx.target
         if not target.alive:
-            removed = [trait.name for trait in target.traits]
+            removed = len(target.traits)
             target.traits.clear()
             if removed:
-                battle.log_public_event(f"{owner.name} 击毁{target.name}，其特性消失：{'、'.join(removed)}。",
+                battle.log_public_event(f"{owner.name} 击毁{target.name}，其{removed}项特性消失。",
                                         source=owner, target=target)
         if (ctx.cancelled or ctx.actual_damage <= 0
                 or (target.alive and not battle.unit_can_be_selected(target, actor=owner)[0])

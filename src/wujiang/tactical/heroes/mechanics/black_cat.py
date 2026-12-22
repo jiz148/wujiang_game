@@ -56,9 +56,7 @@ class BlackCatPawSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.affected_cells(battle, actor)
-        for target in battle.units_at_cells(cells):
-            if target.unit_id == actor.unit_id:
-                continue
+        for target in battle.effect_units_at_cells(cells, ignore=actor):
             ctx = battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -77,12 +75,10 @@ class BlackCatPawSkill(Skill):
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
         cells = self.affected_cells(battle, actor)
-        cell_keys = {(cell.x, cell.y) for cell in cells}
         targets = [
             unit.unit_id
-            for unit in battle.all_units()
-            if unit.unit_id != actor.unit_id and (unit.player_id == actor.player_id or not unit.is_stealthed())
-            and any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
+            for unit in battle.effect_units_at_cells(cells, ignore=actor)
+            if unit.player_id == actor.player_id or not unit.is_stealthed()
         ]
         return {"cells": [cell.to_dict() for cell in cells], "target_unit_ids": targets, "secondary_cells": [], "requires_target": False}
 
@@ -91,7 +87,7 @@ class BlackCatPawSkill(Skill):
         return self.affected_cells(battle, actor)
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
-        return battle.units_at_cells(self.affected_cells(battle, actor))  # type: ignore[return-value]
+        return battle.effect_units_at_cells(self.affected_cells(battle, actor), ignore=actor)  # type: ignore[return-value]
 
 
 class BlackCatFormStatus(StatusEffect):

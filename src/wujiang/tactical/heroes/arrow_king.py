@@ -422,7 +422,8 @@ class BindingShotSkill(Skill):
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.enemy_units(actor.player_id)
-                if _present(unit) and battle.unit_can_be_selected(unit, actor=actor)[0]
+                if _present(unit) and battle.skill_can_select_rider(actor, self, unit)
+                and battle.unit_can_be_selected(unit, actor=actor)[0]
                 and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())]
 
     def behind(self, battle: Battle, actor: Unit, target: Unit) -> tuple[Unit | None, bool]:
@@ -435,7 +436,7 @@ class BindingShotSkill(Skill):
             cell = body.offset(dx * step, dy * step)
             if not battle.in_bounds(cell):
                 break
-            other = next((unit for unit in battle.units_at(cell)
+            other = next((unit for unit in battle.effect_units_at_cells([cell])
                           if unit is not target and _present(unit)), None)
             if other is not None:
                 return other, False

@@ -226,7 +226,7 @@ class YashaCommon(YashaMount):
                 world.perform_action(shield_control)
             self.advance(world, source)
             self.play(world, shield_control)
-            self.assertEqual((guard.current_hp, source.current_mana, source.get_skill(code).uses_this_turn), (7.5, 0, 1))
+            self.assertEqual((guard.current_hp, source.current_mana, source.get_skill(code).uses_this_turn), (7.75, 0, 1))
             return dict(two_actual_kills=True, paid=1.5, second_ordinary_shield_absorbed=True,
                         funded_third_rejected=True, next_personal_turn_reopened=True, ship_attack_unspent=True)
 

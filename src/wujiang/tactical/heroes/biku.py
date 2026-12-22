@@ -19,6 +19,7 @@ def _copied_trait(trait: Trait, battle: Battle) -> Trait:
     replica = deepcopy(trait, memo)
     # The copy keeps the trait's rule state, but it needs its own owner and ID.
     Trait.__init__(replica, trait.name, trait.description)
+    replica.inherit_source_text(trait)
     return replica
 
 

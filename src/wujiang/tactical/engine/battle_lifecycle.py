@@ -119,6 +119,7 @@ class BattleLifecycleMixin:
         unit.banished = False
         unit.banish_turns_remaining = 0
         unit.position = destination
+        self.sync_mounts_after_landing(unit)
         self.sync_linked_units()
         for component in list(unit.iter_components()):
             component.on_owner_restored(self)
@@ -237,7 +238,7 @@ class BattleLifecycleMixin:
                 continue
             if unit.unit_id not in self.pending_respawn_unit_ids:
                 self.pending_respawn_unit_ids.append(unit.unit_id)
-                self.log(f"{unit.name} 的地狱再临已到时，请选择落点。")
+                self.log(f"{unit.name} 已可凭特性回场，请选择落点。")
                 self._pending_turn_advance_after_hell_rebirth = True
 
 
@@ -246,12 +247,12 @@ class BattleLifecycleMixin:
             ActionError,
         )
         if self.winner is not None:
-            raise ActionError("对局已结束，地狱再临不再回场。")
+            raise ActionError("对局已结束，无法再回场。")
         allowed, reason = self.unit_entry_allowed(unit)
         if not allowed:
             raise ActionError(reason)
         if unit.unit_id not in self.hell_rebirth_unit_ids or destination not in self.hell_rebirth_options_for(unit):
-            raise ActionError("地狱再临落点已失效。")
+            raise ActionError("所选回场落点已失效。")
         for status in list(unit.statuses):
             if status.duration is not None:
                 unit.remove_status(status, self)
@@ -272,7 +273,7 @@ class BattleLifecycleMixin:
         self.destroyed_units = [item for item in self.destroyed_units if item.unit_id != unit.unit_id]
         self.units[unit.unit_id] = unit
         self.hell_rebirth_unit_ids.discard(unit.unit_id)
-        self.log(f"{unit.name} 以0魔在 ({destination.x}, {destination.y}) 地狱再临。")
+        self.log(f"{unit.name} 凭特性以0魔回到 ({destination.x}, {destination.y})。")
         for component in list(unit.iter_components()):
             callback = getattr(component, "on_hell_rebirth", None)
             if callable(callback):
@@ -493,7 +494,7 @@ class BattleLifecycleMixin:
         unit.summoner_id = summoner.unit_id if summoner is not None else None
         unit.can_act_on_entry_turn = True
         unit.turn_ready = False
-        self.add_unit(unit, position, allow_stealth_overlap=allow_stealth_overlap)
+        self.add_unit(unit, position, allow_stealth_overlap=allow_stealth_overlap, summoning=True)
         self.log(f"{unit.name} 被召唤到战场。")
 
 

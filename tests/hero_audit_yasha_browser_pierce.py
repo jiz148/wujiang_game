@@ -27,7 +27,7 @@ class YashaBrowserPierce(YashaMount):
             body.current_hp = body.max_health = 8
             body.base_stats.defense, body.current_mana = 4, 0
         skill = rider.get_skill('pierce')
-        self.assertEqual((skill.mana_cost, rider.stat('attack'), ship.current_mana), (1.5, 4, 0))
+        self.assertEqual((skill.mana_cost, rider.stat('attack'), ship.current_mana), (1.5, 3, 0))
         self.assertNotIn('pierce', ship.skill_map())
         self.save_board(board, rider, '真实乘骑时骑手穿刺向北正常两格，向西贴实际盘边可选一格，按骑手攻守资源结算。')
         view, hashes = TridentInputEdges.browser_targeting(rider.unit_id)
@@ -80,7 +80,7 @@ class YashaBrowserPierce(YashaMount):
         self.assertEqual(queued.actor_id, rider.unit_id)
         self.assertCountEqual(queued.target_unit_ids, [first.unit_id, second.unit_id])
         self.play(board, full)
-        self.assertEqual(state(), (2.5, 1, 3, 0, 0, [7.5, 7.5, 8, 8]))
+        self.assertEqual(state(), (2.5, 1, 3, 0, 0, [7.75, 7.75, 8, 8]))
 
         select()
         cells, _ = click('single_clipped_edge', clip, ['0,5'], True)
@@ -93,7 +93,7 @@ class YashaBrowserPierce(YashaMount):
         self.assertEqual((queued.actor_id, queued.target_cells, queued.target_unit_ids),
                          (rider.unit_id, [Position(0, 5)], [clip.unit_id]))
         self.play(board, edge)
-        self.assertEqual(state(), (1, 2, 3, 0, 0, [7.5, 7.5, 7.5, 8]))
+        self.assertEqual(state(), (1, 2, 3, 0, 0, [7.75, 7.75, 7.75, 8]))
         self.assertIs(board.mounted_unit_for(rider), ship)
         self.evidence(stages=stages, actual_browser_payloads=[full, edge], final_hp=state()[-1],
                       actual_rider_magic=1, hull_hp_unchanged=3, hull_attacks_spent=0,

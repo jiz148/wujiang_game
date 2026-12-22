@@ -26,6 +26,7 @@ from wujiang.tactical.engine.army import (
     living_army_units,
     normalize_army_command,
     normalize_army_counts,
+    parse_army_slot,
 )
 from wujiang.tactical.engine.core import (
     ActionError,
@@ -33,10 +34,13 @@ from wujiang.tactical.engine.core import (
     DamageChoiceRequired,
     Position,
     SKIRMISH_HERO_TURN_LIMIT,
+    SKIRMISH_ROUND_LIMIT,
     Unit,
 )
 from wujiang.tactical.heroes.registry import RoomBattleEntry, create_room_battle, list_heroes
 from wujiang.tactical.rooms.ai import choose_hell_dragon_return_action
+from wujiang.tactical.rooms.chain_hints import add_response_hints
+from wujiang.tactical.rooms.choice_details import add_choice_details
 from wujiang.tactical.rooms.ai_router import (
     choose_chain_reaction,
     choose_damage_choice_action,
@@ -200,14 +204,14 @@ def normalize_bp_tier_pool(value: Any) -> tuple[int, ...]:
     return tuple(levels)
 
 
-@lru_cache(maxsize=1)
-def _room_hero_catalog() -> list[dict[str, Any]]:
-    return list_heroes()
+@lru_cache(maxsize=2)
+def _room_hero_catalog(with_trait_sources: bool = False) -> list[dict[str, Any]]:
+    return list_heroes(with_trait_sources=with_trait_sources)
 
 
-def heroes_catalog() -> list[dict[str, Any]]:
+def heroes_catalog(*, with_trait_sources: bool = False) -> list[dict[str, Any]]:
     # Room responses may be modified by callers. Keep the process-wide catalog private.
-    return copy.deepcopy(_room_hero_catalog())
+    return copy.deepcopy(_room_hero_catalog(with_trait_sources))
 
 
 def hero_lookup() -> dict[str, dict[str, Any]]:
@@ -252,10 +256,10 @@ def auto_configure_hero_choices() -> list[tuple[str, int]]:
 
 def normalize_auto_configure_method(method: Any) -> str:
     normalized = str(method or "count").strip().lower()
-    aliases = {"count": "count", "points": "points", "数量": "count", "点数": "points"}
+    aliases = {"count": "count", "points": "points", "数量": "count", "点数": "points", "team": "team"}
     mapped = aliases.get(normalized)
     if mapped is None:
-        raise RoomError("自动配置方式只能是按数量或按点数。")
+        raise RoomError("自动配置方式只能是按名额补齐、按数量或按点数。")
     return mapped
 
 
@@ -334,10 +338,12 @@ def pick_auto_configure_roster(
     points: int,
     allow_duplicates: bool,
     rng: Any = None,
+    roster_cap: int = AUTO_CONFIGURE_ROSTER_CAP,
 ) -> list[str]:
     choices = auto_configure_hero_choices()
     if method == "points":
-        return pick_roster_by_points(choices, points, allow_duplicates=allow_duplicates, rng=rng)
+        return pick_roster_by_points(choices, points, allow_duplicates=allow_duplicates, rng=rng,
+                                     roster_cap=min(roster_cap, AUTO_CONFIGURE_ROSTER_CAP))
     return pick_roster_by_count(choices, count, allow_duplicates=allow_duplicates, rng=rng)
 
 
@@ -483,6 +489,23 @@ SIMULATION_ACTION_CONFIRM_SECONDS = 0.7
 SIMULATION_PATH_SELECT_SECONDS = 0.18
 
 
+def pending_announce_seconds(*, action_type: str, has_cells: bool, interactive: bool) -> float:
+    """Only shorten the lead-in. The next frame still holds the full selection."""
+    if interactive:
+        if action_type == "chain_skip":
+            return 0.42
+        if action_type == "end_turn":
+            return 0.55
+        if has_cells:
+            if action_type in {"move", "attack"}:
+                return 0.25
+            if action_type in {"skill", "chain_react"}:
+                return 0.55
+    # AI-only playback has its own speed control. Actions without a selection
+    # frame need the entire announcement to show their target or skill.
+    return SIMULATION_ACTION_ANNOUNCE_SECONDS
+
+
 def pending_preview_select_step(*, using_path: bool, remaining: int) -> tuple[int, float]:
     remaining = max(0, int(remaining))
     if remaining <= 0:
@@ -536,7 +559,9 @@ def random_room_hero_codes(roster_size: int, team_count: int = 2) -> tuple[list[
     return tuple(sampled_codes[offset:offset + size] for offset in range(0, len(sampled_codes), size))
 
 
-def default_team_for_seat(player_id: int) -> int:
+def default_team_for_seat(player_id: int, *, grouped_count: int | None = None) -> int:
+    if grouped_count is not None:
+        return 1 if player_id <= (grouped_count + 1) // 2 else 2
     return 1 if int(player_id) % 2 == 1 else 2
 
 
@@ -657,6 +682,51 @@ def hidden_unit_ids_for_viewer(battle: Battle, team_id: Optional[int]) -> set[st
     }
 
 
+def _add_visible_turns(
+    battle: Battle, state: dict[str, Any], viewer_team_id: Optional[int], hidden_unit_ids: set[str],
+) -> None:
+    """Show scheduled turns, never treating a reaction or instant skill as a new turn."""
+    units = {unit["id"]: unit for unit in state["units"]}
+    masked = set(hidden_unit_ids)
+    # A clickable turn marker must not distinguish a disguised copy from its source.
+    for unit in battle.all_units():
+        if unit.is_clone and unit.player_id != viewer_team_id and unit.unit_id in units:
+            masked.add(unit.unit_id)
+            source = battle.controlling_hero_id(unit)
+            if source:
+                masked.add(source)
+
+    handoff = state["control_handoff_unit_id"]
+    # Keep the previous caption and order fields from identifying a masked slot.
+    if masked:
+        state["turn_order_unit_ids"] = [
+            None if uid in masked else uid for uid in state["turn_order_unit_ids"]
+        ]
+        if state["active_turn_unit_id"] in masked or handoff in masked:
+            state["active_turn_unit_id"] = state["active_turn_unit_name"] = None
+        if state["next_turn_unit_id"] in masked:
+            state["next_turn_unit_id"] = state["next_turn_unit_name"] = state["next_turn_player_id"] = None
+        if handoff in masked:
+            state["control_handoff_unit_id"] = None
+
+    # Include one pass of the regular order plus the current and any inserted turn.
+    # The engine accounts for dead/benched units, round limits and end of match.
+    horizon = min(96, max(5, len(battle.turn_order_unit_ids) + 2))
+    preview = []
+    for index, (slot, extra) in enumerate(battle.projected_action_slots(horizon)):
+        uid = handoff if index == 0 and handoff else slot
+        team = parse_army_slot(uid)
+        unit = units.get(uid)
+        if team is not None:
+            kind, uid, seat = "army", None, None
+        elif unit is None or uid in masked:
+            kind, uid, seat = "unknown", None, None
+        else:
+            kind, team, seat = "hero", unit["player_id"], unit["owner_seat_id"]
+        preview.append({"kind": kind, "unit_id": uid, "team_id": team, "seat_id": seat, "extra": extra})
+    state["turn_preview"] = preview
+
+
 def battle_state_for_viewer(
     battle: Battle,
     viewer_player_id: Optional[int],
@@ -701,21 +771,34 @@ def battle_state_for_viewer(
                 continue
             event_payload = dict(event)
             event_payload["target_unit_ids"] = target_unit_ids
+            metadata = event.get("metadata", {})
+            if metadata.get("hits"):
+                event_payload["metadata"] = {**metadata, "hits": [
+                    hit for hit in metadata["hits"] if hit["target_id"] in target_unit_ids
+                ]}
             filtered_events.append(event_payload)
         state["visual_events"] = filtered_events
     if viewer_player_id is not None:
         for unit_payload in state["units"]:
             unit = battle.units.get(str(unit_payload.get("id") or ""))
+            # A player may preview a step over terrain without landing there.
+            # Keep this display hint out of the decision snapshot used by AI.
+            if unit is not None and unit.player_id == viewer_player_id and len(unit.footprint_offsets) > 1:
+                unit_payload["can_cross_terrain"] = unit.has_flying or any(
+                    component.allows_normal_terrain_traversal(battle, unit)
+                    for component in unit.iter_components()
+                )
             unit_payload["stealth_revealed"] = bool(
                 unit is not None and unit.player_id != viewer_player_id
                 and unit.is_stealthed() and battle.stealth_revealed_to(unit, viewer_player_id))
     state["active_units"] = []
     if viewer_player_id is not None and viewer_player_id == input_player:
+        visible_ids = {item["id"] for item in state["units"]}
         state["active_units"] = [
             {
                 "unit_id": unit.unit_id,
                 "name": unit.name,
-                "actions": battle.action_snapshot_for(unit) if unit.alive else {"actions": []},
+                "actions": battle.action_snapshot_for(unit, player_visible_ids=visible_ids) if unit.alive else {"actions": []},
                 "reactions": battle.reaction_snapshot_for(unit),
             }
             for unit in _active_units_for_viewer(battle)
@@ -744,6 +827,10 @@ def battle_state_for_viewer(
                 for unit in instant_units
             ]
     apply_private_clone_labels(state, battle, viewer_player_id)
+    if state.get("pending_chain") and state["active_units"]:
+        add_response_hints(battle, state)
+    add_choice_details(battle, state)
+    _add_visible_turns(battle, state, viewer_player_id, hidden_unit_ids)
     return state
 
 
@@ -1077,9 +1164,11 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
         self.experience_kind = "custom"
         self.launch_context = make_launch_context("skirmish")
         self.tutorial_state: Optional[dict[str, Any]] = None
-        self.tutorial_checkpoint: Optional[Battle] = None
+        self.tutorial_checkpoint: Battle | tuple[dict[str, Any], Battle] | None = None
         self.random_roster_size = DEFAULT_RANDOM_ROSTER_SIZE
+        self.random_roster_preference = 0  # Zero follows the largest team as seats change.
         self.hero_limit = 0
+        self.classic_team_size = 0
         self.army_enabled = False
         self.bp_team_size = 3
         self.bp_level_caps = {3: 15, 5: 25}
@@ -1099,6 +1188,7 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
         self.bp_rule_mode = "random"
         self.bp_fixed_rule = "none"
         self.bp_rule_pool = tuple(SPECIAL_MODE_BY_CODE)
+        self.bp_draft_id: Optional[str] = None
         self.bp_actions: list[dict[str, Any]] = []
         self.bp_skipped_bans: set[int] = set()
         self.bp_assignments: dict[str, int | str] = {}
@@ -1110,8 +1200,9 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
         self.board_width = BP_DEFAULT_BOARD_WIDTH if self.mode == "bp" else DEFAULT_BOARD_WIDTH
         self.board_height = BP_DEFAULT_BOARD_HEIGHT if self.mode == "bp" else DEFAULT_BOARD_HEIGHT
         self.turn_timeout_seconds = DEFAULT_TURN_TIMEOUT_SECONDS
-        self.hero_turn_limit = SKIRMISH_HERO_TURN_LIMIT
-        self.turn_limit_winner = 2
+        self.round_limit = SKIRMISH_ROUND_LIMIT
+        self.hero_turn_limit = 0
+        self.turn_limit_winner = None
         self.default_ai_difficulty = DEFAULT_AI_DIFFICULTY
         self.host_player_id = 1
         self.owner_user_id: Optional[int] = None
@@ -1168,6 +1259,20 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
             self.hero_turn_limit = SKIRMISH_HERO_TURN_LIMIT
         if not hasattr(self, "turn_limit_winner"):
             self.turn_limit_winner = 2
+        if "round_limit" not in state:
+            # Never change a running battle on load. Only migrate the old lobby
+            # default for its next game, preserving campaigns and explicit overrides.
+            self.round_limit = 0
+            if (self.hero_turn_limit == SKIRMISH_HERO_TURN_LIMIT and self.turn_limit_winner == 2
+                    and getattr(self, "experience_kind", "custom") in ("custom", "quick_ai")
+                    and not is_campaign_launch(self)):
+                self.round_limit = SKIRMISH_ROUND_LIMIT
+                self.hero_turn_limit = 0
+                self.turn_limit_winner = None
+        if not hasattr(self, "classic_team_size"):
+            self.classic_team_size = 0
+        if not hasattr(self, "random_roster_preference"):
+            self.random_roster_preference = self.random_roster_size if self.random_roster_size > 1 else 0
         if not hasattr(self, "bp_team_size"):
             self.bp_team_size = 3
         if not hasattr(self, "bp_level_caps"):
@@ -1208,6 +1313,8 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
             self.bp_fixed_rule = "none"
         if not hasattr(self, "bp_rule_pool"):
             self.bp_rule_pool = tuple(SPECIAL_MODE_BY_CODE)
+        if not hasattr(self, "bp_draft_id"):
+            self.bp_draft_id = secrets.token_hex(12) if self.status == "bp" else None
         if not hasattr(self, "bp_actions"):
             self.bp_actions = []
         if not hasattr(self, "bp_skipped_bans"):
@@ -1254,10 +1361,11 @@ class GameRoom(RoomBPMixin, RoomTutorialMixin, RoomSimulationMixin, RoomLobbyMix
         return restored
 
     def _build_seats(self, seat_count: int) -> dict[int, PlayerSeat]:
+        grouped = seat_count if self.mode in ("classic", "random") else None
         return {
             player_id: PlayerSeat(
                 player_id=player_id,
-                team_id=default_team_for_seat(player_id),
+                team_id=default_team_for_seat(player_id, grouped_count=grouped),
             )
             for player_id in range(1, seat_count + 1)
         }
@@ -1494,9 +1602,11 @@ class RoomRegistry:
         *,
         account_user_id: Optional[int] = None,
         room_settings: RoomSettings | None = None,
+        experience_kind: str = "custom",
     ) -> tuple[GameRoom, int, str]:
         with self._lock:
             room = GameRoom(self._generate_room_id(), mode=mode, room_settings=room_settings)
+            room.experience_kind = experience_kind
             player_id, token = room.create_host(player_name, account_user_id=account_user_id)
             # create_host() already calls touch() and persists the occupied room.
             self._rooms[room.room_id] = room
@@ -1539,8 +1649,11 @@ class RoomRegistry:
                 room.board_width = int(board_width)
             if board_height:
                 room.board_height = int(board_height)
-            if hero_turn_limit is not None:
-                room.hero_turn_limit = max(1, int(hero_turn_limit))
+            if hero_turn_limit is not None or turn_limit_winner in {1, 2}:
+                room.round_limit = 0
+                room.hero_turn_limit = (max(1, int(hero_turn_limit)) if hero_turn_limit is not None
+                                        else SKIRMISH_HERO_TURN_LIMIT)
+                room.turn_limit_winner = 2
             if turn_limit_winner in {1, 2}:
                 room.turn_limit_winner = int(turn_limit_winner)
             player_id, token = room.create_host(host_name, account_user_id=host_account_user_id)
@@ -1590,6 +1703,18 @@ class RoomRegistry:
         with self._lock:
             self._rooms.pop(normalized, None)
 
+    def retire_training_rooms(self, current: GameRoom, user_id: int) -> None:
+        """Release obsolete private snapshots without touching live multiplayer rooms."""
+        with self._lock:
+            for key, old in list(self._rooms.items()):
+                if old is current or old.experience_kind not in ("tutorial", "practice"):
+                    continue
+                if old.owner_user_id != user_id:
+                    continue
+                if (old.status == "finished" or (old.tutorial_state or {}).get("completed_at")
+                        or old.experience_kind == current.experience_kind and old.created_at < current.created_at):
+                    self._rooms.pop(key, None)
+
     def delete_room(self, room_id: str, token: str, *, owner_user_id: Optional[int] = None) -> None:
         normalized = normalize_room_id(room_id)
         with self._lock:
@@ -1635,7 +1760,7 @@ class RoomRegistry:
                     self._rooms[restored.room_id] = restored
             rooms = [
                 room for room in self._rooms.values()
-                if not is_campaign_launch(room)
+                if not is_campaign_launch(room) and room.experience_kind not in ("tutorial", "practice")
             ]
         rooms.sort(key=lambda room: room.updated_at, reverse=True)
         return [room.serialize_summary(base_url=base_url) for room in rooms]

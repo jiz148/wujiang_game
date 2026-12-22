@@ -5,6 +5,7 @@ from time import perf_counter, process_time
 from hero_audit_lucun_wall_choices import LucunChoices, Position, create_hero
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.heroes.common import StatModifierStatus
+from wujiang.tactical.rooms import ai
 from wujiang.tools.ai_stress import atomic_json
 
 
@@ -91,32 +92,32 @@ class JoeFanChoice(LucunChoices):
             self.evidence(same_remote_area=outcomes, controlled_intervention='已完成真实回避后，以正式强制位移让另一敌军进入原格。')
             self.assertCountEqual(original.target_cells, cells)
             self.assertEqual((stayer.current_hp, stayer.total_shields(), stayer.has_status(self.timed_status)),
-                             (7.5, 0, False))
+                             (8, 0, False))
+            self.assertEqual(changed['hp'], [8, 8, 8])
+            self.assertEqual(watcher.hits, [])
             if branch == 'skip':
                 self.assertFalse(watcher.moves)
-                self.assertEqual((changed['hp'], changed['remaining_timed_status']), ([7.5, 7.5, 8], [False, False, True]))
-                expected_hits = [evader.unit_id, stayer.unit_id]
+                self.assertEqual(changed['remaining_timed_status'], [False, False, True])
             else:
                 self.assertEqual((evader.position, entrant.position), (Position(15, 6), Position(14, 6)))
                 self.assertEqual(changed['mana'], [0, 0, 1])
-                self.assertEqual((changed['hp'], changed['remaining_timed_status']), ([8, 7.5, 8], [True, False, True]))
+                self.assertEqual(changed['remaining_timed_status'], [True, False, True])
                 self.assertEqual(len(watcher.moves), 1)
                 self.assertFalse(watcher.moves[0]['cancelled'])
                 self.assertCountEqual(watcher.moves[0]['new_occupants'], [stayer.unit_id, entrant.unit_id])
-                expected_hits = [stayer.unit_id]
-            self.assertCountEqual([hit['target'] for hit in watcher.hits], expected_hits)
-            self.assertTrue(all(hit['skill'] and hit['pierces'] and hit['damage'] == 0.5 for hit in watcher.hits))
 
     def standard_fan_uses_safe_shifted_square_to_clear_enemy_while_preserving_useful_ally(self):
         joe = create_hero('excel_r217', 1)
         ally = create_hero('bard', 1)
         buffed, second, reserve = [create_hero('bard', 2) for _ in range(3)]
-        board = self.board([(joe, 8, 8), (ally, 9, 8), (buffed, 14, 8), (second, 13, 9), (reserve, 18, 16)],
+        board = self.board([(joe, 8, 8), (ally, 9, 8), (buffed, 14, 8), (second, 13, 9), (reserve, 1, 8)],
                            (joe, buffed, ally, second, reserve), total=30)
+        reserve.current_hp, reserve.current_mana = 0.25, 0
         for target in (ally, buffed, second):
             self.setup_target(target, shields=1 if target is buffed else 0)
         joe.current_mana = 0
         self.give_buff(buffed, 5)
+        self.give_buff(second, 2)
         self.give_buff(ally, 3)
         board.blocked_cells.update((cell.x, cell.y) for cell in board.cells_within_distance(joe, 4)
                                    if cell not in (joe.position, ally.position))
@@ -125,7 +126,12 @@ class JoeFanChoice(LucunChoices):
         good, bad = (self.fan(joe, self.square(x, 4)) for x in (10, 9))
         self.assertCountEqual(board.build_queued_action(good).target_unit_ids, [buffed.unit_id, second.unit_id])
         self.assertCountEqual(board.build_queued_action(bad).target_unit_ids, [ally.unit_id, buffed.unit_id, second.unit_id])
-        self.save_board(board, joe, '30单位。向东移位的合法7×7伤敌并清其强增益。邻接的相同面积也会命中两敌，但伤害友军并清除友军有用增益。')
+        west = self.fan(joe, self.square(0, 4))
+        self.assertEqual(board.build_queued_action(west).target_unit_ids, [reserve.unit_id])
+        entry = board.skill_action_entry(joe, joe.get_skill(self.code))
+        self.assertLessEqual(ai.score_skill_payload(board, joe, entry, west, ai.difficulty_profile('standard'),
+                                                    instant_only=False), 0)
+        self.save_board(board, joe, '30单位。西侧残血敌军没有可清除的增益。东侧7×7可清除两敌增益，向西偏一格则会同时清除友军增益。所有选区均无伤害。')
 
         def settle(world, command):
             source, mate, priority, another = (world.get_unit(unit.unit_id) for unit in (joe, ally, buffed, second))
@@ -136,13 +142,15 @@ class JoeFanChoice(LucunChoices):
             return dict(friendly_hp=mate.current_hp, friendly_kept_buff=mate.has_status(self.timed_status),
                         enemy_hp=priority.current_hp, enemy_kept_buff=priority.has_status(self.timed_status),
                         enemy_shields=priority.total_shields(), second_hp=another.current_hp,
+                        second_kept_buff=another.has_status(self.timed_status),
                         used=source.get_skill(self.code).uses_this_turn, mana=source.current_mana)
 
         control = settle(self.restore(), bad)
-        self.assertEqual((control['friendly_hp'], control['friendly_kept_buff']), (7.5, False))
         expected = settle(board, good)
-        self.assertEqual(expected, dict(friendly_hp=8, friendly_kept_buff=True, enemy_hp=7.5,
-                                        enemy_kept_buff=False, enemy_shields=0, second_hp=7.5, used=1, mana=0))
+        self.assertEqual(expected, dict(friendly_hp=8, friendly_kept_buff=True, enemy_hp=8,
+                                        enemy_kept_buff=False, enemy_shields=0, second_hp=8,
+                                        second_kept_buff=False, used=1, mana=0))
+        self.assertEqual(control, dict(expected, friendly_kept_buff=False))
         trial = self.restore()
         wall, cpu = perf_counter(), process_time()
         chosen, candidates = self.standard(trial, trial.get_unit(joe.unit_id))
@@ -156,4 +164,4 @@ class JoeFanChoice(LucunChoices):
         self.assertEqual(actual, expected)
         atomic_json(Path('trigger.json'), dict(requested_units=30, actual_units=30, seed=self.audit_spec['seed'],
                     candidates=len(candidates), verified_components=[self.code], choice=chosen,
-                    samples_wall_cpu_ms=[elapsed], selection='完整标准挑选不会伤及友军的正式远程羽毛扇区域。'))
+                    samples_wall_cpu_ms=[elapsed], selection='完整标准 AI 选择能清除两敌增益且保留友军增益的羽毛扇区域。'))

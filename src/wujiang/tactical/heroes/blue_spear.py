@@ -200,6 +200,8 @@ class MaxPierceSkill(LargePierceSkill):
 
 
 class CurseIronSkill(Skill):
+    public_grant_limit = 3
+    public_grant_note = "取得后附加破魔"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

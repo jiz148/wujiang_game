@@ -217,7 +217,7 @@ class WingGodRecoveryTrait(Trait):
             return
         gained = owner.gain_mana(2)
         if gained:
-            battle.log_public_event(f"{owner.name} 静翼回魔，魔+{gained:g}。", source=owner)
+            battle.log_public_event(f"{owner.name} 没有攻击或使用技能，魔+{gained:g}。", source=owner)
 
 
 @readonly_query_methods('basic_attack_payload_metadata')

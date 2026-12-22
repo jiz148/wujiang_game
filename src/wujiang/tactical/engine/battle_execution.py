@@ -345,7 +345,8 @@ class BattleExecutionMixin:
         ))
 
     def roll_die(self, sides: int, *, action_name: str,
-                 beneficiary_player_id: int | None = None) -> int:
+                 beneficiary_player_id: int | None = None,
+                 success_above: int | None = None) -> int:
         from wujiang.tactical.prediction import random
 
         faces = list(range(1, sides + 1))
@@ -353,7 +354,9 @@ class BattleExecutionMixin:
         def score(unit: Any, value: int) -> float:
             if beneficiary_player_id is None:
                 return 0.0
-            benefit = float(value) * 18.0
+            # For a pass/fail check every winning face has the same value.
+            benefit = (float(value) * 18.0 if success_above is None
+                       else 100.0 if value > success_above else 0.0)
             return benefit if unit.player_id == beneficiary_player_id else -benefit
         return int(self.probability_result(
             action_name=action_name, outcomes=faces, weights=[1.0] * len(faces),
@@ -538,6 +541,7 @@ class BattleExecutionMixin:
             ActionError,
             Position,
             QueuedAction,
+            _id_counter,
             is_army_soldier,
         )
         if self.winner is not None:
@@ -629,6 +633,9 @@ class BattleExecutionMixin:
                 }
                 if chosen.action_type == "skill":
                     skill = reactor.get_skill(chosen.action_code)
+                    reaction_payload = self.mounted_skill_payload(reactor, skill, reaction_payload)
+                    reaction_payload["declaration_id"] = f"action-{next(_id_counter)}"
+                    reaction_payload["target_mounted_rider_directly"] = self.skill_targets_riders_directly(reactor, skill)
                     selected_effect_source_id = str(reaction_payload.get("effect_source_unit_id") or "")
                     if selected_effect_source_id and not any(
                         source.unit_id == selected_effect_source_id
@@ -649,6 +656,11 @@ class BattleExecutionMixin:
                                   "action_effect_failure_checked", "action_failed_by_effect"):
                         reaction_payload.pop(field, None)
                     reaction_payload.update(skill.queued_reaction_payload_metadata(self, reactor, reaction_payload))
+                    recipients = self.declared_reaction_recipients(reactor, skill, reaction_payload)
+                    reason = self.skill_target_rejection(reactor, skill, reaction_payload,
+                                                         [u.unit_id for u in recipients])
+                    if reason:
+                        raise ActionError(reason)
                     # Preserve a reaction that was already legal while destroyed;
                     # payment killing a living reactor still cancels its action.
                     after_death_reaction = (
@@ -695,6 +707,11 @@ class BattleExecutionMixin:
                         },
                     )
                     reaction_payload["declared_source_attack"] = reactor.stat("attack")
+                    for recipient in recipients:
+                        for component in list(recipient.iter_components()):
+                            observe = getattr(component, "on_target_reaction_declared", None)
+                            if observe is not None:
+                                observe(self, reactor, skill, reaction_payload)
                     if (((reactor.unit_id not in self.units or not reactor.alive) and not after_death_reaction)
                             or reactor.banished):
                         skill.finalize_use(self, reactor)

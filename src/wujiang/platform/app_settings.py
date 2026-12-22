@@ -123,6 +123,15 @@ class RoomSettings:
     autochess_replay: bool
 
     @classmethod
+    def player_defaults(cls) -> RoomSettings:
+        """New player rooms ignore legacy account choices. Explicit server overrides still apply."""
+        return cls.resolve({
+            "ai_mode": AI_FULL,
+            "replay_recording": REPLAY_OFF,
+            "autochess_replay": False,
+        })
+
+    @classmethod
     def resolve(cls, preferences: dict | None = None) -> RoomSettings:
         return cls(
             ai_mode=ai_decision_mode(preferences),

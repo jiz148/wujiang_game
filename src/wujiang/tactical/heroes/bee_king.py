@@ -59,6 +59,8 @@ def bee_destinations(battle: Battle, king: Unit) -> list[Position]:
 
 
 class PurpleBeeSkill(SummonFollowerSkill):
+    public_summon_type = PurpleBee
+
     def __init__(self) -> None:
         super().__init__()
         self.code = "purple_bee"

@@ -144,6 +144,7 @@ class XilaiKingsWaySkill(Skill):
 
 
 class XilaiTwinDragonSkill(ManaPointCostSkill):
+    public_summon_type = XilaiTwinDragon
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

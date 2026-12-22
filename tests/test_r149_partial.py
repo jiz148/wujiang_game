@@ -33,15 +33,15 @@ class R149ConfirmedHawkRules(unittest.TestCase):
 
     def summon(self, battle, rider):
         skill = rider.get_skill("lava_dragon_eagle")
-        cell = next(cell for cell in skill.cells(battle, rider) if cell == Position(3, 2))
-        battle.perform_action({"type": "skill", "unit_id": rider.unit_id,
-                               "skill_code": skill.code, "x": cell.x, "y": cell.y})
-        return owned_lava_hawks(battle, rider)[-1]
+        battle.perform_action({"type": "skill", "unit_id": rider.unit_id, "skill_code": skill.code})
+        return battle.mounted_unit_for(rider)
 
     def test_hawk_is_one_cell_flying_and_summon_has_legal_preview(self):
         battle, rider, enemy = self.board()
         skill = rider.get_skill("lava_dragon_eagle")
-        self.assertIn({"x": 3, "y": 2}, skill.preview(battle, rider)["cells"])
+        self.assertEqual(skill.preview(battle, rider)["cells"], [rider.position.to_dict()])
+        self.assertFalse(skill.preview(battle, rider)["requires_target"])
+        self.assertFalse(skill.can_use(battle, rider, {"x": 3, "y": 2})[0])
         self.assertTrue(skill.ai_payload_candidates(battle, rider, {}))
         hawk = self.summon(battle, rider)
         self.assertEqual((hawk.stat("attack"), hawk.stat("defense"),
@@ -66,8 +66,7 @@ class R149ConfirmedHawkRules(unittest.TestCase):
     def test_hawk_summon_and_spray_ai_ignore_stealthed_enemy_position(self):
         battle, rider, enemy = self.board()
         summon = rider.get_skill("lava_dragon_eagle")
-        payload = {"type": "skill", "unit_id": rider.unit_id,
-                   "skill_code": summon.code, "x": 3, "y": 2}
+        payload = {"type": "skill", "unit_id": rider.unit_id, "skill_code": summon.code}
         visible_score = summon.ai_payload_value(battle, rider, payload)
         enemy.add_status(InvincibleUntilActionStatus(), source=enemy)
         self.assertFalse(battle.unit_can_be_selected(enemy, actor=rider)[0])
@@ -90,15 +89,16 @@ class R149ConfirmedHawkRules(unittest.TestCase):
         attack = {"type": "attack", "unit_id": hawk.unit_id,
                   "target_unit_id": enemy.unit_id, "x": 5, "y": 2}
         self.assertLess(hawk.ai_policy.mark_attack_value(battle, hawk, enemy, attack), 0)
-        battle.set_mounted_state(rider, hawk)
+        self.assertIs(battle.mounted_unit_for(rider), hawk)
         spray = rider.get_skill("lava_spray")
         self.assertEqual(spray.ai_payload_value(battle, rider, {}), -20.0)
         enemy.remove_status(enemy.get_status("隐身"), battle)
         self.assertEqual(spray.ai_payload_value(battle, rider, {}), 90.0)
 
-    def test_hawk_placement_preview_does_not_disclose_hidden_occupancy(self):
+    def test_song_hawk_placement_preview_does_not_disclose_hidden_occupancy(self):
         battle, rider, enemy = self.board()
-        summon = rider.get_skill("lava_dragon_eagle")
+        summon = LavaSadSongSkill().bind(rider)
+        rider.skills.append(summon)
         enemy.position = Position(3, 2)
         enemy.add_status(InvincibleUntilActionStatus(), source=enemy)
         self.assertFalse(battle.unit_can_be_selected(enemy, actor=rider)[0])
@@ -133,6 +133,7 @@ class R149ConfirmedHawkRules(unittest.TestCase):
         rider = next(iter(battle.player_units(1)))
         enemy = next(iter(battle.player_units(2)))
         rider.position, enemy.position = Position(2, 2), Position(5, 2)
+        battle.mounted_unit_for(rider).position = rider.position
         battle.configure_turn_order([rider.unit_id, enemy.unit_id])
         battle.start_current_turn()
         battle.perform_action({"type": "skill", "unit_id": rider.unit_id,
@@ -166,6 +167,7 @@ class R149ConfirmedHawkRules(unittest.TestCase):
         rider = next(iter(battle.player_units(1)))
         enemy = next(iter(battle.player_units(2)))
         rider.position, enemy.position = Position(2, 2), Position(3, 2)
+        battle.mounted_unit_for(rider).position = rider.position
         enemy.add_status(InvincibleUntilActionStatus(), source=enemy)
         battle.configure_turn_order([rider.unit_id, enemy.unit_id])
         battle.start_current_turn()
@@ -183,7 +185,7 @@ class R149ConfirmedHawkRules(unittest.TestCase):
         battle.perform_action({"type": "damage_choice", "unit_id": rider.unit_id,
                                "target_unit_id": fallback})
         self.assertIsNone(battle.pending_damage_choice)
-        self.assertEqual(len(owned_lava_hawks(battle, rider)), 2)
+        self.assertEqual(len(owned_lava_hawks(battle, rider)), 3)
 
     def test_complete_kit_is_public_and_rider_hit_reduces_defense(self):
         rider = create_hero("excel_r149", 1)
@@ -247,10 +249,9 @@ class R149ConfirmedHawkRules(unittest.TestCase):
 
     def test_spray_requires_mount_and_adds_three_attacks(self):
         battle, rider, enemy = self.board()
-        hawk = self.summon(battle, rider)
         spray = rider.get_skill("lava_spray")
         self.assertFalse(spray.can_use(battle, rider)[0])
-        battle.set_mounted_state(rider, hawk)
+        hawk = self.summon(battle, rider)
         self.assertTrue(spray.can_use(battle, rider)[0])
         before = hawk.attack_actions_per_turn()
         battle.perform_action({"type": "skill", "unit_id": rider.unit_id,
@@ -364,6 +365,7 @@ class NewBatch149BehaviorTests(unittest.TestCase):
         rider = next(unit for unit in battle.player_units(1) if not unit.is_summon)
         enemy = next(unit for unit in battle.player_units(2) if not unit.is_summon)
         rider.position, enemy.position = Position(2, 2), Position(5, 2)
+        battle.mounted_unit_for(rider).position = rider.position
         battle.configure_turn_order([rider.unit_id, enemy.unit_id])
         battle.start_current_turn()
         return battle, rider, enemy
@@ -371,9 +373,40 @@ class NewBatch149BehaviorTests(unittest.TestCase):
     def cast_song(self, battle, rider):
         battle.perform_action({"type": "skill", "unit_id": rider.unit_id,
                                "skill_code": "lava_sad_song", "x": 3, "y": 2})
-        hawks = owned_lava_hawks(battle, rider)
-        self.assertEqual(len(hawks), 1)
-        return hawks[0]
+        hawk, = [hawk for hawk in owned_lava_hawks(battle, rider) if hawk.from_sad_song]
+        return hawk
+
+    def test_primary_hawk_has_its_own_recall_slot_and_song_hawks_do_not_reset_it(self):
+        battle, rider, _ = self.board()
+        primary = battle.mounted_unit_for(rider)
+        self.assertIsInstance(primary, LavaDragonHawk)
+        self.assertFalse(primary.from_sad_song)
+        self.assertTrue(primary.can_take_turn_actions(battle))
+        ordinary = rider.get_skill("lava_dragon_eagle")
+        self.assertEqual(ordinary.uses_this_battle, 0)
+        self.assertFalse(ordinary.can_use(battle, rider)[0])
+        self.assertFalse(ordinary.ai_payload_candidates(battle, rider, {}))
+        primary.alive = False
+        battle.cleanup_dead_units()
+        for _ in range(2):
+            battle.perform_action({"type": "end_turn"})
+        self.assertFalse(ordinary.can_use(battle, rider)[0])
+        for _ in range(2):
+            battle.perform_action({"type": "end_turn"})
+        extra = self.cast_song(battle, rider)
+        self.assertTrue(ordinary.can_use(battle, rider)[0])
+        battle.perform_action({"type": "move", "unit_id": rider.unit_id, "x": 3, "y": 2})
+        self.assertIs(battle.mounted_unit_for(rider), extra)
+        self.assertFalse(ordinary.can_use(battle, rider)[0])
+        extra.alive = False
+        battle.cleanup_dead_units()
+        self.assertFalse(rider.has_status("龙鹰重召冷却"))
+        self.assertTrue(ordinary.can_use(battle, rider)[0])
+        battle.perform_action({"type": "skill", "unit_id": rider.unit_id, "skill_code": ordinary.code})
+        replacement = battle.mounted_unit_for(rider)
+        self.assertIsNotNone(replacement)
+        self.assertFalse(replacement.from_sad_song)
+        self.assertFalse(replacement.can_take_turn_actions(battle))
 
     def test_song_first_hawk_acts_and_five_future_turns_do_not_expire_hawks(self):
         battle, rider, _ = self.board()
@@ -393,7 +426,7 @@ class NewBatch149BehaviorTests(unittest.TestCase):
                                side_effect=lambda _actor, options, **_kwargs: options[0]):
             for remaining in range(4, -1, -1):
                 status.on_owner_turn_start(battle)
-                self.assertEqual(len(owned_lava_hawks(battle, rider)), 6 - remaining)
+                self.assertEqual(len(owned_lava_hawks(battle, rider)), 7 - remaining)
                 if remaining:
                     self.assertEqual(status.duration, remaining)
                 else:
@@ -404,7 +437,9 @@ class NewBatch149BehaviorTests(unittest.TestCase):
     def test_song_resets_when_only_mounted_hawk_remains(self):
         battle, rider, _ = self.board()
         hawk = self.cast_song(battle, rider)
-        battle.set_mounted_state(rider, hawk)
+        hawk.alive = False
+        battle.cleanup_dead_units()
+        self.assertFalse(rider.has_status("龙鹰重召冷却"))
         song = rider.get_skill("lava_sad_song")
         song.on_owner_turn_start(battle)
         self.assertEqual(song.uses_this_battle, 0)

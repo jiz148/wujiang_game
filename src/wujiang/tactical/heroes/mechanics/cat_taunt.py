@@ -161,8 +161,8 @@ class CatTauntRoarSkill(Skill):
         super().__init__(
             "cat_taunt_roar",
             "嘲讽之吼",
-            "普通技能：每回合一次；周围7*7；没有伤害；破魔；被击中单位下个自己的回合在攻击猫叔前只能移动。",
-            max_uses_per_turn=1,
+            "普通技能，3轮一次。周围7*7，没有伤害，破魔。被击中单位下个自己的回合在攻击猫叔前只能移动。",
+            cooldown_turns=3,
             target_mode="self",
         )
 
@@ -356,13 +356,14 @@ class CatRetaliationTrait(Trait):
             return
         self.last_trigger_key = key
         lost = actor.spend_mana(min(1.0, actor.current_mana))
-        start = actor.position
-        destination = _straight_destination_around(battle, actor, owner)
+        pulled = battle.mount_or_self(actor)
+        start = pulled.position
+        destination = _straight_destination_around(battle, pulled, owner)
         moved = False
         if destination is not None and start is not None and destination != start:
             try:
                 battle.move_unit(
-                    actor,
+                    pulled,
                     destination,
                     via_skill=True,
                     forced=True,

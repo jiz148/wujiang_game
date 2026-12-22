@@ -171,7 +171,7 @@ class InfinityInstantSkill(Skill):
     def _source_available(self, battle: Battle, actor: Unit,
                           payload: dict[str, Any] | None = None) -> tuple[bool, str]:
         if not self._conversion_enabled(actor):
-            return False, "电子超频特性已被封锁。"
+            return False, "将普通技能转为随时技能的特性已被封锁。"
         if self.source not in actor.action_skills():
             return False, "原技能已经失去。"
         with _source_as_instant(self.source):
@@ -189,7 +189,7 @@ class InfinityInstantSkill(Skill):
     def can_react_to(self, battle: Battle, actor: Unit,
                      queued_action: QueuedAction) -> tuple[bool, str]:
         if not self._conversion_enabled(actor):
-            return False, "电子超频特性已被封锁。"
+            return False, "将普通技能转为随时技能的特性已被封锁。"
         if self.source not in actor.action_skills():
             return False, "原技能已经失去。"
         with _source_as_instant(self.source):

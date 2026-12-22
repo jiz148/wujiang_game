@@ -7,7 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from wujiang.tactical.engine.core import DamageContext, Position
+from wujiang.tactical.engine.core import DamageContext, HealContext, Position
 from wujiang.tactical.heroes.common import StatModifierStatus
 from wujiang.tactical.heroes.registry import create_battle, create_hero
 from wujiang.tactical.rooms.ai import build_skill_candidates, difficulty_profile
@@ -123,15 +123,27 @@ class R265Completion(unittest.TestCase):
         split = actor.get_skill("beast_separation")
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": split.code, "x": 4, "y": 3})
-        clone = split.own_clones(battle, actor)[0]
-        self.assertEqual((clone.current_hp, clone.current_mana, clone.shields), (6, 2, 1))
-        self.assertTrue(clone.has_status("豹王印记"))
-        self.assertEqual(clone.stat("attack"), actor.stat("attack"))
-        self.assertEqual(clone.get_skill("pierce").uses_this_turn, 0)
-        self.assertNotIn("beast_separation", clone.skill_map())
-        self.assertTrue(clone.can_take_turn_actions(battle))
+        body = split.own_copies(battle, actor)[0]
+        self.assertTrue(body.is_summon and body.is_unit_copy)
+        self.assertFalse(body.is_clone)
+        self.assertEqual((actor.position, body.position), (Position(3, 3), Position(4, 3)))
+        self.assertEqual((body.current_hp, body.current_mana, body.shields), (6, 2, 1))
+        self.assertIs(body.get_status("豹王印记").owner, body)
+        self.assertIs(actor.get_status("豹王印记").owner, actor)
+        self.assertEqual(body.stat("attack"), actor.stat("attack"))
+        self.assertEqual(body.get_skill("pierce").uses_this_turn, 0)
+        self.assertNotIn("beast_separation", body.skill_map())
+        self.assertTrue(body.can_take_turn_actions(battle))
         self.assertFalse(actor.get_skill("pierce").can_use(battle, actor)[0])
         self.assertFalse(actor.get_skill("leopard_lotus").can_use(battle, actor)[0])
+        body.spend_mana(1)
+        self.assertEqual(actor.current_mana, 1)
+        actor.gain_mana(2)
+        self.assertEqual(body.current_mana, 3)
+        actor.spend_mana(1)
+        self.assertEqual(body.current_mana, 2)
+        body.gain_mana(1)
+        self.assertEqual(actor.current_mana, 3)
 
     def test_merge_keeps_real_hero_and_inherits_selected_body_state(self):
         battle, actor, _ = self.board()
@@ -139,7 +151,7 @@ class R265Completion(unittest.TestCase):
         actor.add_status(StatModifierStatus("复制体优势", defense_delta=2), source=actor)
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": split.code, "x": 4, "y": 3})
-        clone = split.own_clones(battle, actor)[0]
+        clone = split.own_copies(battle, actor)[0]
         actor.remove_status(actor.get_status("复制体优势"), battle)
         clone.current_hp = 7
         clone.current_mana = 2
@@ -156,27 +168,41 @@ class R265Completion(unittest.TestCase):
         self.assertTrue(actor.has_status("复制体优势"))
         self.assertEqual(actor.get_skill("leopard_lotus").uses_this_battle, 1)
         self.assertEqual(actor.unit_id in battle.units, True)
-        self.assertFalse(split.own_clones(battle, actor))
+        self.assertFalse(split.own_copies(battle, actor))
 
-    def test_clone_dissolution_unlocks_original_skills(self):
+    def test_copy_survives_skill_effects_and_unlocks_original_skills_only_on_death(self):
         battle, actor, enemy = self.board()
         split = actor.get_skill("beast_separation")
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": split.code, "x": 4, "y": 3})
-        clone = split.own_clones(battle, actor)[0]
-        battle.resolve_damage(DamageContext(source=enemy, target=clone,
+        body = split.own_copies(battle, actor)[0]
+        actor.current_hp = 7
+        self.assertEqual(body.current_hp, 7)
+        battle.resolve_damage(DamageContext(source=enemy, target=body,
                                             attack_power=0, raw_damage=1,
-                                            is_skill=True, action_name="分身受伤"))
-        self.assertFalse(split.own_clones(battle, actor))
+                                            is_skill=True, action_name="复制体受伤"))
+        self.assertEqual((actor.current_hp, body.current_hp), (7, 6))
+        battle.heal(HealContext(source=actor, target=body, amount=0.5,
+                                action_name="友军治疗", tags={"skill"}))
+        self.assertEqual((actor.current_hp, body.current_hp), (7, 6.5))
+        battle.perform_action({"type": "skill", "unit_id": body.unit_id,
+                               "skill_code": "leopard_high_speed"})
+        self.assertTrue(body.has_status("高速移动"))
+        self.assertFalse(actor.has_status("高速移动"))
+        self.assertFalse(actor.get_skill("leopard_lotus").can_use(battle, actor)[0])
+        battle.resolve_damage(DamageContext(source=enemy, target=body,
+                                            attack_power=0, raw_damage=10,
+                                            is_skill=True, action_name="复制体致命伤"))
+        self.assertFalse(split.own_copies(battle, actor))
         self.assertTrue(actor.get_skill("leopard_lotus").can_use(battle, actor)[0])
 
-    def test_new_clone_can_act_and_land_real_basic_attack_this_turn(self):
+    def test_new_copy_can_act_and_land_real_basic_attack_this_turn(self):
         battle, actor, enemy = self.board()
         enemy.max_health = enemy.current_hp = 10
         split = actor.get_skill("beast_separation")
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": split.code, "x": 4, "y": 3})
-        clone = split.own_clones(battle, actor)[0]
+        clone = split.own_copies(battle, actor)[0]
         self.assertTrue(clone.can_take_turn_actions(battle))
         battle.perform_action({"type": "attack", "unit_id": clone.unit_id,
                                "target_unit_id": enemy.unit_id, "x": 6, "y": 3})
@@ -244,14 +270,14 @@ class R265Completion(unittest.TestCase):
                 payload = self.route_payload(route, battle, actor, action)
                 self.assertIsNotNone(payload)
                 battle.perform_action(payload)
-                self.assertEqual(len(skill.own_clones(battle, actor)), 1)
+                self.assertEqual(len(skill.own_copies(battle, actor)), 1)
                 battle.perform_action({"type": "end_turn"})
                 battle.perform_action({"type": "end_turn"})
                 action = self.skill_action(battle, actor, skill.code)
                 payload = self.route_payload(route, battle, actor, action)
                 self.assertIsNotNone(payload)
                 battle.perform_action(payload)
-                self.assertFalse(skill.own_clones(battle, actor))
+                self.assertFalse(skill.own_copies(battle, actor))
 
     @staticmethod
     def route_payload(route, battle, actor, action):

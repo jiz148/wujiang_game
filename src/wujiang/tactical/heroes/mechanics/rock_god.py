@@ -205,7 +205,7 @@ class RockAbsorbSkill(ResourceEffectScoring, Skill):
 
     def affected_units(self, battle: Battle, actor: HeroUnit) -> list[HeroUnit]:
         area = self.aura_cells(battle, actor)
-        return [unit for unit in battle.units_at_cells(area) if unit.unit_id != actor.unit_id]  # type: ignore[list-item]
+        return battle.effect_units_at_cells(area, ignore=actor)  # type: ignore[return-value]
 
     def growth_candidates(self, battle: Battle, actor: HeroUnit, max_cells: int) -> list[Position]:
         if max_cells <= 0:
@@ -265,7 +265,7 @@ class RockAbsorbSkill(ResourceEffectScoring, Skill):
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         stat_name = self.selected_stat(payload)
         declaration = payload if "rock_absorb_area" in payload else self.queued_payload_metadata(battle, actor, payload)
-        targets = [unit for unit in battle.units_at_cells(battle.payload_positions(declaration, "rock_absorb_area")) if unit is not actor]
+        targets = battle.effect_units_at_cells(battle.payload_positions(declaration, "rock_absorb_area"), ignore=actor)
         selected_cells = battle.payload_positions(declaration, "rock_absorb_growth")
         previous_link = actor.get_status("岩吸连结")
         if previous_link is not None:

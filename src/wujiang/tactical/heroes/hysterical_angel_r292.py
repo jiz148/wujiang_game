@@ -13,6 +13,20 @@ from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle
 class HystericalDamageCastMixin:
     """Paid and additional free use pools for this angel's damage skills."""
 
+    public_option_effects = {
+        "paid": "消耗常规次数，按完整攻值结算，不占用额外次数。",
+        "free": "消耗额外次数，本次技能攻值减 1，不占用常规次数。",
+    }
+
+    @property
+    def public_remaining(self):
+        if self.max_uses_per_turn is None:
+            return ""
+        free = getattr(self, "free_uses_this_turn", 0)
+        paid = self.uses_this_turn - free
+        return (f"本轮常规剩 {max(0, self.max_uses_per_turn - paid)} 次"
+                f" · 额外剩 {max(0, self.max_uses_per_turn - free)} 次")
+
     ai_candidate_requires_explicit_legality = True
 
     def reset_turn_uses(self) -> None:

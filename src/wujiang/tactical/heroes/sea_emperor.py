@@ -39,6 +39,7 @@ class SeaSpineFish(AbstractHero):
 
 class SeaSpineFishSkill(SummonFollowerSkill):
     """A normal paid summon with an independent one-per-two-owner-turn free charge."""
+    public_summon_type = SeaSpineFish
 
     def __init__(self) -> None:
         super().__init__()

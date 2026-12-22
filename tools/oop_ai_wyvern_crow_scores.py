@@ -11,7 +11,8 @@ from pathlib import Path
 from wujiang.tactical.engine.core import Position, _id_counter
 from wujiang.tactical.heroes.mechanics.messenger_crow import MessengerCrowSummon
 from wujiang.tactical.heroes.registry import create_battle
-from wujiang.tactical.heroes.wyvern_raider import NightSkyPartyStatus
+from wujiang.tactical.heroes.mechanics.night_sky_party import NightSkyPartyStatus
+from wujiang.tactical.heroes.mechanics.oil_counter import add_oil
 from wujiang.tactical.rooms.ai import (_score_skill_payload, difficulty_profile,
     messenger_crow_position_score, score_skill_payload, skill_payloads_for_action)
 
@@ -47,9 +48,10 @@ def wyvern_rows() -> list[dict]:
     battle.start_current_turn()
     code = "night_sky_party"
     rows = [observe("wyvern:near", battle, rider, code, {})]
-    combat = next(trait for trait in rider.traits if trait.name == "翼龙骑手追击")
-    combat.attacked_ids.add(enemy.unit_id)
-    rows.append(observe("wyvern:locked", battle, rider, code, {}))
+    cells = [{"x": x, "y": y} for x in range(3, 6) for y in range(2, 5)]
+    rows.append(observe("wyvern:splash", battle, rider, "oil_splash", {"cells": cells}))
+    add_oil(battle, enemy, rider)
+    rows.append(observe("wyvern:oiled", battle, rider, code, {}))
     enemy.position = Position(10, 10)
     rows.append(observe("wyvern:far", battle, rider, code, {}))
     enemy.position = Position(4, 2)

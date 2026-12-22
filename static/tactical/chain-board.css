@@ -1,0 +1,43 @@
+#board-world .chain-board {
+  display:block; position:absolute; inset:0; width:100%; height:100%;
+  z-index:2; overflow:visible; pointer-events:none; user-select:none;
+}
+#board-world .chain-dim { opacity:.48; }
+/* The original range decoration still serves direct, interactive targeting. */
+#board:has(~ .chain-board:not(.is-targeting)) .cell:is(.is-secondary,.is-preview,.is-target,.is-selected):not(:focus-visible,[data-aim]) {
+  outline:none; box-shadow:none; background:var(--board-cell);
+}
+.chain-board .origin { color:#ffda89; }
+.chain-board .victim { color:#ff806b; }
+.chain-board .reactor { color:#6ae1fe; }
+.chain-board .risk { color:#ffa95d; }
+.chain-board .ally { color:#90e4ce; }
+.chain-board .chain-outline {
+  fill:none; stroke:currentColor; stroke-width:2;
+  filter:drop-shadow(0 1px 1px #08141b);
+}
+.chain-board .chain-links { fill:#ffda89; filter:drop-shadow(0 1px 1px #060f15); }
+.chain-board .chain-links line { stroke:#ffda89; stroke-width:2.25; }
+.chain-board .chain-links path { stroke:#382415; stroke-width:1.5; paint-order:stroke fill; }
+.chain-board .chain-badge rect { fill:#081624; stroke:currentColor; }
+.chain-board .chain-badge text { fill:currentColor; text-anchor:middle; font-weight:700; }
+.chain-board .declared { fill:none; stroke:#ff806b; stroke-width:1.75; }
+.chain-board .splash { fill:#ec9f4520; stroke:#fcb166; stroke-dasharray:5 3; }
+.chain-board .range { fill:#7edbff17; stroke:#80cfff; stroke-width:1.5; }
+.chain-board .chosen { fill:none; stroke:#ffe086; stroke-width:3; }
+.chain-board .evade-outside { color:#77f7ce; fill:#1065509c; }
+.chain-board .evade-risk { color:#ffb088; fill:#783921ad; }
+.chain-board rect:is(.evade-outside,.evade-risk) { stroke:currentColor; stroke-width:2; }
+.chain-board rect.evade-risk { stroke-dasharray:5 3; }
+.chain-board text.evade-glyph {
+  text-anchor:middle; font-weight:900; fill:currentColor;
+  stroke:#071722; stroke-width:2.5; paint-order:stroke fill;
+}
+.chain-board .picked { color:#ffe086; }
+.chain-board .chain-badge.picked rect { fill:#ffe086; stroke:#543615; }
+.chain-board .chain-badge.picked text { fill:#362206; }
+.chain-board .picked.risk { color:#ff9d80; }
+.chain-board .chain-badge.picked.risk rect { fill:#ffad8d; stroke:#681f11; }
+.chain-board .chain-badge.picked.risk text { fill:#401006; }
+.chain-board.is-targeting :is(.chain-outline,.declared):not(.picked) { opacity:.55; }
+:root { --layout-chain-board: 1; }

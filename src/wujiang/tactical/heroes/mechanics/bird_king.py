@@ -26,13 +26,17 @@ from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle
 
 
 class GreatFeatherFanSealStatus(StatusEffect):
+    public_status_flags = ("active_skill_lock",)
+    public_status_description = "不能使用主动技能。"
+    public_skill_block_reason = "大羽毛扇使该单位不能使用主动技能。"
+
     def __init__(self) -> None:
         super().__init__("大羽毛扇封技", "两个本人轮内不能使用主动技能。", duration=2,
                          tick_scope="owner_turn_end")
 
     def blocks_skill_use(self, battle: Battle, actor: Unit, skill: Skill) -> tuple[bool, str]:
         if actor is self.owner and skill.timing == "active":
-            return True, "大羽毛扇使该单位不能使用主动技能。"
+            return True, self.public_skill_block_reason
         return False, ""
 
 
@@ -77,7 +81,7 @@ class GreatFeatherFanSkill(DeclaredAreaSkillMixin, Skill):
             removed = list(recipient.statuses)
             for status in removed:
                 recipient.remove_status(status, battle)
-            recipient.add_status(GreatFeatherFanSealStatus(), source=actor)
+            recipient.add_status(GreatFeatherFanSealStatus(), source=actor, source_component=self)
             battle.record_skill_effect(recipient)
             battle.log_public_event(f"{recipient.name} 的{len(removed)}项持续状态结束，主动技能封锁2轮。",
                                     source=actor, target=recipient)

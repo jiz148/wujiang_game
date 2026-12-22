@@ -7,6 +7,12 @@ from typing import Any, Optional
 class RoomTutorialMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    def start_tutorial_lesson(self, token: str, lesson_id: str) -> None:
+        from wujiang.tactical.rooms.tutorial_lessons import start_lesson
+        with self._lock:
+            self.require_host(token)
+            start_lesson(self, token, lesson_id)
+
     def configure_tutorial(self) -> None:
         from wujiang.tactical.rooms.multiplayer import (
             Position,
@@ -48,6 +54,9 @@ class RoomTutorialMixin:
         )
         if self.tutorial_state is None:
             return None
+        if self.tutorial_state.get("lesson_id"):
+            from wujiang.tactical.rooms.tutorial_lessons import public_lesson
+            return public_lesson(self)
         step_id = str(self.tutorial_state["step_id"])
         return {
             **self.tutorial_state,
@@ -78,6 +87,10 @@ class RoomTutorialMixin:
                 raise RoomError("当前不是可操作的新手教学。")
             if self.tutorial_state["step_id"] != "select_unit":
                 return
+            if self.tutorial_state.get("lesson_id"):
+                from wujiang.tactical.rooms.tutorial_lessons import select_unit
+                select_unit(self, unit_id)
+                return
             unit = self.battle.get_unit(str(unit_id or ""))
             if unit.hero_code != "fire_funeral" or unit.player_id != 1:
                 raise RoomError("这一步请点击你控制的火葬者。")
@@ -90,6 +103,10 @@ class RoomTutorialMixin:
             RoomError,
         )
         if self.tutorial_state is None or self.battle is None:
+            return
+        if self.tutorial_state.get("lesson_id"):
+            from wujiang.tactical.rooms.tutorial_lessons import validate_lesson
+            validate_lesson(self, payload)
             return
         step_id = str(self.tutorial_state["step_id"])
         action_type = str(payload.get("type") or "")
@@ -133,6 +150,10 @@ class RoomTutorialMixin:
         )
         if self.tutorial_state is None or self.battle is None:
             return
+        if self.tutorial_state.get("lesson_id"):
+            from wujiang.tactical.rooms.tutorial_lessons import after_action
+            after_action(self, payload)
+            return
         step_id = str(self.tutorial_state["step_id"])
         action_type = str(payload.get("type") or "")
         if step_id == "move" and action_type == "move":
@@ -166,6 +187,10 @@ class RoomTutorialMixin:
             self.require_seat(token)
             if self.tutorial_state is None or self.tutorial_checkpoint is None:
                 raise RoomError("当前教学阶段还没有可恢复的检查点。")
+            if self.tutorial_state.get("lesson_id"):
+                from wujiang.tactical.rooms.tutorial_lessons import retry_lesson
+                retry_lesson(self)
+                return
             self.battle = copy.deepcopy(self.tutorial_checkpoint)
             self.battle.winner = None
             self.status = "battle"

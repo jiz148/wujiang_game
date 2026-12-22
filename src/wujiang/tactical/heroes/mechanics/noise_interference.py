@@ -13,6 +13,7 @@ from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HeroUnit
 from wujiang.tactical.engine.core import Position
 from wujiang.tactical.engine.core import Skill
+from wujiang.tactical.engine.core import Unit
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.ai_impact_rule import ReviewedR15ImpactMixin
 from wujiang.tactical.heroes.common import StatModifierStatus
@@ -125,13 +126,17 @@ class NoiseWaveSkill(ReviewedR15ImpactMixin, Skill):
 
 
 class InterferenceSkill(ReviewedR15ImpactMixin, Skill):
+    @staticmethod
+    def destroys_unit(unit: Unit) -> bool:
+        return unit.is_clone or getattr(unit, "is_unit_copy", False)
+
     def ai_r15_post_effect_bonus(self, actor, unit, *, alive, player, mana, value, statuses, control):
         if alive and unit.alive and player != actor.player_id and unit.player_id == actor.player_id:
             return 70.0 + value * 0.55
         return 0.0
 
     def ai_hostile_target_impact(self, battle, actor, payload, target):
-        return target.is_clone or (target.is_summon and target.player_id != actor.player_id)
+        return self.destroys_unit(target) or (target.is_summon and target.player_id != actor.player_id)
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.r15_effect_score(self)
@@ -176,7 +181,7 @@ class InterferenceSkill(ReviewedR15ImpactMixin, Skill):
             )
             if effect_ctx.cancelled:
                 continue
-            if unit.is_clone:
+            if self.destroys_unit(unit):
                 unit.alive = False
                 battle.log_public_event(f"{unit.name} 被【干扰】破坏。", source=actor, target=unit)
                 continue

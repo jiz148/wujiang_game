@@ -18,7 +18,7 @@ const DEFAULT_SCREEN = "draft";
 // 于是主菜单会在地址栏留下 `#draft`，下次打开就直接跳进内层，退不回菜单。
 // 只控制前端入口与旧书签。战役存档、房间和服务端接口保持不变。
 export const CAMPAIGN_ENABLED = false;
-export const FLOWS = ["campaign", "skirmish", "library", "settings"]
+export const FLOWS = ["campaign", "skirmish", "tutorial", "library", "settings"]
   .filter(name => name !== "campaign" || CAMPAIGN_ENABLED);
 
 // 左上角写的是"你在哪"。此前它恒为「武将」，于是战役和遭遇战顶着同一个标题，
@@ -26,6 +26,7 @@ export const FLOWS = ["campaign", "skirmish", "library", "settings"]
 const ROUTE_TITLES = {
   campaign: "战役",
   skirmish: "房间大厅",
+  tutorial: "新手教学",
   library: "数据库",
   settings: "设置",
 };
@@ -52,7 +53,7 @@ export function routeTarget(route) {
   const name = String(route || "").replace("#", "");
   if (name === "battle") return { screen: "battle", flow: "" };
   if (name === "autochess") return { screen: "autochess", flow: "" };
-  if (name === "archive") return { screen: "draft", flow: "library", libraryTab: "replays" };
+  if (name === "archive") return { screen: "menu", flow: "", profileTab: "matches" };
   if (FLOWS.includes(name)) return { screen: "draft", flow: name };
   return { screen: "menu", flow: "" };
 }

@@ -65,6 +65,14 @@ class BattleChainMixin:
         else:
             priority_at = getattr(self, "_priority_followup_insert_at", None)
             if priority_at is not None:
+                # Segments of the same reaction must not reopen a slower response window.
+                parent = self.resolving_action
+                if (parent is not None and parent.action_type in {"skill", "skill_effect"}
+                        and queued_action.action_type == "skill_effect" and queued_action.actor_id == parent.actor_id
+                        and parent.payload.get("declaration_id")
+                        and queued_action.payload.get("declaration_id") == parent.payload["declaration_id"]
+                        and not queued_action.payload.get("confirmed_damage_event")):
+                    queued_action.speed = max(parent.speed, queued_action.speed)
                 queued_action.payload["_before_reaction_source_action"] = True
                 self.pending_followup_actions.insert(priority_at, queued_action)
                 self._priority_followup_insert_at = priority_at + 1
@@ -128,8 +136,9 @@ class BattleChainMixin:
                                             self.resolving_action.payload["declared_source_range"])
             resolved_payload.setdefault("origin_action_type", self.resolving_action.payload.get(
                 "origin_action_type", self.resolving_action.action_type))
+            source_key = "action_code" if self.resolving_action.action_type == "reaction_skill" else "skill_code"
             resolved_payload.setdefault("origin_skill_code", self.resolving_action.payload.get(
-                "origin_skill_code") or self.resolving_action.payload.get("skill_code") or "")
+                "origin_skill_code") or self.resolving_action.payload.get(source_key) or "")
         if actor.position is not None:
             resolved_payload.setdefault("declared_source_x", actor.position.x)
             resolved_payload.setdefault("declared_source_y", actor.position.y)
@@ -255,6 +264,10 @@ class BattleChainMixin:
                     if getattr(status, "expire_after_followup_tree", False):
                         unit.remove_status(status, self)
             self.check_win_condition()
+            if self._pending_round_limit:
+                self._pending_round_limit = False
+                if self.winner is None:
+                    self._finish_at_round_limit()
 
 
     def present_reaction_window_or_resolve(self, queued_action: QueuedAction) -> None:
@@ -287,6 +300,19 @@ class BattleChainMixin:
                 unit.player_id != actor.player_id
                 or (queued_action.payload.get("forced_friendly_reactions") and unit is not actor)
                 for unit in targets)
+        if (queued_action.action_type == "skill_effect" and queued_action.payload.get("declaration_id")
+                and queued_action.payload.get("origin_action_type") in {"skill", "reaction_skill"}):
+            # Some effects acquire their first real recipients only after a move.
+            # Keep the original declaration, without re-firing ordinary targeting triggers.
+            actor = self.units.get(queued_action.actor_id)
+            if actor is not None:
+                for uid in queued_action.target_unit_ids:
+                    target = self.units.get(uid)
+                    if target is not None:
+                        for component in target.iter_components():
+                            observe = getattr(component, "on_target_skill_segment_declared", None)
+                            if observe is not None:
+                                observe(self, actor, queued_action.payload)
         if queued_action.payload.get("separate_attack_segments"):
             actor = self.units.get(queued_action.actor_id)
             if actor is None or not actor.alive or actor.banished:
@@ -690,17 +716,20 @@ class BattleChainMixin:
             if queued_action.action_type == "skill_effect":
                 self.resolve_skill_effect(actor, queued_action)
                 return
+            if queued_action.action_type in {"reaction_skill", "reaction_action"} and any(
+                component.blocks_reaction_resolution(self, queued_action)
+                for component in list(actor.iter_components())
+            ):
+                if queued_action.action_type == "reaction_skill":
+                    actor.get_skill(payload["action_code"]).finalize_use(self, actor)
+                self.log_public_event(
+                    f"{actor.name} 的【{queued_action.display_name}】被无效化。", source=actor,
+                )
+                return
             if queued_action.action_type == "reaction_skill":
                 source_action = self.source_action_for_reaction(queued_action)
                 reaction_payload = dict(payload)
                 skill = actor.get_skill(payload["action_code"])
-                if any(component.blocks_reaction_resolution(self, queued_action)
-                       for component in list(actor.iter_components())):
-                    skill.finalize_use(self, actor)
-                    self.log_public_event(
-                        f"{actor.name} 的【{skill.name}】被无效化。", source=actor,
-                    )
-                    return
                 if not skill.declared_reaction_landing_valid(self, actor, payload):
                     skill.finalize_use(self, actor)
                     self.log(f"{actor.name} 的【{skill.name}】因之前的连锁改变落点而落空。")

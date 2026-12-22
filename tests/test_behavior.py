@@ -93,16 +93,25 @@ def frontend_script() -> str:
     # names collide (for example both draft modes use selectedHeroCode).
     scoped_modules = {
         "core/topbar.js", "platform/gate.js", "platform/library.js",
-        "platform/menu.js", "tactical/autochess-ui.js",
+        "platform/menu.js", "platform/profile.js", "platform/profile-friends.js", "tactical/autochess-ui.js",
         "tactical/bp-ui.js", "tactical/room-lobby.js",
+        "platform/academy.js", "tactical/mode-academy.js", "tactical/practice-ui.js",
+        "tactical/field-inspector.js", "tactical/unit-status.js", "tactical/hero-advice.js",
     }
+    catalogs = []
     sources = []
     for path in sorted(STATIC_ROOT.rglob("*.js")):
         if path.name == "analytics.js":
             continue
         source = path.read_text(encoding="utf-8")
+        # The advice catalog imports the five text tables by filename.
+        # Evaluate them before catalog.js reads the default exports.
+        advice = path.parent == STATIC_ROOT / "tactical" / "advice"
+        if advice and source.startswith("export default {"):
+            catalogs.append(f"const {path.stem} = " + source.removeprefix("export default "))
+            continue
         script = strip_module_syntax(source)
-        if path.relative_to(STATIC_ROOT).as_posix() in scoped_modules:
+        if advice or path.name.startswith("lesson-") or path.relative_to(STATIC_ROOT).as_posix() in scoped_modules:
             exports = re.findall(
                 r"^export\s+(?:(?:async)\s+)?(?:function|class|const|let)\s+([A-Za-z_$][\w$]*)",
                 source,
@@ -110,7 +119,7 @@ def frontend_script() -> str:
             )
             script = "\n".join(["(() => {", script, *(f"globalThis.{name} = {name};" for name in exports), "})();"])
         sources.append(script)
-    return "\n".join(sources)
+    return "\n".join(catalogs + sources)
 
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
@@ -7057,6 +7066,47 @@ class AIDecisionBehaviorTests(unittest.TestCase):
 
 
 class HeroBatchH12AIDecisionTests(unittest.TestCase):
+    def test_cat_roar_three_owner_turn_cooldown_and_one_target_turn_control(self) -> None:
+        battle = create_battle(["excel_r142", "elite_soldier"], ["bard"])
+        cat, ally = battle.hero_units(1)
+        target = primary_hero(battle, 2)
+        cat.position, target.position, ally.position = Position(4, 4), Position(5, 4), Position(0, 0)
+        battle.configure_turn_order([cat.unit_id, target.unit_id, ally.unit_id])
+        battle.start_current_turn()
+        skill = cat.get_skill("cat_taunt_roar")
+        payload = {"type": "skill", "unit_id": cat.unit_id, "skill_code": skill.code}
+        self.assertIn("嘲讽之吼（3轮一次", cat.raw_skill_text)
+        self.assertIn("3轮一次", skill.source_fragment)
+        self.assertEqual(skill.to_public_dict(battle)["cooldown_turns"], 3)
+        before = target.current_hp
+        battle.perform_action(payload)
+        self.assertEqual(skill.cooldown_remaining, 3)
+        resolve_pending_chain(battle)
+        self.assertEqual(target.current_hp, before)
+        self.assertTrue(target.has_status("嘲讽之吼"))
+
+        for remaining in (2, 1, 0):
+            end_turns(battle, 1)
+            self.assertIs(battle.current_turn_unit(), target)
+            self.assertEqual(skill.cooldown_remaining, remaining)
+            end_turns(battle, 2)
+            self.assertIs(battle.current_turn_unit(), cat)
+            self.assertFalse(target.has_status("嘲讽之吼"))
+            self.assertEqual(skill.cooldown_remaining, remaining)
+            action = next(item for item in battle.action_snapshot_for(cat)["actions"]
+                          if item["code"] == skill.code)
+            self.assertEqual(action["available"], remaining == 0)
+            self.assertEqual(skill.can_use(battle, cat, payload)[0], remaining == 0)
+            if remaining:
+                self.assertNotEqual(choose_turn_action(battle, cat, "standard").get("skill_code"), skill.code)
+                with self.assertRaises(ActionError):
+                    battle.perform_action(payload)
+
+        battle.perform_action(payload)
+        resolve_pending_chain(battle)
+        self.assertEqual(skill.uses_this_battle, 2)
+        self.assertTrue(target.has_status("嘲讽之吼"))
+
     def test_cat_roar_keeps_declared_area_after_caster_is_moved(self) -> None:
         battle = create_battle("excel_r142", "bard")
         cat, bard = primary_hero(battle, 1), primary_hero(battle, 2)
@@ -7151,7 +7201,7 @@ class HeroBatchH12AIDecisionTests(unittest.TestCase):
         boxer.position = Position(0, 0)
         skill_by_code(boxer, "ring_taunt").execute(battle, boxer, queued.payload)
 
-        self.assertLess(bard.current_hp, before_hp)
+        self.assertEqual(bard.current_hp, before_hp)
         self.assertTrue(bard.has_status("擂台嘲讽"))
 
     def test_red_iron_chain_keeps_declared_line_after_caster_is_moved(self) -> None:
@@ -8458,6 +8508,9 @@ class RoomBehaviorTests(unittest.TestCase):
         self.assertEqual(saved["replay_recording"], "off")
         created = self.api_post("/api/rooms/create", {"player_name": "Host", "mode": "bp"})
         self.assertEqual(created["room"]["mode"], "bp")
+        self.assertEqual(created["room"]["room_settings"], {
+            "ai_mode": "full", "simple_ai": False, "replay_recording": "off", "autochess_replay": False,
+        })
 
     def test_scenario_owner_deletes_a_campaign_and_it_stays_gone(self) -> None:
         # 战役此前只能归档，而归档的仍然留在列表里——试玩几局之后列表再也清不干净。
@@ -13189,7 +13242,7 @@ class RoomBehaviorTests(unittest.TestCase):
         self.assertIn("excel_r033", hero_codes)
         self.assertIn("excel_r034", hero_codes)
         self.assertIn("excel_r035", hero_codes)
-        self.assertNotIn("excel_r038", hero_codes)
+        self.assertIn("excel_r038", hero_codes)
 
     def test_scenario_anonymous_viewer_can_open_room_state_before_joining(self) -> None:
         # Given a host has created a room
@@ -13278,7 +13331,8 @@ class RoomBehaviorTests(unittest.TestCase):
 
     def test_scenario_finished_room_explains_surrender_stats_key_turns_and_mvp(self) -> None:
         # Given a legal human match has recorded effective healing, shield pressure, and damage
-        created = self.api_post("/api/rooms/create", {"player_name": "Alice"})
+        with mock.patch.dict(os.environ, WUJIANG_REPLAY_RECORDING="full"):
+            created = self.api_post("/api/rooms/create", {"player_name": "Alice"})
         room_id = created["room"]["room_id"]
         host_token = created["player_token"]
         joined = self.api_post("/api/rooms/join", {"room_id": room_id, "player_name": "Bob"})
@@ -13571,7 +13625,10 @@ class RoomBehaviorTests(unittest.TestCase):
         joined = self.api_post("/api/rooms/join", {"room_id": room_id, "player_name": "Bob"})
         guest_token = joined["player_token"]
 
-        self.api_post("/api/rooms/set-seat-count", {"room_id": room_id, "player_token": host_token, "seat_count": 4})
+        expanded = self.api_post("/api/rooms/set-seat-count", {"room_id": room_id, "player_token": host_token, "seat_count": 4})
+        self.assertEqual(expanded["room"]["random_roster_size"], 2)
+        self.assertEqual([(s["team_id"], s["random_quota"]) for s in expanded["room"]["seats"]],
+                         [(1, 1), (1, 1), (2, 1), (2, 1)])
         self.api_post(
             "/api/rooms/set-seat-controller",
             {"room_id": room_id, "player_token": host_token, "seat_id": 3, "controller_type": "ai"},
@@ -13580,6 +13637,7 @@ class RoomBehaviorTests(unittest.TestCase):
             "/api/rooms/set-seat-controller",
             {"room_id": room_id, "player_token": host_token, "seat_id": 4, "controller_type": "ai"},
         )
+        self.api_post("/api/rooms/set-seat-team", {"room_id": room_id, "player_token": host_token, "seat_id": 2, "team_id": 2})
         self.api_post("/api/rooms/set-seat-team", {"room_id": room_id, "player_token": host_token, "seat_id": 3, "team_id": 1})
         self.api_post("/api/rooms/set-seat-team", {"room_id": room_id, "player_token": host_token, "seat_id": 4, "team_id": 2})
         self.api_post(
@@ -13608,7 +13666,8 @@ class RoomBehaviorTests(unittest.TestCase):
 
 
     def test_scenario_ai_only_room_can_run_with_pause_step_and_replay_http_api(self) -> None:
-        created = self.api_post("/api/rooms/create", {"player_name": "Alice"})
+        with mock.patch.dict(os.environ, WUJIANG_REPLAY_RECORDING="full"):
+            created = self.api_post("/api/rooms/create", {"player_name": "Alice"})
         room_id = created["room"]["room_id"]
         host_token = created["player_token"]
 
@@ -14139,8 +14198,9 @@ class CombatBehaviorTests(unittest.TestCase):
         bard = primary_hero(battle, 2)
         original_position = hunter.position
 
-        with mock.patch("wujiang.tactical.heroes.mechanics.clone_split.random.choice",
-                        side_effect=lambda values: True if values == (False, True) else values[0]):
+        # The swap roll and the choice of clone are separate decisions.
+        with mock.patch.object(battle, "roll_chance", return_value=True), \
+                mock.patch.object(battle, "choose_random", side_effect=lambda values, **kwargs: values[0]):
             battle.perform_action({"type": "skill", "unit_id": hunter.unit_id, "skill_code": "earth_walker", "cells": [{"x": 2, "y": 4}, {"x": 2, "y": 3}, {"x": 2, "y": 5}]})
 
         # Then the clone keeps the old cell and can still take turn actions this turn
@@ -14155,6 +14215,9 @@ class CombatBehaviorTests(unittest.TestCase):
         # But it cannot attack or use skills
         self.assertTrue(clone.cannot_attack)
         self.assertTrue(clone.cannot_use_skills)
+        effects = clone.to_public_dict(battle)["status_effects"]
+        flags = {flag for effect in effects for flag in effect["flags"]}
+        self.assertTrue({"cannot_attack", "cannot_use_skills"} <= flags)
         self.assertEqual(clone.skills, [])
         bard.position = Position(1, 5)
         with self.assertRaises(ActionError):
@@ -14487,11 +14550,20 @@ class FrontendBehaviorTests(unittest.TestCase):
             globalThis.document = document;
             globalThis.window = window;
         """)
+        ctx.eval(strip_module_syntax(frontend_module("trait-text.js")))
         ctx.eval(strip_module_syntax(frontend_module("hero-hover.js")))
         ctx.eval("bindHeroHover(anchor, hero); anchor.listeners.mouseenter();")
         self.assertEqual(ctx.eval("body.children.length"), 1)
         self.assertEqual(ctx.eval("body.children[0].children[0].textContent"), "妖精王奥尔贝隆 · Lv 4")
         self.assertEqual(ctx.eval("body.children[0].children[3].children[1].textContent"), "审判之石")
+        self.assertEqual(ctx.eval("body.children[0].children[4].children[0].textContent"), "特性1")
+        self.assertEqual(ctx.eval("body.children[0].children[4].children[1].textContent"), "飞行")
+        ctx.eval("""
+            Object.assign(body.children[0], {scrollTop:0, scrollHeight:490, clientHeight:320});
+            anchor.listeners.wheel({deltaY:3, deltaMode:1, preventDefault(){}, stopPropagation(){}});
+            anchor.listeners.wheel({deltaY:5, ctrlKey:true});
+        """)
+        self.assertEqual(ctx.eval("body.children[0].scrollTop"), 54)
         self.assertEqual(ctx.eval("body.children[0].style.left"), "338px")
         self.assertEqual(ctx.eval("body.children[0].style.top"), "332px")
         ctx.eval("anchor.listeners.mouseleave();")
@@ -14504,57 +14576,28 @@ class FrontendBehaviorTests(unittest.TestCase):
     def test_scenario_phase2_mastery_overview_renders_next_goal_and_hero_progress(self) -> None:
         home_source = frontend_module("home-ui.js")
         ctx = quickjs.Context()
-        ctx.eval(
-            """
-            function element(id) {
-              return {
-                id, children: [], textContent: "", className: "", value: 0, max: 0,
-                append(...nodes) { this.children.push(...nodes); },
-                setAttribute(name, value) { this[name] = String(value); },
-                set innerHTML(_value) { this.children = []; },
-              };
-            }
-            const elements = {
-              "mastery-summary": element("mastery-summary"),
-              "mastery-next-goal": element("mastery-next-goal"),
-              "mastery-hero-list": element("mastery-hero-list"),
-            };
-            const document = {
-              getElementById(id) { return elements[id] || null; },
-              createElement() { return element(""); },
-            };
-            globalThis.document = document;
-            """
-        )
-        ctx.eval(strip_module_syntax(home_source))
-        ctx.eval(
-            """
-            WujiangHomeUi.renderProgression({
-              document,
-              state: {
-                progressionBusy: false,
-                progressionError: "",
-                progression: {
-                  total_matches: 3, total_wins: 2, win_rate: 0.6667,
-                  next_goal: {kind: "mastery_level", message: "再获得 1 点熟练度，火葬者即可达到熟练。"},
-                  hero_progress: [{
-                    hero_code: "fire_funeral", hero_name: "火葬者", matches: 3, wins: 2,
-                    mastery_points: 5, mastery_level: "熟练", mastery_threshold: 3,
-                    next_mastery_level: "精通", next_mastery_threshold: 8, points_to_next_level: 3,
-                  }],
-                },
-              },
-            });
-            globalThis.masterySummary = elements["mastery-summary"].textContent;
-            globalThis.goalText = elements["mastery-next-goal"].children[1].textContent;
-            globalThis.heroCardCount = elements["mastery-hero-list"].children.length;
-            globalThis.heroCardTitle = elements["mastery-hero-list"].children[0].children[0].children[0].textContent;
-            """
-        )
-        self.assertEqual(ctx.eval("globalThis.masterySummary"), "3 场 · 2 胜 · 胜率 67%")
-        self.assertIn("火葬者", ctx.eval("globalThis.goalText"))
-        self.assertEqual(ctx.eval("globalThis.heroCardCount"), 1)
-        self.assertEqual(ctx.eval("globalThis.heroCardTitle"), "火葬者")
+        ctx.eval(home_source)
+        ctx.eval("""
+            const hero = {hero_code:"fire", hero_name:"火葬者", matches:3, wins:2, losses:1,
+                win_rate:0.6667, mastery_points:5, mastery_level:"熟练", next_mastery_level:"精通",
+                next_mastery_threshold:8, points_to_next_level:3, mvp_count:1,
+                stats_matches:2, damage_dealt:7.5, opponents:[], recent_results:[]};
+            const other = {...hero, hero_name:"<img>", hero_code:"other", matches:6};
+            const data = {heroes:[hero,other], hero_options:[hero,other], matches:[],
+                next_goal:{hero_code:"fire", message:"火葬者还差 3 点"}};
+            const view = {hero:"fire", search:"", sort:"matches", average:true};
+            const list = WujiangHomeUi.renderHeroes(data,view);
+            const detail = WujiangHomeUi.renderHero(data,view,{matches:6});
+        """)
+        self.assertIn("火葬者还差 3 点", ctx.eval("list"))
+        self.assertIn("&lt;img&gt;", ctx.eval("list"))
+        self.assertNotIn("<img>", ctx.eval("list"))
+        self.assertIn("距离「精通」还差 3 点", ctx.eval("detail"))
+        self.assertIn("66.7%", ctx.eval("detail"))
+        self.assertIn("50%", ctx.eval("detail"))
+        self.assertIn("3.75", ctx.eval("detail"))
+        self.assertNotIn("火葬者", ctx.eval("WujiangHomeUi.heroRows(data,{...view,minimum:true})"))
+        self.assertNotIn("other", ctx.eval("WujiangHomeUi.heroRows(data,{...view,search:'葬'})"))
 
     def test_scenario_p1_accessibility_feedback_and_frontend_modules_are_wired(self) -> None:
         html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
@@ -14590,13 +14633,13 @@ class FrontendBehaviorTests(unittest.TestCase):
         self.assertIn('key === "e"', app_source)
         self.assertIn('event.key === "["', app_source)
         self.assertIn('event.key === "]"', app_source)
-        self.assertIn("WujiangHomeUi?.renderRecentMatches", app_source)
-        self.assertIn('id="mastery-overview"', html)
+        self.assertIn("ui.renderRecentMatches", app_source)
+        self.assertIn('data-pp-tab="heroes"', html)
         self.assertNotIn('id="postgame-next-goal"', html)
         self.assertIn('id="postgame-hero-stats"', html)
         self.assertIn('id="postgame-soldier-stats"', html)
         self.assertIn("renderProgression", home_source)
-        self.assertIn('/api/progression/overview', app_source)
+        self.assertIn('/api/matches/profile', app_source)
         self.assertIn("WujiangReplayUi?.renderToolbar", app_source)
         self.assertIn("WujiangBattleFeedback?.consume", app_source)
 
@@ -15125,6 +15168,7 @@ class FrontendBehaviorTests(unittest.TestCase):
                     const state = {screen:"menu", authUser:{username:"访客"}};
                     const node = () => ({
                       dataset:{}, classList:{add(){}}, children:[],
+                      setAttribute(name,value){this[name]=value},
                       replaceChildren(){this.children=[]}, append(...c){this.children.push(...c)},
                       addEventListener(event, fn){this[event]=fn},
                       get firstElementChild(){return this.children[0]},
@@ -15191,12 +15235,75 @@ class FrontendBehaviorTests(unittest.TestCase):
         ctx.eval(strip_module_syntax(frontend_module("events.js")))
         self.assertAlmostEqual(ctx.eval("cameraScale()"), 0.4)
         self.assertAlmostEqual(ctx.eval("state.boardZoom=1.85; cameraScale()"), 0.74)
-        self.assertAlmostEqual(ctx.eval("state.room.mode='classic'; cameraScale()"), 1.85)
+        self.assertAlmostEqual(ctx.eval("state.room.mode='classic'; cameraScale()"), 0.74)
         self.assertAlmostEqual(ctx.eval("state.room.seat_count=4; cameraScale()"), 0.74)
         self.assertAlmostEqual(ctx.eval("state.room.mode='random'; state.room.seat_count=3; cameraScale()"), 0.74)
+        ctx.eval("state.room.seat_count=2; stage.clientWidth=1274; stage.clientHeight=647; board.offsetWidth=board.offsetHeight=960")
+        for mode in ("classic", "random"):
+            for zoom in (0.7, 1, 1.6):
+                self.assertAlmostEqual(ctx.eval(f"state.room.mode='{mode}'; state.boardZoom={zoom}; cameraScale()"),
+                                       zoom * 623 / 960)
+        ctx.eval("stage.clientWidth=384; stage.clientHeight=630; board.offsetHeight=600")
         ctx.eval("state.screen='autochess'; state.boardZoom=1; board.offsetWidth=600")
         self.assertAlmostEqual(ctx.eval("cameraScale()"), 354 / 600)
         self.assertAlmostEqual(ctx.eval("stage.clientHeight=332; cameraScale()"), 0.5)
+
+    @unittest.skipIf(quickjs is None, "quickjs is required to evaluate frontend modules")
+    def test_portrait_chain_keeps_fitted_board_in_place_without_saving_pan(self) -> None:
+        ctx = quickjs.Context()
+        ctx.eval("""
+            const window = {addEventListener(){}};
+            const state = {screen:"battle", room:{mode:"bp"}, boardZoom:1, boardPanY:0};
+            const board = {offsetWidth:600,offsetHeight:600};
+            const row = {};
+            const stage = {parentElement:row, style:{setProperty(){}}};
+            const $ = id => id==="board-stage" ? stage : board;
+            const getComputedStyle = () => ({getPropertyValue:()=>"222px"});
+            function fitted(width, total, height) {
+              row.clientHeight = total;
+              stage.clientWidth = width;
+              stage.clientHeight = height;
+              const zoom = cameraScale();
+              const size = board.offsetHeight * zoom;
+              return JSON.stringify([size,(height-size)/2 + battleCameraY(0,zoom)]);
+            }
+        """)
+        ctx.eval(strip_module_syntax(frontend_module("events.js")))
+        for width, total, active in ((308, 494, 268), (378, 698, 394), (378, 904, 520)):
+            self.assertEqual(ctx.eval(f"fitted({width},{total},{total})"), ctx.eval(f"fitted({width},{total},{active})"))
+        self.assertEqual(ctx.eval("state.boardPanY"), 0)
+
+    @unittest.skipIf(quickjs is None, "quickjs is required to evaluate frontend modules")
+    def test_side_chain_keeps_fitted_board_stable_with_either_dock(self) -> None:
+        ctx = quickjs.Context()
+        ctx.eval("""
+            const state = {screen:"battle", room:{mode:"bp"}, battle:{}, boardZoom:1, boardPanX:0};
+            const window = {addEventListener(){}, matchMedia:q=>({matches:q.includes("min-width:1180")})};
+            const getComputedStyle = () => ({getPropertyValue:()=>""});
+            const bounds = function() {
+              return {left:this.left, right:this.left+this.clientWidth, width:this.clientWidth};
+            };
+            const row = {left:0, getBoundingClientRect:bounds};
+            const stage = {parentElement:row, getBoundingClientRect:bounds};
+            const board = {};
+            const rail = {querySelector:()=>({offsetWidth:360})};
+            const $ = id => ({"board-stage":stage,"battle-stage-row":row,"battle-right-rail":rail,board})[id];
+            function layout(details, chain) {
+              state.rightRailCollapsed = !details;
+              state.battle.pending_chain = chain ? {} : null;
+              row.clientWidth = details ? 828 : 932;
+              stage.clientHeight = row.clientHeight = details ? 679 : 647;
+              stage.left = details && chain ? 284 : 0;
+              stage.clientWidth = row.clientWidth - (chain ? 284 : 0);
+              board.offsetWidth = board.offsetHeight = row.clientHeight - 42;
+              const zoom = cameraScale();
+              return JSON.stringify([board.offsetWidth*zoom,stage.left+stage.clientWidth/2+battleCameraX(0,zoom)]);
+            }
+        """)
+        ctx.eval(strip_module_syntax(frontend_module("events.js")))
+        for details in ("true", "false"):
+            self.assertEqual(ctx.eval(f"layout({details},false)"), ctx.eval(f"layout({details},true)"))
+        self.assertEqual(ctx.eval("state.boardPanX"), 0)
 
     @unittest.skipIf(quickjs is None, "quickjs is required to evaluate frontend modules")
     def test_join_uses_typed_room_code_once_and_retains_it_after_failure(self) -> None:
@@ -15367,7 +15474,7 @@ class FrontendBehaviorTests(unittest.TestCase):
         self.assertIn('id="skirmish-panel"', html)
         self.assertIn('id="quick-start-panel"', html)
         self.assertIn('id="strategy-panel"', html)
-        self.assertIn('id="recent-matches-panel"', html)
+        self.assertIn('id="player-profile"', html)
         self.assertIn("房间大厅", app_source)
         self.assertIn("display: none", styles)
         self.assertIn("renderHomeFlow", app_source)
@@ -15415,15 +15522,16 @@ class FrontendBehaviorTests(unittest.TestCase):
         self.assertIn("startQuickAiBattle", app_source)
         self.assertIn("同配置再来一局", app_source)
         self.assertIn('recordProductEvent("rematch_start"', app_source)
-        self.assertIn('id="recent-matches-panel"', html)
-        self.assertIn('id="refresh-recent-matches"', html)
-        self.assertIn("refreshRecentMatches", app_source)
-        self.assertIn("openRecentReplay", app_source)
+        self.assertNotIn('id="recent-matches-panel"', html)
+        self.assertNotIn('id="library-tab-replays"', html)
+        self.assertIn('data-pp-tab="matches"', html)
+        self.assertIn('data-pp-action="refresh"', html)
+        self.assertIn("openPlayerProfile", app_source)
         self.assertIn('state.historicalMatchId ? "/api/matches/replay"', app_source)
-        self.assertIn(".recent-match-card", styles)
+        self.assertIn(".pp-match", (ROOT / "static/platform/profile.css").read_text(encoding="utf-8"))
         self.assertIn('id="action-forecast"', html)
         self.assertIn("renderActionForecast", app_source)
-        self.assertIn("estimatedSummaryDamage", app_source)
+        self.assertIn("describeAttack(attack, actor, target, state.battle?.damage_rule)", app_source)
         self.assertIn("explainInvalidBoardChoice", app_source)
         self.assertIn("资源消耗", app_source)
         self.assertIn("预计效果", app_source)
@@ -17060,6 +17168,7 @@ class FrontendBehaviorTests(unittest.TestCase):
         ctx.eval(
             """
             state.authUser = { id: 1, username: "Alice" };
+            globalThis.clearTimeout = () => {};
             const syncedCampaign = JSON.parse(JSON.stringify(state.strategyCampaigns[0]));
             syncedCampaign.name = "战后战役";
             state.strategyCampaigns = [];
@@ -17447,7 +17556,7 @@ class FrontendBehaviorTests(unittest.TestCase):
             globalThis.calls = [];
             render = function () {};
             setRoomMode = function (value) { globalThis.calls.push("mode:" + value); };
-            setRoomSeatCount = function (value) { globalThis.calls.push("seats:" + value); };
+            setRoomSeatCount = function (value, size) { globalThis.calls.push("seats:" + value + "/" + (size ?? "auto")); };
             setRandomRosterSize = function (value) { globalThis.calls.push("roster:" + value); };
             setRoomHeroLimit = function (value) { globalThis.calls.push("limit:" + value); };
             state.profileReady = true;
@@ -17500,9 +17609,31 @@ class FrontendBehaviorTests(unittest.TestCase):
         # 草稿阶段一次请求都不发：拖动数字框的中途不是一次真实的调整。
         self.assertEqual(ctx.eval("globalThis.callsBeforeConfirm"), "")
         # QuickJS 不会在下一次 eval 前自动执行 await 产生的微任务。
-        self.assertEqual(ctx.eval("globalThis.calls.join(',')"), "seats:4,roster:5,limit:3")
+        self.assertEqual(ctx.eval("globalThis.calls.join(',')"), "seats:4/5,limit:3")
         self.assertFalse(ctx.eval("state.roomSetupOpen"))
         self.assertTrue(ctx.eval("state.roomSetupDraft === null"))
+        ctx.eval(
+            """
+            globalThis.calls = [];
+            state.room.random_roster_size = 1;
+            state.room.seat_layouts = {4: {teams:[1,1,2,2], random_size:2}};
+            openRoomSetup();
+            renderRoomSetupDialog();
+            globalThis.singleHint = document.elements["random-roster-size-hint"].textContent;
+            updateRoomSetupDraft("seatCount", "4");
+            renderRoomSetupDialog();
+            globalThis.autoValue = document.elements["random-roster-size-input"].value;
+            globalThis.autoHint = document.elements["random-roster-size-hint"].textContent;
+            confirmRoomSetup();
+            """
+        )
+        for _ in range(16):
+            if not ctx.execute_pending_job():
+                break
+        self.assertIn("辅助", ctx.eval("globalThis.singleHint"))
+        self.assertEqual(ctx.eval("globalThis.autoValue"), "2")
+        self.assertEqual(ctx.eval("globalThis.autoHint"), "红队 1 + 1 名 · 蓝队 1 + 1 名")
+        self.assertEqual(ctx.eval("globalThis.calls.join(',')"), "seats:4/auto")
         ctx.eval(
             """
             globalThis.calls = [];
@@ -17803,6 +17934,49 @@ class FrontendBehaviorTests(unittest.TestCase):
         self.assertEqual(ctx.eval("globalThis.setupLimitInput"), "2")
 
     @unittest.skipIf(quickjs is None, "quickjs is required to evaluate frontend modules")
+    def test_classic_quota_ui_distinguishes_seats_from_heroes_and_preserves_choice(self):
+        ctx = quickjs.Context()
+        for module in ("teams.js", "room-lobby.js", "render.js"):
+            ctx.eval(strip_module_syntax(frontend_module(module)))
+        ctx.eval("""
+            const seat = {player_id:1, team_id:1, hero_total_count:1, classic_quota:1, classic_limit:0};
+            const room = {mode:'classic', status:'lobby', viewer_is_host:true, seat_count:2,
+              seats:[seat, {player_id:2,team_id:2}], classic_team_size:0, classic_effective_team_size:1};
+            const state = {room};
+            const hasRoom = () => true, randomRoomRosterSize = () => 1, isRandomRoomMode = () => false;
+            render = () => {};
+            const calls = [];
+            const setRoomHeroLimit = (value, team) => calls.push([value, team]);
+            const autoConfigureRoom = options => calls.push(options.method);
+            const before = lobbySyncSignature();
+            openRoomSetup();
+            updateRoomSetupDraft('classicTeamSize', '2');
+        """)
+        self.assertFalse(ctx.eval("seatAtHeroLimit(seat)"))
+        self.assertEqual(ctx.eval("calls.length"), 0)
+        ctx.eval("confirmRoomSetup()")
+        while ctx.execute_pending_job():
+            pass
+        self.assertEqual(ctx.eval("JSON.stringify(calls)"), '[["2",true]]')
+        ctx.eval("room.classic_team_size = room.classic_effective_team_size = 2")
+        self.assertTrue(ctx.eval("before !== lobbySyncSignature()"))
+        self.assertEqual(ctx.eval("roomLineupFormat(room)"), "1v1 · 武将 2v2")
+        ctx.eval("""
+            seat.classic_quota = seat.classic_limit = 1;
+            room.seats.push({player_id:3,team_id:1}, {player_id:4,team_id:2});
+            openAutoConfigure();
+        """)
+        self.assertTrue(ctx.eval("seatAtHeroLimit(seat)"))
+        self.assertEqual(ctx.eval("classicQuotaLabel(seat)"), "已选 1 / 1 名")
+        self.assertEqual(ctx.eval("roomLineupFormat(room)"), "2v2 · 武将 2v2")
+        self.assertEqual(ctx.eval("state.autoConfigureDraft.method"), "team")
+        ctx.eval("confirmAutoConfigure()")
+        self.assertEqual(ctx.eval("calls[1]"), "team")
+        ctx.eval("room.mode = 'random'; openAutoConfigure()")
+        self.assertEqual(ctx.eval("state.autoConfigureDraft.method"), "count")
+        self.assertEqual(ctx.eval("classicQuotaLabel(seat)"), "")
+
+    @unittest.skipIf(quickjs is None, "quickjs is required to evaluate frontend modules")
     def test_scenario_room_panel_does_not_rerender_while_seat_controller_select_is_active(self) -> None:
         app_source = frontend_source()
         ctx = quickjs.Context()
@@ -17982,9 +18156,9 @@ class FrontendBehaviorTests(unittest.TestCase):
             canInteract = function () { return false; };
             isChainMode = function () { return false; };
             isRespawnMode = function () { return false; };
-            const active = createElement("select", "active-seat-controller");
-            active.dataset.seatController = "2";
-            document.activeElement = active;
+            const activeSeatController = createElement("select", "active-seat-controller");
+            activeSeatController.dataset.seatController = "2";
+            document.activeElement = activeSeatController;
             render();
             globalThis.roomPanelsRendered = roomPanelsRendered;
             globalThis.seatCardsMarkup = document.getElementById("seat-cards").innerHTML;
@@ -18560,6 +18734,7 @@ class FrontendBehaviorTests(unittest.TestCase):
                 _textContent: "",
                 _innerHTML: "",
                 classList: createClassList(),
+                setAttribute(key, value) { this[key] = String(value); },
                 append(...nodes) {
                   nodes.forEach((node) => {
                     node.parentNode = this;
@@ -18758,6 +18933,7 @@ class FrontendBehaviorTests(unittest.TestCase):
                 _textContent: "",
                 _innerHTML: "",
                 classList: createClassList(),
+                setAttribute(key, value) { this[key] = String(value); },
                 append(...nodes) {
                   nodes.forEach((node) => {
                     node.parentNode = this;
@@ -19427,6 +19603,7 @@ class FrontendBehaviorTests(unittest.TestCase):
                 _textContent: "",
                 _innerHTML: "",
                 classList: createClassList(),
+                replaceChildren(...nodes) { this.children = nodes; },
                 append(...nodes) {
                   this.children.push(...nodes);
                 },
@@ -19520,6 +19697,13 @@ class FrontendBehaviorTests(unittest.TestCase):
               setTimeout() { return 1; },
               clearTimeout() {},
             };
+            const {setTimeout, clearTimeout} = window;
+            // This QuickJS build predates the browser's Array.findLast.
+            if (!Array.prototype.findLast) Object.defineProperty(Array.prototype, "findLast", {
+              value(callback) {
+                for (let i = this.length - 1; i >= 0; --i) if (callback(this[i], i, this)) return this[i];
+              }
+            });
 
             const history = { replaceState() {} };
             const localStorage = storageFactory();
@@ -19839,6 +20023,12 @@ class FrontendBehaviorTests(unittest.TestCase):
 
 
 class MountedRiderBehaviorTests(unittest.TestCase):
+    def load_board_renderer(self, ctx, render_board):
+        net = frontend_module("net.js")
+        layout = net[net.index("export function sharedBodyCell("):net.index("function unitFootprintSize(")]
+        ctx.eval("function bindReactionReader(){} function holdingBoardChoice(){return false;}")
+        ctx.eval(strip_module_syntax(layout + render_board))
+
     def test_mount_movement_carries_rider_without_spending_rider_movement(self):
         for hero_code, mount_code in (("masamune", "motor_horse"), ("dragon_rider", "dragon_mount")):
             for via_skill in (False, True):
@@ -19919,6 +20109,9 @@ class MountedRiderBehaviorTests(unittest.TestCase):
               occupied_cells:[{x:2,y:2}],footprint:{width:1,height:1},
               mounted_on_unit_id:'mount',statuses:[],mana:1};
             const state={battle:{board:{width:5,height:5},units:[rider,mount]},boardZoom:1,aiPreview:null};
+            function renderChainResponse(){} function renderTurnBar(){} function isChainMode(){return false;}
+            function viewerMustCommand(){} function actionPresentation(){} function onActionClick(){}
+            function chainQueuedActionPrompt(){} function unitDetailOptions(){} let placeMovePanel;
             function currentPreview(){return {cellKeys:new Set(),secondaryCellKeys:new Set(),
               destinationCellKeys:new Set(),targetIds:new Set()};}
             function viewerTeamId(){return 1;}
@@ -19946,7 +20139,7 @@ class MountedRiderBehaviorTests(unittest.TestCase):
             function trimNumber(value){return String(value);} function renderHoverCard(){}
             function restoreHoverFromPointer(){}
         """)
-        ctx.eval(strip_module_syntax(render_board))
+        self.load_board_renderer(ctx, render_board)
         ctx.eval("renderBoard()")
         self.assertTrue(ctx.eval("pieces.children.some(piece=>piece.dataset.unitId==='rider' && piece.className.includes('is-mounted-rider') && piece.tabIndex===0 && piece.listeners.pointerenter)"))
         self.assertTrue(ctx.eval("pieces.children.some(piece=>piece.dataset.unitId==='mount' && piece.className.includes('is-footprint'))"))
@@ -19955,6 +20148,13 @@ class MountedRiderBehaviorTests(unittest.TestCase):
         self.assertTrue(ctx.eval("board.children[12].attrs['aria-label'].includes('坐骑')"))
         ctx.eval("state.battle.board.terrain=[{x:2,y:2,kind:'big_rock'}]; renderBoard()")
         self.assertTrue(ctx.eval("board.children.some(cell => String(cell.attrs?.['aria-label'] || '').includes('大石头地形'))"))
+        # A legacy save may have both bodies on the same square without the link.
+        ctx.eval("rider.mounted_on_unit_id=null; mount.ridden_by_unit_id=null; pieces.children=[]; renderBoard()")
+        self.assertTrue(ctx.eval("pieces.children.some(p=>p.dataset.unitId==='rider' && p.className.includes('is-shared-occupant') && p.tabIndex===0)"))
+        self.assertFalse(ctx.eval("pieces.children.some(p=>p.className==='mount-health-badge')"))
+        self.assertEqual(ctx.eval("sharedBodyCell(mount).y"), 3)
+        ctx.eval("rider.banished=true; mount.ridden_by_unit_id='rider'; pieces.children=[]; renderBoard()")
+        self.assertFalse(ctx.eval("pieces.children.some(p=>p.dataset.unitId==='rider' || p.className==='mount-health-badge')"))
 
     @unittest.skipIf(quickjs is None, "quickjs is required to check terrain-overlap rendering")
     def test_oberon_renders_above_world_seed_as_a_clickable_piece(self):
@@ -19975,6 +20175,9 @@ class MountedRiderBehaviorTests(unittest.TestCase):
             const oberon={id:'oberon',name:'妖精王奥尔贝隆',player_id:1,position:{x:3,y:3},
               occupied_cells:[{x:3,y:3}],footprint:{width:1,height:1},statuses:[],mana:5};
             const state={battle:{board:{width:10,height:10},units:[seed,oberon]},boardZoom:1,aiPreview:null};
+            function renderChainResponse(){} function renderTurnBar(){} function isChainMode(){return false;}
+            function viewerMustCommand(){} function actionPresentation(){} function onActionClick(){}
+            function chainQueuedActionPrompt(){} function unitDetailOptions(){} let placeMovePanel;
             function currentPreview(){return {cellKeys:new Set(),secondaryCellKeys:new Set(),
               destinationCellKeys:new Set(),targetIds:new Set()};}
             function viewerTeamId(){return 1;}
@@ -20002,7 +20205,7 @@ class MountedRiderBehaviorTests(unittest.TestCase):
             function trimNumber(value){return String(value);} function renderHoverCard(){}
             function restoreHoverFromPointer(){}
         """)
-        ctx.eval(strip_module_syntax(render_board))
+        self.load_board_renderer(ctx, render_board)
         ctx.eval("renderBoard()")
         self.assertTrue(ctx.eval("pieces.children.some(piece=>piece.dataset.unitId==='seed' && piece.style.zIndex==='4')"))
         self.assertTrue(ctx.eval("pieces.children.some(piece=>piece.dataset.unitId==='oberon' && piece.style.zIndex==='6' && piece.className.includes('is-terrain-occupant') && piece.tabIndex===0)"))
@@ -20873,7 +21076,8 @@ class DevelopedHeroReviewR04BehaviorTests(unittest.TestCase):
         ally = next(unit for unit in battle.all_units() if unit.hero_code == "ellie")
         mount = summon_by_code(battle, 1, "motor_horse")
         self.reach_turn(battle, ally)
-        battle.remove_unit(mount)
+        mount.alive = False
+        battle.cleanup_dead_units()
         status = actor.get_status("摩托马召回冷却")
         self.assertEqual(status.duration, 1)
         self.reach_turn(battle, actor)
@@ -23231,18 +23435,21 @@ class DevelopedHeroReviewR08FreyBehaviorTests(unittest.TestCase):
     def test_ring_has_friendly_fire_and_deduplicates_mount_recipient(self):
         battle, actor, enemy = self.fixture()
         mount = create_hero("bard", 2)
-        mount.is_summon = True
+        mount.is_mount = mount.is_summon = True
+        mount.mount_owner_id = enemy.unit_id
         mount.max_health = mount.current_hp = 5
         battle.set_mounted_state(enemy, mount)
         battle.add_unit(mount, Position(6, 4))
         ally = create_hero("bard", 1)
         ally.max_health = ally.current_hp = 5
         battle.add_unit(ally, Position(5, 5))
-        with mock.patch.object(battle, "resolve_damage", wraps=battle.resolve_damage) as resolve:
-            battle.perform_action(self.flash(actor, enemy, Position(5, 4)))
-            resolve_pending_chain(battle)
-        hits = [call.args[0].target.unit_id for call in resolve.call_args_list]
-        self.assertEqual(hits.count(mount.unit_id), 1)
+        # The chain preview also simulates a hit. Check the committed HP changes.
+        one_hit = battle.damage_rule.calculate_damage(actor.stat("attack"), mount.stat("defense"))
+        battle.perform_action(self.flash(actor, mount, Position(5, 4)))
+        resolve_pending_chain(battle)
+        self.assertGreater(one_hit, 0)
+        self.assertEqual(mount.current_hp, 5 - one_hit)
+        self.assertEqual(enemy.current_hp, 5)
         self.assertLess(ally.current_hp, 5)
         self.assertEqual(actor.current_hp, 1)
 
@@ -23484,7 +23691,8 @@ class DevelopedHeroReviewR08FriedBehaviorTests(unittest.TestCase):
         for unit in (summon, clone):
             self.assertEqual(unit.stat("defense"), unit.base_stats.defense + 2)
             self.assertTrue(battle.unit_can_use_block_counter(unit))
-            self.assertEqual(battle.allied_basic_heal_amount(unit, unit), 0.25)
+            self.assertEqual(battle.allied_basic_heal_amount(unit, unit), 0)
+            self.assertEqual(battle.allied_basic_heal_amount(unit, actor), 0.25)
         self.assertEqual(hero.stat("defense"), hero.base_stats.defense)
         self.assertFalse(battle.unit_can_use_block_counter(hero))
         summon.player_id = 2
@@ -23538,15 +23746,22 @@ class DevelopedHeroReviewR08FriedBehaviorTests(unittest.TestCase):
         soldier.refresh_for_turn(battle)
         self.assertEqual(soldier.current_mana, 1)
 
-    def test_official_ally_attack_heals_self_and_ignores_hostile_defenses(self):
+    def test_official_ally_attack_excludes_self_and_ignores_hostile_defenses(self):
         battle, actor, _ = self.fixture()
-        actor.current_hp, actor.shields, actor.dodge_charges = 0.5, 1, 1
-        actor.magic_immunity = actor.physical_immunity = True
+        ally = self.ally(battle, actor, Position(5, 4), hero=True)
+        actor.current_hp = ally.current_hp = 0.5
+        ally.shields = ally.dodge_charges = 1
+        ally.magic_immunity = ally.physical_immunity = True
         attack = next(action for action in battle.action_snapshot_for(actor)["actions"] if action["code"] == "attack")
-        self.assertIn(actor.unit_id, attack["preview"]["allied_heal_target_ids"])
-        battle.perform_action({"type": "attack", "unit_id": actor.unit_id, "target_unit_id": actor.unit_id})
+        self.assertNotIn(actor.unit_id, attack["preview"]["target_unit_ids"])
+        self.assertNotIn(actor.unit_id, attack["preview"]["allied_heal_target_ids"])
+        self.assertIn(ally.unit_id, attack["preview"]["allied_heal_target_ids"])
+        with self.assertRaises(ActionError):
+            battle.perform_action({"type": "attack", "unit_id": actor.unit_id, "target_unit_id": actor.unit_id})
+        self.assertEqual((actor.current_hp, actor.attacks_used), (0.5, 0))
+        battle.perform_action({"type": "attack", "unit_id": actor.unit_id, "target_unit_id": ally.unit_id})
         self.assertIsNone(battle.pending_chain)
-        self.assertEqual((actor.current_hp, actor.shields, actor.dodge_charges, actor.attacks_used), (0.75, 1, 1, 1))
+        self.assertEqual((ally.current_hp, ally.shields, ally.dodge_charges, actor.attacks_used), (0.75, 1, 1, 1))
 
     def test_shared_ally_attack_heals_demon_and_respects_healing_lock(self):
         battle, actor, _ = self.fixture()
@@ -23578,13 +23793,15 @@ class DevelopedHeroReviewR08FriedBehaviorTests(unittest.TestCase):
     def test_ai_has_real_heal_candidates_and_rejects_full_hp(self):
         from wujiang.tactical.rooms import ai
         battle, actor, _ = self.fixture()
-        actor.current_hp = 0.5
+        ally = self.ally(battle, actor, Position(5, 4), hero=True)
+        actor.current_hp = ally.current_hp = 0.5
         action = next(item for item in battle.action_snapshot_for(actor)["actions"] if item["code"] == "attack")
         candidates = ai.build_attack_candidates(battle, actor, action, difficulty_profile("standard"))
-        self.assertTrue(any(item.payload.get("target_unit_id") == actor.unit_id and item.score > 0 for item in candidates))
-        actor.current_hp = 1
-        candidates = ai.build_attack_candidates(battle, actor, action, difficulty_profile("standard"))
         self.assertFalse(any(item.payload.get("target_unit_id") == actor.unit_id for item in candidates))
+        self.assertTrue(any(item.payload.get("target_unit_id") == ally.unit_id and item.score > 0 for item in candidates))
+        ally.current_hp = 1
+        candidates = ai.build_attack_candidates(battle, actor, action, difficulty_profile("standard"))
+        self.assertFalse(any(item.payload.get("target_unit_id") == ally.unit_id for item in candidates))
 
     def test_ai_inspire_requires_current_useful_movement_and_skips_repeat(self):
         from wujiang.tactical.rooms import ai
@@ -23645,20 +23862,24 @@ class DevelopedHeroReviewR08FriedBehaviorTests(unittest.TestCase):
         unit = self.ally(battle, actor, Position(5, 4))
         unit.turn_ready = True
         unit.traits.append(AreaAttack().bind(unit))
-        unit.current_hp = 0.5
+        actor.current_hp = unit.current_hp = 0.5
         enemy.position = Position(5, 5)
         enemy_hp = enemy.current_hp
         action = next(item for item in battle.action_snapshot_for(unit)["actions"] if item["code"] == "allied_heal_attack")
-        self.assertIn(unit.unit_id, action["preview"]["target_unit_ids"])
+        self.assertNotIn(unit.unit_id, action["preview"]["target_unit_ids"])
+        self.assertIn(actor.unit_id, action["preview"]["target_unit_ids"])
         candidates = ai.build_attack_candidates(battle, unit, action, difficulty_profile("standard"))
-        self.assertTrue(any(item.payload.get("target_unit_id") == unit.unit_id and item.score > 0 for item in candidates))
-        battle.perform_action({"type": "attack", "unit_id": unit.unit_id, "target_unit_id": unit.unit_id,
+        self.assertTrue(any(item.payload.get("target_unit_id") == actor.unit_id and item.score > 0 for item in candidates))
+        with self.assertRaises(ActionError):
+            battle.perform_action({"type": "attack", "unit_id": unit.unit_id, "target_unit_id": unit.unit_id,
+                                   **action["attack_payload"]})
+        battle.perform_action({"type": "attack", "unit_id": unit.unit_id, "target_unit_id": actor.unit_id,
                                **action["attack_payload"]})
-        self.assertEqual((unit.current_hp, unit.attacks_used, enemy.current_hp), (0.75, 1, enemy_hp))
+        self.assertEqual((actor.current_hp, unit.current_hp, unit.attacks_used, enemy.current_hp), (0.75, 0.5, 1, enemy_hp))
         unit.attacks_used = 0
         unit.position = Position(10, 10)
         with self.assertRaises(ActionError):
-            battle.perform_action({"type": "attack", "unit_id": unit.unit_id, "target_unit_id": unit.unit_id,
+            battle.perform_action({"type": "attack", "unit_id": unit.unit_id, "target_unit_id": actor.unit_id,
                                    **action["attack_payload"]})
 
     def test_skill_damage_with_attack_tag_does_not_become_friendly_healing(self):
@@ -25603,7 +25824,12 @@ class DevelopedHeroReviewR10RedBehaviorTests(unittest.TestCase):
         second.base_stats.defense = 6
         preview = battle.basic_attack_preview_for_payload(actor)
         self.assertIn(second.unit_id, preview["target_unit_ids"])
-        self.assertEqual(len(preview["cells"]), battle.width * battle.height)
+        self.assertEqual(len(preview["cells"]), battle.width * battle.height - len(battle.unit_cells(actor)))
+        self.assertNotIn(actor.unit_id, preview["target_unit_ids"])
+        self.assertNotIn(actor.position.to_dict(), preview["cells"])
+        with self.assertRaises(ActionError):
+            battle.perform_action({"type": "attack", "unit_id": actor.unit_id, **actor.position.to_dict()})
+        self.assertEqual(actor.attacks_used, 0)
         self.assertTrue(preview["cell_targeted_attack"])
         self.attack(battle, actor, first, attack_cells=[first.position.to_dict()])
         self.assertEqual((first.current_hp, second.current_hp, actor.attacks_used), (9, 10, 1))
@@ -26249,16 +26475,20 @@ class DevelopedHeroReviewR10NatsumeBehaviorTests(unittest.TestCase):
         self.assertIs(ally.get_status("风壁计数点"), marker)
         self.assertEqual(ally.current_mana, ally.max_mana())
 
-    def test_self_support_preview_and_summary_match_actual_effect(self):
-        battle, actor, _, _, _ = self.fixture()
-        actor.current_mana = 2
+    def test_support_preview_and_summary_exclude_self(self):
+        battle, actor, ally, _, _ = self.fixture()
+        actor.current_mana = ally.current_mana = 2
         preview = battle.basic_attack_preview_for_payload(actor)
-        self.assertIn(actor.unit_id, preview["target_unit_ids"])
-        queued = battle.build_queued_action({"type": "attack", "unit_id": actor.unit_id, "target_unit_id": actor.unit_id})
+        self.assertNotIn(actor.unit_id, preview["target_unit_ids"])
+        self.assertIn(ally.unit_id, preview["target_unit_ids"])
+        with self.assertRaises(ActionError):
+            self.attack(battle, actor, actor)
+        self.assertEqual((actor.current_mana, actor.attacks_used, actor.has_status("风壁计数点")), (2, 0, False))
+        queued = battle.build_queued_action({"type": "attack", "unit_id": actor.unit_id, "target_unit_id": ally.unit_id})
         self.assertIn("回复1魔", battle.queued_action_effect_summary(queued))
         self.assertNotIn("结算伤害", battle.queued_action_effect_summary(queued))
-        self.attack(battle, actor, actor)
-        self.assertEqual((actor.current_hp, actor.current_mana), (10, 3))
+        self.attack(battle, actor, ally)
+        self.assertEqual((ally.current_hp, ally.current_mana), (10, 3))
 
     def test_effect_immunity_blocks_support_resources_and_mark(self):
         battle, actor, ally, _, _ = self.fixture()
@@ -26517,6 +26747,7 @@ class DevelopedHeroReviewR10NatsumeBehaviorTests(unittest.TestCase):
         battle, actor, ally, _, _ = self.fixture()
         mount = create_hero("bard", 1)
         mount.is_mount, mount.is_summon = True, True
+        mount.mount_owner_id = ally.unit_id
         mount.set_footprint_offsets([(0, 0), (0, 1)])
         battle.set_mounted_state(ally, mount)
         battle.add_unit(mount, ally.position)
@@ -26707,14 +26938,14 @@ class DevelopedHeroReviewR11AaronBehaviorTests(unittest.TestCase):
         aaron.add_status(AaronDestroyedSummonPendingStatus())
         aura.on_owner_turn_start(battle)
         self.assertAlmostEqual(unicorn.current_hp, 0.25)
-        self.assertAlmostEqual(aaron.current_mana, aaron.max_mana())
+        self.assertEqual(aaron.current_mana, 0)
         self.assertTrue(aaron.has_status("独角兽遗辉"))
 
         unicorn.remove_status(unicorn.get_status("碧玉闪光"), battle)
         unicorn.current_hp = 0.25
         aaron.add_status(AaronDestroyedSummonPendingStatus())
         aura.on_owner_turn_start(battle)
-        self.assertAlmostEqual(unicorn.current_hp, unicorn.max_health)
+        self.assertAlmostEqual(unicorn.current_hp, 0.5)
 
     def test_holy_light_pierces_one_shield_even_on_nondark_lock_target(self) -> None:
         battle = create_battle("excel_r032", "bard")
@@ -26727,7 +26958,7 @@ class DevelopedHeroReviewR11AaronBehaviorTests(unittest.TestCase):
         pattern = next(cells for cells in holy.patterns(battle, aaron)
                        if enemy.position in cells)
         holy.execute(battle, aaron, {"cells": [cell.to_dict() for cell in pattern]})
-        self.assertEqual(enemy.shields, 0)
+        self.assertEqual(enemy.shields, 1)
         self.assertTrue(enemy.has_status("被动封锁"))
 
     def test_light_aura_heals_actual_ridden_recipient_and_both_sides_once(self) -> None:
@@ -26766,8 +26997,10 @@ class DevelopedHeroReviewR11AaronBehaviorTests(unittest.TestCase):
         end_turns(battle, 2)
         self.assertFalse(aaron.has_status("独角兽遗辉待生效"))
         self.assertTrue(aaron.has_status("独角兽遗辉"))
-        self.assertAlmostEqual(aaron.current_hp, aaron.max_health)
-        self.assertAlmostEqual(aaron.current_mana, aaron.max_mana())
+        # Morning light heals a quarter. Losing a summon grants stats, not a refill.
+        self.assertAlmostEqual(aaron.current_hp, 0.5)
+        self.assertEqual(aaron.current_mana, 0)
+        self.assertEqual([aaron.stat(key) for key in ("attack", "defense", "speed")], [5, 5, 5])
         end_turns(battle, 1)
         self.assertFalse(aaron.has_status("独角兽遗辉"))
 
@@ -27675,6 +27908,20 @@ class DevelopedHeroReviewR15BehaviorTests(unittest.TestCase):
         self.assertEqual(protected.player_id, 2)
         self.assertTrue(immune.alive)
 
+    def test_interference_destroys_acting_copies_instead_of_taking_control(self):
+        from wujiang.tactical.heroes.mipa import MipaCopy
+
+        battle = create_battle("excel_r094", "excel_r294")
+        noise, mipa = primary_hero(battle, 1), primary_hero(battle, 2)
+        noise.position, mipa.position = Position(1, 1), Position(8, 8)
+        mipa.max_health = mipa.current_hp = 8
+        replica = MipaCopy(2, mipa)
+        battle.summon_unit(replica, Position(3, 1), summoner=mipa)
+        skill = noise.get_skill("interference")
+        skill.execute(battle, noise, {"cells": self.pattern(skill, battle, noise, (replica,), (noise,))})
+        self.assertFalse(replica.alive)
+        self.assertEqual(replica.player_id, 2)
+
     def test_interference_does_not_take_destroyed_summons(self):
         battle = create_battle("excel_r094", "bard")
         noise, bard = primary_hero(battle, 1), primary_hero(battle, 2)
@@ -27901,11 +28148,22 @@ class DevelopedHeroReviewR15BehaviorTests(unittest.TestCase):
     def test_control_handoff_frontend_shows_the_new_player_and_subject(self):
         import quickjs
         ctx = quickjs.Context()
-        ctx.eval("function unitById(id) { return id === 'summon' ? {name:'美杜莎',player_id:1} : {name:'原主人',player_id:2}; }")
+        ctx.eval("""
+            const state = {battle: {
+                active_turn_unit_id: 'old', active_player: 1, control_handoff_unit_id: 'summon',
+                units: [{id:'summon', name:'美杜莎', player_id:1}, {id:'old', name:'原主人', player_id:2}]
+            }};
+            const banner = {classList:{toggle(){}}, replaceChildren(){}, append(...items){this.items = items;}};
+            const document = {createElement: () => ({})};
+            const $ = () => banner, hasBattle = () => true, isGameOver = () => false;
+            const unitById = id => state.battle.units.find(unit => unit.id === id);
+            const battleSeatLabel = team => String(team);
+        """)
+        ctx.eval(strip_module_syntax(frontend_module("turn-bar.js")))
         ctx.eval(strip_module_syntax(frontend_module("battle-ui.js")))
-        ctx.eval("const battle = {active_turn_unit_id:'old',active_player:1,control_handoff_unit_id:'summon'};")
-        self.assertEqual(ctx.eval("currentTurnPlayerId(battle)"), 1)
-        self.assertEqual(ctx.eval("currentTurnSubject(battle)"), "美杜莎（控制权交接）")
+        ctx.eval("renderBattleTurnBanner()")
+        self.assertEqual(ctx.eval("banner.items[2].textContent"), "1")
+        self.assertEqual(ctx.eval("banner.items[3].textContent"), "的美杜莎（控制权交接）回合")
 
 
 class DevelopedHeroReviewR16BehaviorTests(unittest.TestCase):
@@ -28315,7 +28573,7 @@ class DevelopedHeroReviewR16BehaviorTests(unittest.TestCase):
             self.assertEqual(coin.call_count, 1)
             fuma.notify_action_declared(battle, "skill", {"skill_code": "evasion"})
             self.assertEqual(coin.call_count, 1)
-        self.assertTrue(any("风魔随机回魔" in line and "获得 0.5" in line for line in battle.logs))
+        self.assertTrue(any("回魔判定成功" in line and "获得 0.5" in line for line in battle.logs))
 
     def test_fuma_coin_is_public_even_when_covered_target_is_hidden(self):
         from wujiang.tactical.heroes.common import InvincibleUntilActionStatus
@@ -28326,7 +28584,7 @@ class DevelopedHeroReviewR16BehaviorTests(unittest.TestCase):
             battle.perform_action(payload)
             resolve_pending_chain(battle)
         self.assertEqual(coin.call_count, 1)
-        self.assertEqual(sum("风魔随机回魔" in line for line in battle.logs), 1)
+        self.assertEqual(sum("回魔判定" in line for line in battle.logs), 1)
 
     def test_fuma_damage_uses_old_area_but_landing_move_starts_at_real_body(self):
         from wujiang.tactical.engine.core import Trait
@@ -32721,8 +32979,7 @@ class SeptemberRuleClarificationBehaviorTests(unittest.TestCase):
         actor, target = primary_hero(battle, 1), primary_hero(battle, 2)
         actor.position, target.position = Position(4, 4), Position(5, 4)
         target.current_mana = 2
-        with mock.patch("wujiang.tactical.heroes.mechanics.water_ninja.random.choice",
-                        side_effect=lambda choices: True if choices == (False, True) else choices[0]):
+        with mock.patch.object(battle, "roll_chance", return_value=True):
             battle.perform_action({"type": "attack", "unit_id": actor.unit_id, "target_unit_id": target.unit_id})
             self.assertIsNotNone(battle.pending_chain)
             self.assertTrue(any(option.action_code == "light_wall" for options in
@@ -32752,7 +33009,7 @@ class SeptemberRuleClarificationBehaviorTests(unittest.TestCase):
             for x in range(3, 6):
                 if (x, y) != (4, 4):
                     battle.add_unit(create_hero("bard", actor.player_id), Position(x, y))
-        with mock.patch("wujiang.tactical.heroes.excel_roster.random.choice", return_value=old):
+        with mock.patch.object(battle, "roll_chance", return_value=True):
             battle.perform_action({"type": "attack", "unit_id": actor.unit_id, "target_unit_id": target.unit_id})
             resolve_pending_chain(battle)
         self.assertEqual((actor.position, old.position), (old_position, Position(4, 4)))
@@ -32764,12 +33021,13 @@ class SeptemberRuleClarificationBehaviorTests(unittest.TestCase):
         actor.position, target.position = Position(4, 4), Position(5, 4)
         queued = battle.build_queued_action({"type": "attack", "unit_id": actor.unit_id,
                                              "target_unit_id": target.unit_id})
-        actor.position = Position(8, 8)
-        with mock.patch("wujiang.tactical.heroes.mechanics.water_ninja.random.choice",
-                        side_effect=lambda choices: True if choices == (False, True) else choices[0]):
+        actual = Position(battle.width - 1, battle.height - 1)
+        actor.position = actual
+        with mock.patch.object(battle, "roll_chance", return_value=True):
             battle.resolve_queued_action(queued)
         clones = [unit for unit in battle.all_units() if unit.is_clone and unit.summoner_id == actor.unit_id]
-        self.assertEqual((actor.position, clones[0].position), (Position(7, 7), Position(8, 8)))
+        self.assertEqual((actor.position, clones[0].position),
+                         (Position(actual.x - 1, actual.y - 1), actual))
 
     def test_fried_allied_attack_heals_attacked_ally_only(self):
         battle = create_battle("excel_r024", "bard")
@@ -33936,6 +34194,7 @@ class BPRoomBehaviorTests(unittest.TestCase):
               return null;
             }
         """)
+        ctx.eval(strip_module_syntax(frontend_module("trait-text.js")))
         ctx.eval(strip_module_syntax(frontend_module("hero-hover.js")))
         ctx.eval(strip_module_syntax(frontend_module("bp-ui.js")))
         return ctx
@@ -38026,7 +38285,7 @@ class NewBatch253AncientBehaviorTests(unittest.TestCase):
         resolve_pending_chain(battle)
         self.assertAlmostEqual(enemy.current_hp, 1)
         self.assertAlmostEqual(ally.current_hp, 1)
-        self.assertEqual(enemy.shields, 0)
+        self.assertEqual(enemy.shields, 1)
         self.assertEqual(mech.current_hp, 2)
         self.assertEqual(horse.current_hp, 2)
 
@@ -38478,6 +38737,83 @@ class FriendlyEffectDefaultBehaviorTests(unittest.TestCase):
         battle.start_current_turn()
         return battle, attacker, ally, enemy
 
+    def test_basic_attack_cannot_select_self_but_can_select_same_named_ally(self):
+        battle, attacker, ally, _ = self.fixture("bard")
+        preview = battle.basic_attack_preview_for_payload(attacker)
+        self.assertNotIn(attacker.unit_id, preview["target_unit_ids"])
+        self.assertNotIn(attacker.position.to_dict(), preview["cells"])
+        self.assertIn(ally.unit_id, preview["target_unit_ids"])
+        payload = {"type": "attack", "unit_id": attacker.unit_id, "target_unit_id": attacker.unit_id,
+                   "allows_self_basic_attack": True, "area_attack": True}
+        self.assertFalse(battle.basic_attack_has_effect_beyond_action_cost(payload))
+        before = attacker.current_hp
+        with self.assertRaises(ActionError):
+            battle.perform_action(payload)
+        with self.assertRaises(ActionError):
+            battle.basic_attack(attacker, attacker)
+        self.assertIsNone(battle.resolve_attack_damage(attacker, attacker, action_name="追击"))
+        self.assertEqual((attacker.current_hp, attacker.attacks_used), (before, 0))
+        self.assertIsNone(battle.pending_chain)
+
+    def test_only_explicit_rule_can_enable_self_attack(self):
+        from wujiang.tactical.engine.core import Trait
+
+        class SelfAttack(Trait):
+            def allows_self_basic_attack(self, battle, actor, payload):
+                return True
+
+        battle, attacker, _, _ = self.fixture("bard")
+        attacker.traits.append(SelfAttack("可普攻自己").bind(attacker))
+        attacker.max_health = attacker.current_hp = 10
+        self.assertIn(attacker.unit_id, battle.basic_attack_preview_for_payload(attacker)["target_unit_ids"])
+        battle.perform_action({"type": "attack", "unit_id": attacker.unit_id, "target_unit_id": attacker.unit_id})
+        resolve_pending_chain(battle)
+        self.assertLess(attacker.current_hp, 10)
+        self.assertEqual(attacker.attacks_used, 1)
+
+    def test_attack_misses_when_reaction_swaps_attacker_into_declared_cell(self):
+        battle, attacker, ally, _ = self.fixture()
+        before = attacker.current_hp
+        queued = battle.build_queued_action({"type": "attack", "unit_id": attacker.unit_id,
+                                             "target_unit_id": ally.unit_id})
+        attacker.position, ally.position = ally.position, attacker.position
+        battle.resolve_queued_action(queued)
+        self.assertEqual((attacker.current_hp, ally.current_hp, attacker.attacks_used), (before, 10, 1))
+
+    def test_mounted_attack_does_not_redirect_rider_target_back_to_attacking_mount(self):
+        battle = create_battle("masamune", "bard")
+        rider, mount = primary_hero(battle, 1), summon_by_code(battle, 1, "motor_horse")
+        self.assertTrue(battle.is_prohibited_self_attack(rider, rider))
+        self.assertTrue(battle.is_prohibited_self_attack(mount, rider))
+        self.assertFalse(battle.is_prohibited_self_attack(rider, mount))
+
+    def test_area_attack_splash_is_distinct_from_selecting_self(self):
+        from wujiang.tactical.engine.core import Trait
+        from wujiang.tactical.rooms.ai import attack_effect_units
+
+        class AreaAttack(Trait):
+            def basic_attack_area_cells(self, battle, actor, payload):
+                return [actor.position, Position(5, 4), Position(6, 4)]
+
+            def basic_attack_preview(self, battle, actor, payload):
+                return {"cells": [cell.to_dict() for cell in self.basic_attack_area_cells(battle, actor, payload)],
+                        "target_unit_ids": [actor.unit_id, ally.unit_id], "requires_target": True}
+
+        battle, attacker, ally, _ = self.fixture("bard")
+        attacker.max_health = attacker.current_hp = 10
+        attacker.traits.append(AreaAttack("范围普攻").bind(attacker))
+        preview = battle.basic_attack_preview_for_payload(attacker)
+        self.assertEqual(preview["target_unit_ids"], [ally.unit_id])
+        payload = {"type": "attack", "unit_id": attacker.unit_id}
+        with self.assertRaises(ActionError):
+            battle.build_queued_action({**payload, "target_unit_id": attacker.unit_id})
+        queued = battle.build_queued_action({**payload, "target_unit_id": ally.unit_id})
+        self.assertCountEqual(queued.target_unit_ids, [attacker.unit_id, ally.unit_id])
+        self.assertCountEqual(attack_effect_units(battle, attacker, queued.payload), [attacker, ally])
+        battle.resolve_queued_action(queued)
+        self.assertLess(ally.current_hp, 10)
+        self.assertLess(attacker.current_hp, 10)
+
     def test_generic_basic_attack_can_hit_declared_allied_cell(self):
         battle, attacker, ally, _ = self.fixture()
         preview = battle.basic_attack_preview_for_payload(attacker)
@@ -38642,7 +38978,9 @@ class NewBatch254255GiantShieldBehaviorTests(unittest.TestCase):
         self.assertFalse(enemy.has_status("举盾"))
         far = battle.resolve_damage(DamageContext(source=enemy, target=bow, attack_power=3,
                                                    is_skill=False, action_name="远袭", tags={"attack"}))
-        self.assertAlmostEqual(far.raw_damage, 0.125)
+        # 远袭减 2，相邻巨盾额外减 1。结算攻为 0 时按通用规则无伤害。
+        self.assertEqual(far.attack_power, 0)
+        self.assertEqual(far.raw_damage, 0)
         spear.position = Position(7, 7)
         closer = battle.resolve_damage(DamageContext(source=enemy, target=bow, attack_power=3,
                                                       is_skill=False, action_name="远袭", tags={"attack"}))
@@ -40084,7 +40422,7 @@ class NewBatch306StormSpiritBehaviorTests(unittest.TestCase):
         spirit.position, ally.position = Position(2, 2), Position(7, 7)
         enemy.position, other.position = Position(4, 2), Position(8, 8)
         battle.configure_turn_order([spirit.unit_id, enemy.unit_id, ally.unit_id, other.unit_id])
-        battle.start_current_turn()
+        # create_battle already triggered the opening turn's +3 mana.
         return battle, spirit, ally, enemy, other
 
     def test_kit_initial_mana_and_public_recovery_state(self):
@@ -40092,7 +40430,7 @@ class NewBatch306StormSpiritBehaviorTests(unittest.TestCase):
         battle, spirit, _, _, _ = self.fixture()
         self.assertIn("excel_r306", {item["code"] for item in list_heroes()})
         self.assertEqual(set(spirit.skill_map()), {"electronic_storm", "afterimage", "lightning_chain"})
-        self.assertEqual((spirit.current_mana, spirit.max_mana()), (15, 15))
+        self.assertEqual((spirit.base_stats.mana, spirit.current_mana, spirit.max_mana()), (4, 7, 15))
         self.assertTrue(spirit.ignore_units_while_moving)
         trait = next(item for item in spirit.traits if item.name == "风暴之灵")
         self.assertEqual(trait.to_public_dict(battle)["turn_start_mana_recovery"], 3)
@@ -40120,8 +40458,9 @@ class NewBatch306StormSpiritBehaviorTests(unittest.TestCase):
         payload.update(skill.queued_payload_metadata(battle, spirit, payload))
         self.assertEqual(skill.mana_cost_for_payload(battle, spirit, payload), 5)
         self.assertIn(enemy, skill.get_target_units_for_payload(battle, spirit, payload))
+        before = spirit.current_mana
         battle.prepay_skill_resources(skill, spirit, payload)
-        self.assertEqual(spirit.current_mana, 10)
+        self.assertEqual(spirit.current_mana, before - 5)
         enemy_hp, ally_hp = enemy.current_hp, ally.current_hp
         skill.execute(battle, spirit, payload)
         self.assertEqual(spirit.position, Position(7, 2))
@@ -40462,7 +40801,7 @@ class NewBatch320321FisherGardenBehaviorTests(unittest.TestCase):
 
 
 class NewBatch322323FlameWyvernBehaviorTests(unittest.TestCase):
-    """Source-locked flame formation and mounted path-attack scenarios."""
+    """Flame formation and the mounted wyvern raider."""
 
     def flame_fixture(self):
         battle = create_battle(["excel_r322", "excel_r302"], ["excel_r320", "bard"])
@@ -40494,8 +40833,8 @@ class NewBatch322323FlameWyvernBehaviorTests(unittest.TestCase):
         battle, manager, _, _, _ = self.flame_fixture()
         self.assertEqual({"fire_wall", "chimera", "drain_mana", "flame_password"}, set(manager.skill_map()))
         _, rider, mount, _ = self.wyvern_fixture()
-        self.assertEqual({"wyvern", "protection", "chain_pull", "night_sky_party"}, set(rider.skill_map()))
-        self.assertEqual((mount.stat("defense"), mount.stat("speed"), mount.footprint_height), (4, 8, 2))
+        self.assertEqual({"wyvern", "protection", "oil_splash", "night_sky_party"}, set(rider.skill_map()))
+        self.assertEqual((mount.stat("defense"), mount.stat("speed"), mount.footprint_height), (4, 7, 2))
         self.assertEqual(rider.mounted_on_unit_id, mount.unit_id)
         codes = [item["code"] for item in list_heroes()]
         self.assertEqual((codes.count("excel_r322"), codes.count("excel_r323")), (1, 1))
@@ -40567,93 +40906,28 @@ class NewBatch322323FlameWyvernBehaviorTests(unittest.TestCase):
         self.assertEqual((wall.mana_cost, wall.chain_speed, wall.shield_amount), (1, 2, 1))
         self.assertEqual(wall.timing, "passive")
 
-    def test_wyvern_crossing_and_rider_attack_are_separate_reactable_events(self):
-        from wujiang.tactical.engine.core import MoveContext
-        from wujiang.tactical.heroes.wyvern_raider import WyvernPassThroughTrait
-
-        battle, rider, mount, target = self.wyvern_fixture()
-        mount.position = rider.position = Position(4, 2)
-        crossing = next(item for item in mount.traits if isinstance(item, WyvernPassThroughTrait))
-        crossing.on_unit_moved(battle, MoveContext(mount, Position(2, 2), Position(4, 2),
-                                                  [Position(2, 2), Position(3, 2), Position(4, 2)]))
-        effects = list(battle.pending_followup_actions)
-        self.assertEqual([item.payload["effect_code"] for item in effects],
-                         ["wyvern_crossing", "wyvern_rider_attack"])
-        self.assertEqual([item.action_type for item in effects], ["skill_effect", "attack"])
-        self.assertTrue(all(item.target_cells and item.target_unit_ids for item in effects))
-        before_speed, before_hp = target.stat("speed"), target.current_hp
-        battle.resolve_queued_action(effects[0])
-        self.assertEqual(target.stat("speed"), max(1, before_speed - 1))
-        battle.resolve_queued_action(effects[1])
-        self.assertLess(target.current_hp, before_hp)
-        self.assertEqual(rider.stat("attack"), 4)
-
-    def test_wyvern_passed_target_can_chain_after_move_before_attack(self):
+    def test_wyvern_splits_flight_without_crossing_attacks_or_slow(self):
         battle, rider, mount, target = self.wyvern_fixture("elite_soldier")
-        before_hp = target.current_hp
-        battle.perform_action({"type": "move", "unit_id": mount.unit_id, "x": 5, "y": 5,
-                               "path": [{"x": 3, "y": 3}, {"x": 4, "y": 4}, {"x": 5, "y": 5}]})
-        self.assertEqual((mount.position, rider.position), (Position(5, 5), Position(5, 5)))
-        self.assertEqual(rider.mounted_on_unit_id, mount.unit_id)
-        self.assertEqual(target.current_hp, before_hp)
-        self.assertIsNotNone(battle.pending_chain)
-        pending = battle.pending_chain.queued_action
-        self.assertEqual(pending.payload["effect_code"], "wyvern_rider_attack")
-        self.assertEqual(pending.action_type, "attack")
-        self.assertIn(target.unit_id, pending.target_unit_ids)
-        self.assertIn("backstep_shot", [option.action_code for option in
-                                       battle.pending_chain.options_by_unit[target.unit_id]])
-        resolve_pending_chain(battle)
-        self.assertLess(target.current_hp, before_hp)
+        before = target.current_hp, target.stat("speed"), rider.stat("attack")
+        self.assertEqual(rider.targeting_range(), 3)
+        for route, remaining in (([3, 4], 5), ([5, 6, 7], 2), ([6, 5], 0)):
+            battle.perform_action({"type": "move", "unit_id": mount.unit_id, "x": route[-1], "y": 2,
+                                   "path": [{"x": x, "y": 2} for x in route]})
+            self.assertEqual((mount.position, rider.position), (Position(route[-1], 2), Position(route[-1], 2)))
+            self.assertEqual(mount.remaining_normal_move_distance(battle), remaining)
+            self.assertEqual(rider.mounted_on_unit_id, mount.unit_id)
+            self.assertIsNone(battle.pending_chain)
+            self.assertFalse(battle.pending_followup_actions)
+            self.assertEqual((target.current_hp, target.stat("speed"), rider.stat("attack")), before)
 
-    def test_backstep_can_chain_wyvern_crossing_skill_effect(self):
-        battle, rider, mount, target = self.wyvern_fixture("elite_soldier")
-        target.shields = 1
-        battle.perform_action({"type": "move", "unit_id": mount.unit_id, "x": 4, "y": 2,
-                               "path": [{"x": 3, "y": 2}, {"x": 4, "y": 2}]})
-        self.assertEqual((mount.position, rider.position), (Position(4, 2), Position(4, 2)))
-        self.assertIsNotNone(battle.pending_chain)
-        pending = battle.pending_chain.queued_action
-        self.assertEqual((pending.action_type, pending.payload["effect_code"]),
-                         ("skill_effect", "wyvern_crossing"))
-        self.assertTrue(pending.payload["ignore_shield"])
-        self.assertEqual(target.shields, 1)
-        self.assertIn(target.unit_id, pending.target_unit_ids)
-        self.assertIn("backstep_shot", [option.action_code for option in
-                                       battle.pending_chain.options_by_unit[target.unit_id]])
-
-    def test_same_target_lock_night_party_and_growth_expiry(self):
-        from wujiang.tactical.heroes.wyvern_raider import NightSkyPartyStatus
-
-        battle, rider, _, target = self.wyvern_fixture()
-        trait = next(item for item in rider.traits if item.name == "翼龙骑手追击")
-        trait.on_basic_attack_finished(battle, rider, {"target_unit_id": target.unit_id}, [], True)
-        self.assertFalse(trait.can_attack_target(battle, rider, target)[0])
-        rider.get_skill("night_sky_party").execute(battle, rider, {})
-        self.assertTrue(trait.can_attack_target(battle, rider, target)[0])
-        party = rider.get_status("夜空派对")
-        self.assertIsInstance(party, NightSkyPartyStatus)
-        party.on_owner_turn_end(battle)
-        self.assertTrue(rider.has_status("夜空派对"))
-        party.on_owner_turn_end(battle)
-        self.assertFalse(rider.has_status("夜空派对"))
-        trait.on_any_turn_end(battle, rider.player_id)
-        self.assertEqual(rider.stat("attack"), 3)
-        self.assertTrue(trait.can_attack_target(battle, rider, target)[0])
-
-    def test_ai_values_chimera_aura_and_wyvern_path_hits(self):
-        from wujiang.tactical.rooms.ai import flame_chimera_position_score, wyvern_move_score
+    def test_ai_values_chimera_aura(self):
+        from wujiang.tactical.rooms.ai import flame_chimera_position_score
 
         battle, manager, fire_ally, _, _ = self.flame_fixture()
         good = flame_chimera_position_score(battle, manager, {"x": 3, "y": 2})
         fire_ally.position = Position(9, 8)
         worse = flame_chimera_position_score(battle, manager, {"x": 3, "y": 2})
         self.assertGreater(good, worse)
-        battle, rider, mount, target = self.wyvern_fixture()
-        attack_route = [Position(2, 2), Position(3, 3), Position(4, 3)]
-        safe_route = [Position(2, 2), Position(1, 2), Position(0, 2)]
-        self.assertGreater(wyvern_move_score(battle, mount, attack_route),
-                           wyvern_move_score(battle, mount, safe_route))
 
 
 class NewBatch325GentlemanBehaviorTests(unittest.TestCase):
@@ -40700,7 +40974,7 @@ class NewBatch325GentlemanBehaviorTests(unittest.TestCase):
 
         battle, gentleman, enemy = self.fixture()
         before_id = gentleman.unit_id
-        with mock.patch("wujiang.tactical.heroes.mechanics.clone_split.random.choice", return_value=True):
+        with mock.patch.object(battle, "roll_chance", return_value=True):
             gentleman.get_skill("surprise_step").execute(battle, gentleman, {"x": 3, "y": 0})
         clones = [unit for unit in battle.player_units(1) if unit.is_clone and unit.summoner_id == before_id]
         self.assertEqual(len(clones), 1)
@@ -40711,7 +40985,7 @@ class NewBatch325GentlemanBehaviorTests(unittest.TestCase):
 
     def test_actual_crossing_can_leave_owner_in_place(self):
         battle, gentleman, _ = self.fixture()
-        with mock.patch("wujiang.tactical.heroes.mechanics.clone_split.random.choice", return_value=False):
+        with mock.patch.object(battle, "roll_chance", return_value=False):
             gentleman.get_skill("surprise_step").execute(battle, gentleman, {"x": 3, "y": 0})
         clones = [unit for unit in battle.player_units(1)
                   if unit.is_clone and unit.summoner_id == gentleman.unit_id]
@@ -40724,13 +40998,14 @@ class NewBatch325GentlemanBehaviorTests(unittest.TestCase):
         battle, gentleman, _ = self.fixture()
         existing = StandardCloneSummon(gentleman.player_id, gentleman)
         battle.summon_unit(existing, Position(0, 4), summoner=gentleman)
-        with mock.patch("wujiang.tactical.heroes.mechanics.clone_split.random.choice",
-                        side_effect=[True, existing]) as choose:
+        with (mock.patch.object(battle, "roll_chance", return_value=True),
+              mock.patch.object(battle, "choose_random", return_value=existing) as choose):
             gentleman.get_skill("surprise_step").execute(battle, gentleman, {"x": 3, "y": 0})
         clones = [unit for unit in battle.player_units(1)
                   if unit.is_clone and unit.summoner_id == gentleman.unit_id]
         self.assertEqual(len(clones), 2)
-        self.assertEqual(set(choose.call_args_list[1].args[0]), set(clones))
+        choose.assert_called_once()
+        self.assertEqual(set(choose.call_args.args[0]), set(clones))
         self.assertEqual((gentleman.position, existing.position), (Position(0, 4), Position(3, 0)))
         self.assertEqual(next(unit.position for unit in clones if unit is not existing), Position(2, 2))
 
@@ -40742,7 +41017,7 @@ class NewBatch325GentlemanBehaviorTests(unittest.TestCase):
         enemies[0].position, enemies[1].position = Position(3, 2), Position(5, 2)
         battle.configure_turn_order([gentleman.unit_id, enemies[0].unit_id, enemies[1].unit_id])
         battle.start_current_turn()
-        with mock.patch("wujiang.tactical.heroes.mechanics.clone_split.random.choice", return_value=False):
+        with mock.patch.object(battle, "roll_chance", return_value=False):
             battle.move_unit(gentleman, Position(6, 2),
                              path=[Position(x, 2) for x in range(3, 7)])
         self.assertEqual({unit.position for unit in battle.player_units(1) if unit.is_clone},
@@ -40753,7 +41028,7 @@ class NewBatch325GentlemanBehaviorTests(unittest.TestCase):
         gentleman.position, giant.position = Position(2, 2), Position(3, 2)
         battle.configure_turn_order([gentleman.unit_id, giant.unit_id])
         battle.start_current_turn()
-        with mock.patch("wujiang.tactical.heroes.mechanics.clone_split.random.choice", return_value=False):
+        with mock.patch.object(battle, "roll_chance", return_value=False):
             battle.move_unit(gentleman, Position(5, 2),
                              path=[Position(3, 2), Position(4, 2), Position(5, 2)])
         self.assertEqual([unit.position for unit in battle.player_units(1) if unit.is_clone],
@@ -40883,7 +41158,7 @@ class NewBatch324SuperCrowBehaviorTests(unittest.TestCase):
         while battle.pending_followup_actions:
             battle.resolve_queued_action(battle.pending_followup_actions.popleft())
 
-    def test_wyvern_piercing_crossing_keeps_post_move_chain_with_shield(self):
+    def test_wyvern_oil_splash_keeps_chain_with_shield(self):
         battle = create_battle("excel_r323", "elite_soldier")
         rider, enemy = primary_hero(battle, 1), primary_hero(battle, 2)
         mount = battle.mounted_unit_for(rider)
@@ -40891,11 +41166,11 @@ class NewBatch324SuperCrowBehaviorTests(unittest.TestCase):
         enemy.position, enemy.shields = Position(3, 2), 1
         battle.configure_turn_order([rider.unit_id, enemy.unit_id])
         battle.start_current_turn()
-        battle.perform_action({"type": "move", "unit_id": mount.unit_id, "x": 4, "y": 2,
-                               "path": [{"x": 3, "y": 2}, {"x": 4, "y": 2}]})
+        battle.perform_action({"type": "skill", "unit_id": rider.unit_id, "skill_code": "oil_splash",
+                               "cells": [{"x": x, "y": y} for x in range(3, 6) for y in range(2, 5)]})
         self.assertIsNotNone(battle.pending_chain)
         pending = battle.pending_chain.queued_action
-        self.assertEqual(pending.payload["effect_code"], "wyvern_crossing")
+        self.assertEqual(pending.payload["skill_code"], "oil_splash")
         self.assertTrue(pending.payload["ignore_shield"])
         self.assertIn("backstep_shot", [option.action_code for option in
             battle.pending_chain.options_by_unit[enemy.unit_id]])
@@ -40913,7 +41188,8 @@ class NewBatch324SuperCrowBehaviorTests(unittest.TestCase):
         payload = {"type": "skill", "unit_id": knight.unit_id, "skill_code": rust.code}
         declaration = battle.build_queued_action(payload)
         self.assertTrue(declaration.payload["ignore_shield"])
-        self.assertIn(enemy.unit_id, battle.create_reaction_window(declaration).options_by_unit)
+        # Only the follow-up below actually applies the effect (通用规则 11.1).
+        self.assertIsNone(battle.create_reaction_window(declaration))
         rust.execute(battle, knight, payload)
         battle.present_reaction_window_or_resolve(battle.pending_followup_actions.popleft())
         self.assertIsNotNone(battle.pending_chain)
@@ -41010,7 +41286,9 @@ class NewBatch324SuperCrowBehaviorTests(unittest.TestCase):
         declaration = battle.build_queued_action(payload)
         self.assertFalse(declaration.payload["ignore_shield"])
         self.assertTrue(declaration.payload["piercing_followup"])
-        self.assertIn(enemy.unit_id, battle.create_reaction_window(declaration).options_by_unit)
+        # Neither declaring the formation nor its shielded hits apply the
+        # control effect yet. Its separate reaction window is checked below.
+        self.assertIsNone(battle.create_reaction_window(declaration))
         skill.execute(battle, actor, payload)
         self.assertFalse(battle.pending_followup_actions[0].payload.get("ignore_shield", False))
         self.assertIsNone(battle.create_reaction_window(battle.pending_followup_actions[0]))
@@ -41217,8 +41495,8 @@ class NewBatch328329FlyingShipBehaviorTests(unittest.TestCase):
 
     def test_crew_paid_skills_are_not_borrowed_by_ship(self):
         battle, captain, adviser, ship, _ = self.ship_fixture()
-        self.assertIsNone(ship.get_skill(f"ship_borrow__{captain.unit_id}__dragon_breath"))
-        self.assertIsNone(ship.get_skill(f"ship_borrow__{adviser.unit_id}__add_health"))
+        self.assertNotIn(f"ship_borrow__{captain.unit_id}__dragon_breath", ship.skill_map())
+        self.assertNotIn(f"ship_borrow__{adviser.unit_id}__add_health", ship.skill_map())
         self.assertFalse(any(trait.name == "飞龙船代施" for rider in (captain, adviser)
                              for trait in rider.traits))
 
@@ -41561,8 +41839,7 @@ class NewBatch332333FlyingCrewBehaviorTests(unittest.TestCase):
         ship = FlyingDragonShip(1)
         battle.summon_unit(ship, Position(2, 2), summoner=fighter)
         battle.move_unit(gunner, Position(2, 4), via_skill=True, forced=True, max_distance=1)
-        borrowed = ship.get_skill(f"ship_borrow__{gunner.unit_id}__silver_pistol")
-        self.assertIsNone(borrowed)
+        self.assertNotIn(f"ship_borrow__{gunner.unit_id}__silver_pistol", ship.skill_map())
         self.assertEqual(gunner.get_skill("silver_pistol").uses_this_turn, 0)
 
 
@@ -41631,10 +41908,8 @@ class NewBatch330331FlyingCrewBehaviorTests(unittest.TestCase):
 
     def test_helmsman_and_scout_skills_stay_on_their_owners(self):
         battle, helmsman, scout, ship, _ = self.fixture()
-        hook = ship.get_skill(f"ship_borrow__{helmsman.unit_id}__silver_grappling_hook")
-        claw = ship.get_skill(f"ship_borrow__{scout.unit_id}__silver_lock_claw")
-        self.assertIsNone(hook)
-        self.assertIsNone(claw)
+        self.assertNotIn(f"ship_borrow__{helmsman.unit_id}__silver_grappling_hook", ship.skill_map())
+        self.assertNotIn(f"ship_borrow__{scout.unit_id}__silver_lock_claw", ship.skill_map())
         self.assertIsNotNone(helmsman.get_skill("silver_grappling_hook"))
         self.assertIsNotNone(scout.get_skill("silver_lock_claw"))
 
@@ -42612,6 +42887,7 @@ class HeroAIWyvernCrowSkillObjectBehaviorTests(unittest.TestCase):
         from wujiang.tactical.rooms.ai import _score_skill_payload, difficulty_profile
 
         for hero_code, code in (
+            ("excel_r323", "oil_splash"),
             ("excel_r323", "night_sky_party"),
             ("excel_r290", "messenger_crow"),
             ("excel_r290", "crow_swap"),
@@ -47537,9 +47813,11 @@ class NewBatch363VampirePrinceBehaviorTests(unittest.TestCase):
         from wujiang.tactical.heroes.vampire_prince import VampireNestRecoveryTrait
 
         battle, actor, _ = self.fixture()
-        actor.get_skill("vampire_nest").execute(battle, actor, {})
         actor.current_hp, actor.current_mana = 0.5, 1
         recovery = next(trait for trait in actor.traits if isinstance(trait, VampireNestRecoveryTrait))
+        recovery.on_owner_turn_start(battle)
+        self.assertEqual((actor.current_hp, actor.current_mana), (0.5, 1))
+        actor.get_skill("vampire_nest").execute(battle, actor, {})
         recovery.on_owner_turn_start(battle)
         self.assertEqual((actor.current_hp, actor.current_mana), (0.75, 2))
         nest = battle.mounted_unit_for(actor)
@@ -47562,6 +47840,52 @@ class NewBatch363VampirePrinceBehaviorTests(unittest.TestCase):
                                "skill_code": "vampire_return"})
         self.assertEqual(actor.position, nest.position)
         self.assertIs(battle.mounted_unit_for(actor), nest)
+
+    def test_return_requires_own_live_nest_for_actions_and_reactions(self):
+        for state in ("unbuilt", "destroyed", "banished", "other_prince"):
+            with self.subTest(state=state):
+                battle, actor, enemy = self.fixture()
+                if state == "other_prince":
+                    ally = create_hero("excel_r363", actor.player_id)
+                    battle.add_unit(ally, Position(2, 4))
+                    ally.get_skill("vampire_nest").execute(battle, ally, {})
+                elif state != "unbuilt":
+                    actor.get_skill("vampire_nest").execute(battle, actor, {})
+                    nest = battle.mounted_unit_for(actor)
+                    battle.move_unit(actor, Position(4, 2), via_skill=True, max_distance=2)
+                    if state == "destroyed":
+                        battle.remove_unit(nest)
+                    else:
+                        nest.banished = True
+                skill = actor.get_skill("vampire_return")
+                action = battle.skill_action_entry(actor, skill)
+                self.assertFalse(action["available"])
+                self.assertEqual(action["preview"]["cells"], [])
+                self.assertEqual(skill.ai_payload_candidates(battle, actor, action), [])
+                battle.configure_turn_order([enemy.unit_id, actor.unit_id])
+                battle.start_current_turn()
+                attack = battle.build_queued_action({"type": "attack", "unit_id": enemy.unit_id,
+                                                     "target_unit_id": actor.unit_id})
+                options = battle.available_reaction_options(actor, attack)
+                self.assertNotIn(skill.code, {option.action_code for option in options})
+                self.assertFalse(skill.can_react_with_payload(battle, actor, attack, {})[0])
+                self.assertEqual(skill.uses_this_turn, 0)
+
+    def test_return_rechecks_nest_after_chain_declaration(self):
+        battle, actor, enemy = self.fixture()
+        actor.get_skill("vampire_nest").execute(battle, actor, {})
+        nest = battle.mounted_unit_for(actor)
+        battle.move_unit(actor, Position(4, 2), via_skill=True, max_distance=2)
+        battle.configure_turn_order([enemy.unit_id, actor.unit_id])
+        battle.start_current_turn()
+        attack = battle.build_queued_action({"type": "attack", "unit_id": enemy.unit_id,
+                                             "target_unit_id": actor.unit_id})
+        skill = actor.get_skill("vampire_return")
+        self.assertTrue(skill.can_react_to(battle, actor, attack)[0])
+        self.assertEqual(skill.reaction_preview(battle, actor, attack)["cells"], [nest.position.to_dict()])
+        battle.remove_unit(nest)
+        self.assertFalse(skill.can_react_with_payload(battle, actor, attack, {})[0])
+        self.assertFalse(skill.declared_reaction_landing_valid(battle, actor, {}))
 
     def test_return_is_legal_in_enemy_attack_chain(self):
         battle, actor, enemy = self.fixture()
@@ -50035,9 +50359,9 @@ class NewBatch380PenitentBehaviorTests(unittest.TestCase):
         self.assertEqual(rabbit.shields, 0)
         due = rabbit.get_status("忏悔待决")
         self.assertIsNotNone(due)
-        due.on_owner_turn_start(battle)
+        battle.perform_action({"type": "end_turn"})
         before = rabbit.current_hp
-        due.on_owner_turn_end(battle)
+        battle.perform_action({"type": "end_turn"})
         self.assertAlmostEqual(rabbit.current_hp, before - 0.5)
         self.assertIsNone(rabbit.get_status("忏悔待决"))
 
@@ -50054,7 +50378,7 @@ class NewBatch380PenitentBehaviorTests(unittest.TestCase):
                                             raw_damage=0.25, action_name="忏悔测试伤害"))
         self.assertTrue(due.dealt_damage)
         before = rabbit.current_hp
-        due.on_owner_turn_end(battle)
+        battle.perform_action({"type": "end_turn"})
         self.assertEqual(rabbit.current_hp, before)
         self.assertIsNone(rabbit.get_status("忏悔待决"))
 
@@ -50351,6 +50675,19 @@ class NewBatch038HeraclesBehaviorTests(unittest.TestCase):
         self.assertEqual(set(actor.skill_map()), {"earth_fissure", "heavy_charge", "knockback",
                                                   "chain_pull", "fly_leap", "wrath_slash", "twelve_trials"})
         self.assertEqual(actor.get_skill("earth_fissure").mana_cost, 1.5)
+        self.assertEqual(actor.get_skill("heavy_charge").cooldown_turns, 3)
+        self.assertNotIn("远程伤害减免", {trait.name for trait in actor.traits})
+
+    def test_fissure_uses_one_by_five_in_both_directions(self):
+        battle, actor, _ = self.fixture()
+        skill = actor.get_skill("earth_fissure")
+        patterns = skill.patterns(battle, actor)
+        shapes = {(len({p.x for p in cells}), len({p.y for p in cells})) for cells in patterns}
+        self.assertTrue({(1, 5), (5, 1)}.issubset(shapes))
+        self.assertTrue(all(min(w, h) == 1 and max(w, h) <= 5 for w, h in shapes))
+        before = [{"x": x, "y": y} for x in range(4, 10) for y in (2, 3)]
+        with self.assertRaises(ActionError):
+            skill.chosen_cells(battle, actor, {"cells": before})
 
     def test_fissure_declaration_and_chainer_slow(self):
         from wujiang.tactical.engine.core import QueuedAction
@@ -50393,8 +50730,9 @@ class NewBatch038HeraclesBehaviorTests(unittest.TestCase):
         self.settle(battle)
         self.assertEqual(actor.position, Position(4, 2))
         self.assertLess(enemy.current_hp, hp)
+        self.assertEqual(skill.cooldown_remaining, 3)
 
-    def test_basic_attack_resets_wrath_and_ranged_guard(self):
+    def test_basic_attack_resets_wrath(self):
         battle, actor, enemy = self.fixture()
         enemy.position = Position(4, 2)
         wrath = actor.get_skill("wrath_slash")
@@ -50403,49 +50741,51 @@ class NewBatch038HeraclesBehaviorTests(unittest.TestCase):
                                "target_unit_id": enemy.unit_id})
         self.settle(battle)
         self.assertEqual(wrath.uses_this_battle, 0)
-        guard = next(trait for trait in actor.traits if trait.name == "远程伤害减免")
-        enemy.position = Position(6, 2)
-        ctx = DamageContext(source=enemy, target=actor, attack_power=7,
-                            is_skill=True, action_name="test")
-        guard.on_before_damage(battle, ctx)
-        self.assertEqual(ctx.attack_power, 6)
 
-    def test_twelve_trials_three_draws_reset_and_eleventh_limit(self):
+    def test_ranged_damage_uses_full_power(self):
         battle, actor, enemy = self.fixture()
+        result = battle.resolve_damage(DamageContext(
+            source=enemy, target=actor, attack_power=5, is_skill=True, action_name="远程伤害"))
+        self.assertEqual(result.actual_damage, battle.damage_rule.calculate_damage(5, 5))
+
+    def test_twelve_trials_resets_without_bonus_and_stops_after_eleven(self):
+        battle, actor, enemy = self.fixture()
+        original = actor.base_stats.to_dict()
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": "twelve_trials"})
         self.settle(battle)
         trial = next(trait for trait in actor.traits if trait.name == "十二试炼")
         actor.get_skill("wrath_slash").uses_this_battle = 1
+        actor.get_skill("heavy_charge").cooldown_remaining = 2
         actor.base_stats.defense += 3
-        with mock.patch.object(battle, "roll_die", side_effect=[1, 1, 5]):
+        with mock.patch.object(battle, "roll_die", side_effect=AssertionError("unexpected revival roll")):
             actor.alive = False
             actor.current_hp = 0
             battle.cleanup_dead_units()
         self.assertTrue(actor.alive)
         self.assertEqual(actor.position, Position(2, 2))
-        self.assertEqual((actor.base_stats.attack, actor.base_stats.defense, actor.base_stats.mana),
-                         (6, 5, 6))
+        self.assertEqual(actor.base_stats.to_dict(), original)
         self.assertEqual(actor.current_hp, actor.max_health)
         self.assertEqual(actor.current_mana, actor.max_mana())
         self.assertEqual(actor.get_skill("wrath_slash").uses_this_battle, 0)
+        self.assertEqual(actor.get_skill("heavy_charge").cooldown_remaining, 0)
         self.assertEqual(actor.get_skill("twelve_trials").uses_this_battle, 1)
-        with mock.patch.object(battle, "roll_die", return_value=2):
-            for _ in range(10):
-                actor.alive = False
-                actor.current_hp = 0
-                battle.cleanup_dead_units()
-                self.assertTrue(actor.alive)
+        for _ in range(10):
+            actor.alive = False
+            actor.current_hp = 0
+            battle.cleanup_dead_units()
+            self.assertTrue(actor.alive)
+            self.assertEqual(actor.base_stats.to_dict(), original)
         self.assertEqual(trial.revival_count, 11)
-        self.assertEqual(actor.base_stats.defense, 8)
         actor.alive = False
         actor.current_hp = 0
         battle.cleanup_dead_units()
         self.assertFalse(actor.alive)
 
-    def test_direct_scoring_uses_three_draw_expectation(self):
+    def test_direct_scoring_does_not_predict_revival_bonuses(self):
         from wujiang.tactical.prediction import prediction_session
         battle, actor, enemy = self.fixture()
+        original = actor.base_stats.to_dict()
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": "twelve_trials"})
         self.settle(battle)
@@ -50454,8 +50794,7 @@ class NewBatch038HeraclesBehaviorTests(unittest.TestCase):
             actor.alive = False
             actor.current_hp = 0
             battle.cleanup_dead_units()
-        self.assertAlmostEqual(actor.base_stats.attack, 4.6)
-        self.assertAlmostEqual(actor.base_stats.mana, 5.6)
+        self.assertEqual(actor.base_stats.to_dict(), original)
 
     def test_ai_has_complete_profitable_area_and_trial_candidates(self):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview
@@ -52462,6 +52801,10 @@ class NewBatch130RodickBehaviorTests(unittest.TestCase):
         self.assertIn(enemy.unit_id, queued.target_unit_ids)
         skill.execute(battle, actor, payload)
         self.assertTrue(enemy.has_status("危险气场"))
+        effect = next(row for row in enemy.to_public_dict(battle)["status_effects"] if row["name"] == "危险气场")
+        self.assertEqual(effect["source_skill"], "DANGER！危险气场")
+        self.assertIn(effect["source_text"], actor.raw_skill_text)
+        self.assertEqual(effect["flags"], ["cannot_evade"])
         self.assertFalse(enemy.get_skill("evasion").can_use(battle, enemy)[0])
         enemy.get_status("危险气场").on_any_turn_end(battle, actor.player_id)
         self.assertFalse(enemy.has_status("危险气场"))
@@ -52723,18 +53066,21 @@ class NewBatch151LBehaviorTests(unittest.TestCase):
         battle, actor, enemy = self.fixture()
         enemy.shields = 1
         enemy.current_mana = 4
-        enemy.base_stats.defense = 0
+        # The secondary effect is checked on the surviving recipient.
+        enemy.base_stats.defense = actor.stat("attack") + 1
         actor.get_skill("red_spear").execute(battle, actor,
                                                {"target_unit_id": enemy.unit_id})
+        self.assertTrue(enemy.alive)
         self.assertEqual((enemy.shields, enemy.current_mana), (0, 0))
         self.assertLess(enemy.current_hp, 1.0)
 
     def test_gold_spear_cannot_evade_and_blocks_heal(self):
         battle, actor, enemy = self.fixture()
         enemy.dodge_charges = 1
-        enemy.base_stats.defense = 0
+        enemy.base_stats.defense = actor.stat("attack") + 1
         actor.get_skill("cursed_gold_spear").execute(battle, actor,
                                                       {"target_unit_id": enemy.unit_id})
+        self.assertTrue(enemy.alive)
         self.assertEqual(enemy.dodge_charges, 1)
         self.assertTrue(enemy.cannot_heal)
         self.assertLess(enemy.current_hp, 1.0)
@@ -52814,6 +53160,43 @@ class NewBatch160DeadSoulEchoBehaviorTests(unittest.TestCase):
                           actor.normal_move_steps_used, actor.stat("attack_range")), (False, 0, 0, 1))
         actor.attacks_used = 1
         self.assertFalse(skill.can_use(battle, actor, {"option_code": "attack_range|attack"})[0])
+
+    def test_forbidden_does_not_target_a_hidden_unit_on_the_same_tile(self):
+        battle = create_battle("excel_r160", "excel_r045")
+        actor, enemy = primary_hero(battle, 1), primary_hero(battle, 2)
+        enemy.add_status(StatusEffect("隐身"))
+        enemy.position = actor.position
+        actor.attacks_used = 1
+        actor.move_used = True
+        for reset in ("attack", "move"):
+            payload = {"type": "skill", "unit_id": actor.unit_id,
+                       "skill_code": "forbidden_magus_sin", "option_code": f"defense|{reset}"}
+            queued = battle.build_queued_action(payload)
+            self.assertFalse(queued.hostile)
+            self.assertNotIn(enemy.unit_id, queued.target_unit_ids)
+            self.assertFalse(queued.reaction_target_cells)
+            self.assertFalse(enemy.get_skill("knockback").can_react_to(battle, enemy, queued)[0])
+            self.assertIsNone(battle.create_reaction_window(queued))
+
+    def test_forbidden_allows_knockback_only_against_the_following_attack(self):
+        battle = create_battle("excel_r160", "excel_r045")
+        actor, enemy = primary_hero(battle, 1), primary_hero(battle, 2)
+        actor.position, enemy.position = Position(2, 2), Position(3, 2)
+        actor.attacks_used = 1
+        payload = {"type": "skill", "unit_id": actor.unit_id,
+                   "skill_code": "forbidden_magus_sin", "option_code": "defense|attack"}
+        for other in ({"target_unit_id": enemy.unit_id}, {"target_unit_ids": [enemy.unit_id]}):
+            with self.assertRaisesRegex(ActionError, "只能对自身使用"):
+                battle.build_queued_action({**payload, **other})
+        before = actor.stat("defense"), enemy.stat("defense")
+        battle.perform_action(payload)
+        self.assertIsNone(battle.pending_chain)
+        self.assertEqual(actor.attacks_used, 0)
+        self.assertEqual((actor.stat("defense"), enemy.stat("defense")), (before[0] - 1, before[1]))
+        battle.perform_action({"type": "attack", "unit_id": actor.unit_id, "target_unit_id": enemy.unit_id})
+        self.assertIsNotNone(battle.pending_chain)
+        self.assertEqual(battle.pending_chain.queued_action.action_type, "attack")
+        self.assertIn("knockback", {opt.action_code for opt in battle.pending_chain.options_by_unit[enemy.unit_id]})
 
     def test_rewind_prompt_only_at_enemy_end_and_restores_stats_not_mana(self):
         from wujiang.tactical.heroes.dead_soul_echo import SacrificedAbility
@@ -54222,7 +54605,7 @@ class NewBatch053ShadowStabBehaviorTests(unittest.TestCase):
         battle.start_current_turn()
         return battle, actor, enemies
 
-    def test_identity_and_three_source_scoped_clones(self):
+    def test_identity_and_three_source_scoped_copies(self):
         battle, actor, _ = self.fixture()
         self.assertEqual((actor.level, actor.attribute, actor.race, actor.role),
                          (4, "暗", "兽人", "刺客"))
@@ -54236,7 +54619,12 @@ class NewBatch053ShadowStabBehaviorTests(unittest.TestCase):
         resolve_pending_chain(battle)
         clones = [unit for unit in battle.all_units() if getattr(unit, "shadow_tribe_source_id", None) == actor.unit_id]
         self.assertEqual(len(clones), 3)
-        self.assertTrue(all(unit.is_clone and unit.cannot_attack and unit.cannot_use_skills for unit in clones))
+        self.assertEqual({unit.position for unit in clones}, set(cells))
+        self.assertTrue(all(unit.is_summon and not unit.is_clone and not unit.turn_ready
+                            and not unit.cannot_attack and not unit.cannot_use_skills for unit in clones))
+        self.assertTrue(all(unit.get_skill("shadow_tribe").uses_this_battle == 1 for unit in clones))
+        clones[0].spend_mana(1)
+        self.assertTrue(all(unit.current_mana == actor.current_mana for unit in clones))
         self.assertFalse(actor.get_skill("shadow_trick").can_use(battle, actor, {})[0])
         self.assertEqual(tribe.uses_this_battle, 1)
 
@@ -54252,8 +54640,10 @@ class NewBatch053ShadowStabBehaviorTests(unittest.TestCase):
                    "cells": [cell.to_dict()]}
         battle.start_action_or_chain(payload)
         resolve_pending_chain(battle)
-        clones = [unit for unit in battle.all_units() if unit.is_clone and unit.summoner_id == actor.unit_id]
+        clones = [unit for unit in battle.all_units() if unit.summoner_id == actor.unit_id]
         self.assertEqual(len(clones), 1)
+        self.assertFalse(clones[0].is_clone)
+        self.assertEqual(clones[0].position, cell)
         self.assertTrue(clones[0].turn_ready and not clones[0].cannot_attack)
         self.assertTrue(clones[0].can_take_turn_actions(battle))
         move = next(action for action in battle.action_snapshot_for(clones[0])["actions"]
@@ -54299,6 +54689,35 @@ class NewBatch053ShadowStabBehaviorTests(unittest.TestCase):
         self.assertEqual(tribe.uses_this_battle, 0)
         self.assertFalse(any(getattr(unit, "shadow_tribe_source_id", None) == actor.unit_id
                              for unit in battle.all_units()))
+
+    def test_trick_can_cast_shared_tribe_and_tribe_kill_resets_only_its_family(self):
+        battle, actor, enemies = self.fixture()
+        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                               "skill_code": "shadow_trick", "cells": [{"x": 3, "y": 2}]})
+        resolve_pending_chain(battle)
+        trick = next(unit for unit in battle.all_units() if unit.summoner_id == actor.unit_id)
+        skill = trick.get_skill("shadow_tribe")
+        cells = skill.legal_destinations(battle, trick)[:3]
+        battle.perform_action({"type": "skill", "unit_id": trick.unit_id,
+                               "skill_code": skill.code, "cells": [cell.to_dict() for cell in cells]})
+        resolve_pending_chain(battle)
+        members = [unit for unit in battle.all_units() if unit.summoner_id == trick.unit_id]
+        self.assertEqual(len(members), 3)
+        self.assertFalse(actor.get_skill("shadow_tribe").can_use(battle, actor)[0])
+        other = create_hero("excel_r053", actor.player_id)
+        other.get_skill("shadow_tribe").uses_this_battle = 1
+        battle.add_unit(other, Position(7, 4))
+        actor.current_mana = 0
+        target = enemies[0]
+        target.current_hp, target.current_mana = 0.1, 2
+        battle.resolve_attack_damage(members[0], target, action_name="暗刺收割", tags={"attack"})
+        battle.cleanup_dead_units()
+        self.assertEqual(actor.current_mana, 2)
+        self.assertTrue(all(not member.alive for member in members))
+        self.assertTrue(trick.alive)
+        self.assertEqual(skill.uses_this_battle, 0)
+        self.assertTrue(actor.get_skill("shadow_tribe").can_use(battle, actor)[0])
+        self.assertEqual(other.get_skill("shadow_tribe").uses_this_battle, 1)
 
     def test_three_ai_routes_propose_legal_shadow_summons(self):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_payload
@@ -56462,10 +56881,10 @@ class NewBatch079ShikiBehaviorTests(unittest.TestCase):
     def test_three_ai_routes_expose_both_heart_eye_choices_with_real_gain(self):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
         from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_skill
-        battle, actor, ally, target, _ = self.fixture()
-        ally.position = Position(4, 4)
-        ally.base_stats.attack = 8
-        ally.base_stats.attack_range = 1
+        battle, actor, _, target, _ = self.fixture()
+        # Either branch can remove the last shield for Shiki's immediate attack.
+        target.shields = 1
+        target.current_hp = 1
         actions = {entry["code"]: entry for entry in battle.action_snapshot_for(actor)["actions"]}
         for code in ("shiki_heart_eye_move", "shiki_heart_eye_seal"):
             action = actions[code]
@@ -57591,14 +58010,83 @@ class NewBatch145RaiderBehaviorTests(unittest.TestCase):
 class NewBatch111RedDragonBehaviorTests(unittest.TestCase):
     @staticmethod
     def fixture():
-        battle = create_battle(["excel_r111", "elite_soldier"], ["bard"])
-        actor = next(unit for unit in battle.player_units(1) if unit.hero_code == "excel_r111")
-        ally = next(unit for unit in battle.player_units(1) if unit is not actor)
+        # Deploy the soldier first so the opening fire does not hit it before setup.
+        battle = create_battle(["elite_soldier", "excel_r111"], ["bard"])
+        ally, actor = battle.hero_units(1)
         enemy = primary_hero(battle, 2)
-        actor.position, ally.position, enemy.position = Position(3, 3), Position(6, 5), Position(5, 3)
+        actor.position = battle.mounted_unit_for(actor).position = Position(3, 3)
+        ally.position, enemy.position = Position(0, 9), Position(9, 9)
         battle.configure_turn_order([actor.unit_id, enemy.unit_id, ally.unit_id])
         battle.start_current_turn()
+        ally.position, enemy.position = Position(6, 5), Position(5, 3)
         return battle, actor, ally, enemy
+
+    def test_knights_start_on_their_own_dragons_and_reserve_both_cells(self):
+        from wujiang.tactical.heroes.registry import RoomBattleEntry, create_room_battle
+        from wujiang.tactical.rooms.autochess import _entry_companion, _footprint
+
+        battle = create_room_battle(
+            [RoomBattleEntry("bard", 1, 1), RoomBattleEntry("excel_r111", 1, 3)],
+            [RoomBattleEntry("excel_r111", 2, 2)], mode="bp", board_width=16, board_height=11)
+        riders = [unit for unit in battle.all_units() if unit.hero_code == "excel_r111"]
+        self.assertEqual(len(riders), 2)
+        for rider in riders:
+            dragon = battle.mounted_unit_for(rider)
+            self.assertIsNotNone(dragon)
+            self.assertEqual(dragon.hero_code, "red_dragon_summon")
+            self.assertEqual((dragon.mount_owner_id, dragon.summoner_id), (rider.unit_id, rider.unit_id))
+            self.assertIs(battle.effect_recipient(rider), dragon)
+            self.assertEqual(rider.get_skill("red_dragon_summon").uses_this_battle, 0)
+            cells = set(battle.unit_cells(dragon))
+            self.assertEqual(cells, {rider.position, rider.position.offset(0, 1)})
+            for other in battle.all_units():
+                if other not in (rider, dragon):
+                    self.assertTrue(cells.isdisjoint(battle.unit_cells(other)))
+        self.assertEqual(set(_footprint("excel_r111")), {(0, 0), (0, 1)})
+        self.assertIn("红龙", _entry_companion("excel_r111"))
+
+    def test_dismount_and_stale_payload_cannot_duplicate_a_living_dragon(self):
+        battle, actor, _, _ = self.fixture()
+        dragon = battle.mounted_unit_for(actor)
+        self.assertIn(dragon, battle.current_turn_bundle_units())
+        skill = actor.get_skill("red_dragon_summon")
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        self.assertEqual(skill.preview(battle, actor)["cells"], [])
+        actor.position = Position(2, 3)
+        battle.sync_mounts_after_landing(actor)
+        self.assertIsNone(battle.mounted_unit_for(actor))
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        self.assertEqual(skill.ai_payload_candidates(battle, actor, {}), [])
+        skill.execute(battle, actor, {})
+        self.assertEqual([u for u in battle.all_units() if u.hero_code == dragon.hero_code], [dragon])
+
+    def test_two_allied_knights_have_independent_dragons(self):
+        battle = create_battle(["elite_soldier", "excel_r111", "excel_r111"], ["bard"])
+        _, first, second = battle.hero_units(1)
+        dragon = battle.mounted_unit_for(first)
+        other = battle.mounted_unit_for(second)
+        self.assertIsNotNone(dragon)
+        self.assertIsNotNone(other)
+        self.assertIsNot(dragon, other)
+        dragon.alive = False
+        battle.cleanup_dead_units()
+        self.assertTrue(first.has_status("红龙重召冷却"))
+        self.assertFalse(second.has_status("红龙重召冷却"))
+        self.assertIs(battle.mounted_unit_for(second), other)
+
+    def test_loss_outside_owner_turn_waits_for_one_complete_owner_turn(self):
+        battle, actor, ally, enemy = self.fixture()
+        battle.configure_turn_order([enemy.unit_id, ally.unit_id, actor.unit_id])
+        battle.start_current_turn()
+        battle.mounted_unit_for(actor).alive = False
+        battle.cleanup_dead_units()
+        skill = actor.get_skill("red_dragon_summon")
+        for _ in range(2):
+            battle.perform_action({"type": "end_turn"})
+        self.assertIs(battle.current_turn_unit(), actor)
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        battle.perform_action({"type": "end_turn"})
+        self.assertFalse(actor.has_status("红龙重召冷却"))
 
     def test_exact_source_kit_and_selected_two_by_two_basic_attack(self):
         battle, actor, _, enemy = self.fixture()
@@ -57617,18 +58105,12 @@ class NewBatch111RedDragonBehaviorTests(unittest.TestCase):
         self.assertLess(enemy.current_hp, enemy.max_health)
         self.assertEqual(actor.attacks_used, 1)
 
-    def test_selected_summon_and_chainable_fire_on_both_team_turn_edges(self):
+    def test_mounted_chainable_fire_on_both_owner_turn_edges(self):
         from wujiang.tactical.heroes.red_dragon import RedDragonFireTrait
 
         battle, actor, ally, enemy = self.fixture()
-        actor.position, ally.position, enemy.position = Position(1, 1), Position(5, 4), Position(4, 3)
-        actor.current_mana = 0
-        payload = {"type": "skill", "unit_id": actor.unit_id,
-                   "skill_code": "red_dragon_summon", "x": 3, "y": 3}
-        self.assertIn({"x": 3, "y": 3}, actor.get_skill("red_dragon_summon").preview(battle, actor)["cells"])
-        battle.perform_action(payload)
-        resolve_pending_chain(battle)
-        dragon = next(unit for unit in battle.all_units() if unit.hero_code == "red_dragon_summon")
+        dragon = battle.mounted_unit_for(actor)
+        before_rider, before_dragon = actor.current_hp, dragon.current_hp
         self.assertEqual((dragon.stat("attack"), dragon.stat("defense"),
                           dragon.stat("speed"), dragon.targeting_range()), (3, 5, 5, 4))
         fire = next(trait for trait in dragon.traits if isinstance(trait, RedDragonFireTrait))
@@ -57643,6 +58125,7 @@ class NewBatch111RedDragonBehaviorTests(unittest.TestCase):
         battle.advance_followup_actions()
         resolve_pending_chain(battle)
         self.assertLess(enemy.current_hp, after_start)
+        self.assertEqual((actor.current_hp, dragon.current_hp), (before_rider, before_dragon))
 
     def test_blast_uses_the_common_dragon_breath_area_and_cost(self):
         battle, actor, _, enemy = self.fixture()
@@ -57670,11 +58153,12 @@ class NewBatch111RedDragonBehaviorTests(unittest.TestCase):
         original = battle.roll_chance
         battle.roll_chance = lambda chance, **kwargs: True
         try:
-            before = actor.current_hp
+            dragon = battle.mounted_unit_for(actor)
+            before = dragon.current_hp
             battle.perform_action({"type": "attack", "unit_id": enemy.unit_id,
-                                   "target_unit_id": actor.unit_id, "x": 3, "y": 3})
+                                   "target_unit_id": dragon.unit_id, "x": 3, "y": 3})
             resolve_pending_chain(battle)
-            self.assertEqual(actor.current_hp, before)
+            self.assertEqual(dragon.current_hp, before)
             self.assertEqual(enemy.attacks_used, 1)
             for _ in range(3):
                 enemy.finish_turn(battle)
@@ -57688,10 +58172,29 @@ class NewBatch111RedDragonBehaviorTests(unittest.TestCase):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
         from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_skill
 
-        battle, actor, _, enemy = self.fixture()
-        enemy.position = Position(4, 3)
-        ally = next(unit for unit in battle.player_units(1) if unit is not actor)
+        battle, actor, ally, enemy = self.fixture()
+        old = battle.mounted_unit_for(actor)
+        old.alive = False
+        battle.cleanup_dead_units()
+        self.assertIsNone(battle.mounted_unit_for(actor))
+        skill = actor.get_skill("red_dragon_summon")
+        for _ in range(3):
+            battle.perform_action({"type": "end_turn"})
+        self.assertIs(battle.current_turn_unit(), actor)
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        for _ in range(3):
+            battle.perform_action({"type": "end_turn"})
+        self.assertIs(battle.current_turn_unit(), actor)
+        self.assertTrue(skill.can_use(battle, actor)[0])
+        self.assertFalse(skill.can_use(battle, actor, {"x": 2, "y": 3})[0])
+        ally.position = actor.position.offset(0, 1)
+        self.assertFalse(skill.can_use(battle, actor)[0])
         ally.position = Position(0, 0)
+        actor.position = Position(3, battle.height - 1)
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        self.assertEqual(skill.preview(battle, actor)["cells"], [])
+        actor.position = Position(3, 3)
+        enemy.position = Position(4, 3)
         second = create_hero("bard", 2)
         battle.add_unit(second, Position(5, 4))
         actions = {action["code"]: action for action in battle.action_snapshot_for(actor)["actions"]}
@@ -57703,6 +58206,17 @@ class NewBatch111RedDragonBehaviorTests(unittest.TestCase):
                             (code, action, candidates))
             self.assertIsNotNone(simple_skill(battle, actor, action), code)
             self.assertIsNotNone(tendency_skill(battle, actor, action), code)
+
+        self.assertFalse(skill.preview(battle, actor)["requires_target"])
+        payload, = skill.ai_payload_candidates(battle, actor, actions[skill.code])
+        self.assertNotIn("x", payload)
+        battle.perform_action(payload)
+        resolve_pending_chain(battle)
+        dragon = battle.mounted_unit_for(actor)
+        self.assertIsNotNone(dragon)
+        self.assertIsNot(dragon, old)
+        self.assertEqual(dragon.position, actor.position)
+        self.assertFalse(skill.can_use(battle, actor)[0])
 
     def test_standard_ai_uses_hot_wind_when_it_is_the_profitable_remaining_action(self):
         battle, actor, _, enemy = self.fixture()
@@ -58218,17 +58732,32 @@ class NewBatch128SlashingCommanderBehaviorTests(unittest.TestCase):
     def test_shed_armor_formal_action_and_minimum(self):
         battle, actor, _, _ = self.fixture()
         skill = actor.get_skill("commander_shed_armor")
-        before = actor.stat("defense")
-        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
-                               "skill_code": skill.code, "x": 5, "y": 3})
-        resolve_pending_chain(battle)
-        self.assertEqual(actor.position, Position(5, 3))
-        self.assertEqual(actor.stat("defense"), before - 1)
+        turn = battle.turn_number
+        self.assertIsNone(skill.max_uses_per_turn)
+        for x, defense in [(5, 4), (3, 3), (5, 2), (3, 1)]:
+            self.assertTrue(skill.can_use(battle, actor)[0])
+            battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                                   "skill_code": skill.code, "x": x, "y": 3})
+            resolve_pending_chain(battle)
+            self.assertEqual(battle.turn_number, turn)
+            self.assertEqual(actor.position, Position(x, 3))
+            self.assertEqual(actor.stat("defense"), defense)
         self.assertFalse(skill.can_use(battle, actor)[0])
-        armor = next(x for x in actor.traits if x.name == "司令脱甲")
-        armor.armor_lost = 20
-        self.assertEqual(actor.stat("defense"), 1)
         self.assertFalse(skill.landings(battle, actor))
+
+    def test_shed_armor_cannot_repeat_forever_with_block_bonus(self):
+        from wujiang.tactical.heroes.slashing_commander import CommanderLongBlockStatus
+        battle, actor, _, _ = self.fixture()
+        skill = actor.get_skill("commander_shed_armor")
+        actor.add_status(CommanderLongBlockStatus(2), source=actor)
+        self.assertEqual(actor.stat("defense"), 6)
+        for x, defense in [(5, 5), (3, 4), (5, 3), (3, 2), (5, 1)]:
+            battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                                   "skill_code": skill.code, "x": x, "y": 3})
+            resolve_pending_chain(battle)
+            self.assertEqual(actor.stat("defense"), defense)
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        self.assertFalse(skill.ai_payload_candidates(battle, actor, {}))
 
     def test_block_status_lasts_to_next_owner_turn_end(self):
         battle, actor, enemy, _ = self.fixture()
@@ -58269,8 +58798,7 @@ class NewBatch128SlashingCommanderBehaviorTests(unittest.TestCase):
     def test_high_defense_followup_is_queued_once(self):
         battle, actor, enemy, _ = self.fixture()
         enemy.position = Position(4, 3)
-        armor = next(x for x in actor.traits if x.name == "司令脱甲")
-        armor.armor_lost = 2
+        actor.get_skill("commander_shed_armor").armor_lost = 2
         payload = {"type": "attack", "unit_id": actor.unit_id,
                    "target_unit_id": enemy.unit_id}
         queued = battle.build_queued_action(payload)
@@ -59257,52 +59785,138 @@ class NewBatch294MipaBehaviorTests(unittest.TestCase):
         self.assertEqual(ally.current_mana, 1)
         self.assertFalse(skill.can_use(battle, actor)[0])
 
-    def test_clone_is_one_free_cell_and_does_not_end_actor_turn(self):
+    def test_recovery_can_target_a_second_allied_mipa(self):
+        battle, actor, _, _ = self.fixture()
+        other = create_hero("excel_r294", actor.player_id)
+        battle.add_unit(other, Position(3, 4))
+        other.current_hp, other.current_mana = 0.25, 0
+        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                               "skill_code": "mipa_recover", "target_unit_id": other.unit_id})
+        resolve_pending_chain(battle)
+        self.assertTrue(other.alive)
+        self.assertEqual((other.current_hp, other.current_mana), (0.75, 1))
+
+    @staticmethod
+    def make_copy(battle, actor, cell=Position(3, 4)):
+        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                               "skill_code": "mipa_clone", "cells": [cell.to_dict()]})
+        resolve_pending_chain(battle)
+        return next(unit for unit in battle.all_units()
+                    if unit.summoner_id == actor.unit_id and unit.position == cell)
+
+    def test_copy_is_an_acting_summon_without_decoy_or_swap(self):
         battle, actor, _, _ = self.fixture()
         skill = actor.get_skill("mipa_clone")
         preview = skill.preview(battle, actor)
         self.assertEqual(preview["selection"]["required_cells"], 1)
-        cell = {"x": 3, "y": 4}
-        self.assertIn(cell, preview["cells"])
-        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
-                               "skill_code": skill.code, "cells": [cell]})
-        resolve_pending_chain(battle)
-        clones = [unit for unit in battle.all_units() if unit.is_clone and unit.summoner_id == actor.unit_id]
-        self.assertEqual(len(clones), 1)
-        self.assertTrue(clones[0].has_flying)
-        self.assertTrue(clones[0].cannot_attack)
-        self.assertTrue(clones[0].cannot_use_skills)
+        self.assertIn({"x": 3, "y": 4}, preview["cells"])
+        replica = self.make_copy(battle, actor)
+        self.assertEqual(actor.position, Position(3, 3))
+        self.assertTrue(replica.is_summon and replica.has_flying)
+        self.assertFalse(replica.is_clone or replica.cannot_attack or replica.cannot_use_skills)
+        self.assertFalse(replica.can_take_turn_actions(battle))
         self.assertTrue(actor.turn_ready)
         self.assertFalse(skill.can_use(battle, actor)[0])
+        self.assertEqual(set(replica.skill_map()), set(actor.skill_map()))
+        end_turns(battle, 3)
+        self.assertTrue(replica.can_take_turn_actions(battle))
+        self.assertTrue(replica.get_skill("mipa_recover").can_use(battle, replica)[0])
 
-    def test_clone_real_health_follows_mipa_damage_and_recovery(self):
-        battle, actor, _, _ = self.fixture()
-        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
-                               "skill_code": "mipa_clone", "cells": [{"x": 3, "y": 4}]})
-        resolve_pending_chain(battle)
-        clone = next(unit for unit in battle.all_units()
-                     if unit.is_clone and unit.summoner_id == actor.unit_id)
+    def test_recovery_on_copy_heals_surviving_target_and_restores_shared_mana(self):
+        for hp, expected in [(0.25, 0.75), (1, 1)]:
+            with self.subTest(hp=hp):
+                battle, actor, _, _ = self.fixture()
+                replica = self.make_copy(battle, actor)
+                replica.current_hp = hp
+                replica.spend_mana(1)
+                self.assertEqual(actor.current_mana, 0)
+                action = next(item for item in battle.action_snapshot_for(actor)["actions"]
+                              if item["code"] == "mipa_recover")
+                self.assertTrue(any(candidate.score > 0 and candidate.payload.get("target_unit_id") == replica.unit_id
+                                    for candidate in build_skill_candidates(
+                                        battle, actor, action, difficulty_profile("standard"), instant_only=False)))
+                battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                                       "skill_code": "mipa_recover", "target_unit_id": replica.unit_id})
+                resolve_pending_chain(battle)
+                self.assertTrue(replica.alive)
+                self.assertIn(replica.unit_id, battle.units)
+                self.assertEqual((actor.current_hp, replica.current_hp), (1, expected))
+                self.assertEqual((actor.current_mana, replica.current_mana), (1, 1))
+
+    def test_copy_takes_normal_damage_and_follows_template_hp_one_way(self):
+        battle, actor, _, enemy = self.fixture()
+        replica = self.make_copy(battle, actor)
         actor.current_hp = 0.5
-        self.assertEqual(clone.current_hp, 0.5)
+        self.assertEqual(replica.current_hp, 0.5)
         actor.current_hp = 0.75
-        self.assertEqual(clone.current_hp, 0.75)
-        clone.current_hp = 0.25
-        self.assertEqual(actor.current_hp, 0.75)
-        actor.current_hp = 0.5
-        self.assertEqual(clone.current_hp, 0.5)
+        self.assertEqual(replica.current_hp, 0.75)
+        battle.resolve_damage(DamageContext(source=enemy, target=replica, raw_damage=0.25,
+                                            attack_power=0, is_skill=True, action_name="伤害"))
+        self.assertTrue(replica.alive)
+        self.assertEqual((actor.current_hp, replica.current_hp), (0.75, 0.5))
+
+    def test_recovery_keeps_ordinary_decoy_rules_and_ai_avoids_sacrificing_one(self):
+        from wujiang.tactical.heroes.mechanics.clone_split import StandardCloneSummon
+        battle, actor, ally, _ = self.fixture()
+        decoy = StandardCloneSummon(1, ally)
+        battle.summon_unit(decoy, Position(3, 4), summoner=ally)
+        decoy.current_hp, decoy.current_mana = 0.25, 0
+        skill = actor.get_skill("mipa_recover")
+        action = {"type": "skill", "unit_id": actor.unit_id,
+                  "skill_code": skill.code, "target_unit_id": decoy.unit_id}
+        self.assertLess(skill.ai_payload_value(battle, actor, action), 0)
+        battle.perform_action(action)
+        resolve_pending_chain(battle)
+        self.assertFalse(decoy.alive)
+        self.assertEqual(decoy.current_mana, 0)
+
+    def test_copy_use_is_team_wide_but_separate_originals_keep_their_own_mana(self):
+        battle, actor, _, _ = self.fixture()
+        partner = create_hero("excel_r294", 1)
+        opponent = create_hero("excel_r294", 2)
+        battle.add_unit(partner, Position(1, 1))
+        battle.add_unit(opponent, Position(7, 7))
+        replica = self.make_copy(battle, actor)
+        self.assertEqual(partner.get_skill("mipa_clone").uses_this_turn, 1)
+        self.assertEqual(opponent.get_skill("mipa_clone").uses_this_turn, 0)
+        replica.spend_mana(1)
+        self.assertEqual((actor.current_mana, partner.current_mana, opponent.current_mana), (0, 1, 1))
+
+    def test_copy_casts_once_for_team_each_turn_and_all_generations_share_mana(self):
+        battle, actor, _, _ = self.fixture()
+        replica = self.make_copy(battle, actor)
+        end_turns(battle, 3)
+        child = self.make_copy(battle, replica, Position(3, 5))
+        family = [actor, replica, child]
+        for unit in family:
+            self.assertIs(unit.get_skill("mipa_clone").owner, unit)
+            self.assertFalse(unit.get_skill("mipa_clone").can_use(battle, unit)[0])
+        child.drain_mana(1)
+        self.assertEqual([unit.current_mana for unit in family], [0, 0, 0])
+        actor.gain_mana(1)
+        self.assertEqual([unit.current_mana for unit in family], [1, 1, 1])
+        end_turns(battle, 3)
+        self.assertTrue(all(unit.get_skill("mipa_clone").can_use(battle, unit)[0] for unit in family))
+        self.make_copy(battle, actor, Position(2, 3))
+        self.assertFalse(child.get_skill("mipa_clone").can_use(battle, child)[0])
+        battle.perform_action({"type": "skill", "unit_id": replica.unit_id,
+                               "skill_code": "mipa_recover", "target_unit_id": actor.unit_id})
+        resolve_pending_chain(battle)
+        self.assertFalse(replica.get_skill("mipa_recover").can_use(battle, replica)[0])
+        self.assertTrue(actor.get_skill("mipa_recover").can_use(battle, actor)[0])
 
     def test_connected_same_team_same_name_chain_sums_defense_only_for_this_hit(self):
-        from wujiang.tactical.heroes.mipa import MipaClone, MipaLinkedDefense
+        from wujiang.tactical.heroes.mipa import MipaCopy, MipaLinkedDefense
 
         battle, actor, _, enemy = self.fixture()
         actor_trait = next(item for item in actor.traits if isinstance(item, MipaLinkedDefense))
-        clones = [MipaClone(1, actor) for _ in range(3)]
-        for clone, cell in zip(clones, [Position(3, 4), Position(3, 5), Position(8, 8)]):
-            battle.summon_unit(clone, cell, summoner=actor)
+        copies = [MipaCopy(1, actor) for _ in range(3)]
+        for replica, cell in zip(copies, [Position(3, 4), Position(3, 5), Position(8, 8)]):
+            battle.summon_unit(replica, cell, summoner=actor)
         hostile_mipa = create_hero("excel_r294", 2)
         battle.add_unit(hostile_mipa, Position(2, 3))
         self.assertEqual({unit.unit_id for unit in actor_trait.linked_units(battle)},
-                         {actor.unit_id, clones[0].unit_id, clones[1].unit_id})
+                         {actor.unit_id, copies[0].unit_id, copies[1].unit_id})
         hit = DamageContext(source=enemy, target=actor, attack_power=4,
                             is_skill=True, action_name="连守")
         actor_trait.on_before_damage(battle, hit)
@@ -59312,33 +59926,33 @@ class NewBatch294MipaBehaviorTests(unittest.TestCase):
         actor_trait.on_before_damage(battle, fixed)
         self.assertIsNone(fixed.defense_override)
 
-    def test_clone_neighbor_also_receives_linked_defense(self):
-        from wujiang.tactical.heroes.mipa import MipaClone, MipaLinkedDefense
+    def test_replica_neighbor_also_receives_linked_defense(self):
+        from wujiang.tactical.heroes.mipa import MipaCopy, MipaLinkedDefense
 
         battle, actor, _, enemy = self.fixture()
-        clone = MipaClone(1, actor)
-        battle.summon_unit(clone, Position(3, 4), summoner=actor)
-        trait = next(item for item in clone.traits if isinstance(item, MipaLinkedDefense))
-        ctx = DamageContext(source=enemy, target=clone, attack_power=3,
+        replica = MipaCopy(1, actor)
+        battle.summon_unit(replica, Position(3, 4), summoner=actor)
+        trait = next(item for item in replica.traits if isinstance(item, MipaLinkedDefense))
+        ctx = DamageContext(source=enemy, target=replica, attack_power=3,
                             is_skill=False, action_name="普攻")
         trait.on_before_damage(battle, ctx)
         self.assertEqual(ctx.defense_override, 2)
 
     def test_connected_defense_reduces_real_hit_and_updates_after_separation(self):
-        from wujiang.tactical.heroes.mipa import MipaClone
+        from wujiang.tactical.heroes.mipa import MipaCopy
 
         battle, actor, _, enemy = self.fixture()
-        clone = MipaClone(1, actor)
-        battle.summon_unit(clone, Position(3, 4), summoner=actor)
+        replica = MipaCopy(1, actor)
+        battle.summon_unit(replica, Position(3, 4), summoner=actor)
         linked = battle.resolve_damage(DamageContext(source=enemy, target=actor,
             attack_power=2, is_skill=False, action_name="合守验证"))
-        clone.position = Position(8, 8)
+        replica.position = Position(8, 8)
         actor.current_hp = actor.max_health
         separate = battle.resolve_damage(DamageContext(source=enemy, target=actor,
             attack_power=2, is_skill=False, action_name="分离验证"))
         self.assertLess(linked.actual_damage, separate.actual_damage)
 
-    def test_three_ai_routes_have_profitable_recovery_and_clone_choices(self):
+    def test_three_ai_routes_have_profitable_recovery_and_replica_choices(self):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
         from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_skill
 
@@ -61317,6 +61931,7 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
         battle, actor, _, _ = self.fixture()
         self.assertEqual((actor.level, actor.attribute, actor.race, actor.role),
                          (6, "水", "人类", "骑士"))
+        self.assertEqual(actor.stat("attack"), 3)
         self.assertEqual(set(actor.skill_map()),
                          {"yasha_four_leg_ship", "protection", "pierce", "fly_leap"})
         ship = battle.mounted_unit_for(actor)
@@ -61329,7 +61944,7 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
         self.assertEqual(set(battle.unit_cells(ship)),
                          {Position(4, 4), Position(5, 4), Position(4, 5), Position(5, 5)})
         self.assertEqual((ship.stat("attack"), ship.stat("defense"),
-                          ship.stat("speed"), ship.targeting_range()), (5, 6, 3, 4))
+                          ship.stat("speed"), ship.targeting_range()), (4, 5, 3, 4))
         self.assertEqual(set(ship.skill_map()), {"yasha_ship_rush"})
 
     def test_opening_reserves_each_ships_full_body_in_battle_and_autochess(self):
@@ -61471,6 +62086,7 @@ class NewBatch213YashaShipBehaviorTests(unittest.TestCase):
         rebuilt = battle.mounted_unit_for(actor)
         self.assertIsNotNone(rebuilt)
         self.assertIsNot(rebuilt, ship)
+        self.assertEqual((rebuilt.stat("attack"), rebuilt.stat("defense")), (4, 5))
         self.assertIn(actor.position, battle.unit_cells(rebuilt))
         self.assertFalse(skill.can_use(battle, actor)[0])
 
@@ -62675,8 +63291,10 @@ class NewBatch129StreetDemonBehaviorTests(unittest.TestCase):
         actor = next(unit for unit in battle.player_units(1) if unit.hero_code == "excel_r129")
         enemy = next(unit for unit in battle.player_units(2) if unit.hero_code == "elite_soldier")
         actor.position, enemy.position = Position(4, 4), Position(6, 4)
+        mount = battle.mounted_unit_for(actor)
+        mount.position = actor.position
         for unit in battle.all_units():
-            if unit not in (actor, enemy):
+            if unit not in (actor, enemy, mount):
                 unit.position = Position(1, 8) if unit.player_id == 1 else Position(8, 8)
         battle.configure_turn_order([actor.unit_id, enemy.unit_id])
         battle.start_current_turn()
@@ -62690,11 +63308,8 @@ class NewBatch129StreetDemonBehaviorTests(unittest.TestCase):
             "chain_pull", "drain_mana", "pierce", "protection",
         })
         skill = actor.get_skill("street_motorcycle_summon")
-        self.assertEqual(skill.preview(battle, actor)["target_unit_ids"], [actor.unit_id])
-        self.assertTrue(skill.can_use(battle, actor)[0])
-        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
-                               "skill_code": skill.code})
-        resolve_pending_chain(battle)
+        self.assertFalse(skill.can_use(battle, actor)[0])
+        self.assertEqual(skill.uses_this_battle, 0)
         mount = next(unit for unit in battle.player_units(1) if isinstance(unit, StreetMotorcycle))
         self.assertEqual((mount.stat("attack"), mount.stat("defense"), mount.stat("speed"),
                           mount.targeting_range(), mount.max_mana()), (1, 3, 8, 1, 0))
@@ -62708,9 +63323,6 @@ class NewBatch129StreetDemonBehaviorTests(unittest.TestCase):
         battle, actor, enemy = self.fixture()
         enemy.position = Position(5, 4)
         enemy.shields = 1
-        battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
-                               "skill_code": "street_motorcycle_summon"})
-        resolve_pending_chain(battle)
         mount = next(unit for unit in battle.player_units(1) if isinstance(unit, StreetMotorcycle))
         battle.move_unit(mount, Position(6, 4), via_skill=True, ignore_units=True, max_distance=2)
         queued = battle.pending_chain.queued_action
@@ -62765,6 +63377,11 @@ class NewBatch129StreetDemonBehaviorTests(unittest.TestCase):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
         from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_skill
         battle, actor, enemy = self.fixture()
+        battle.mounted_unit_for(actor).alive = False
+        battle.cleanup_dead_units()
+        end_turns(battle, 4)
+        self.assertEqual(actor.get_skill("street_motorcycle_summon").preview(
+            battle, actor)["target_unit_ids"], [actor.unit_id])
         enemy.level = 8
         for code in ("street_motorcycle_summon", "street_shadow_chain"):
             with self.subTest(code=code):
@@ -62780,7 +63397,6 @@ class NewBatch129StreetDemonBehaviorTests(unittest.TestCase):
         enemy.level = 10
         enemy.base_stats.attack = 8
         enemy.base_stats.defense = 20
-        actor.get_skill("street_motorcycle_summon").execute(battle, actor, {})
         selected = choose_turn_action(battle, actor, "standard")
         self.assertEqual(selected.get("skill_code"), "street_shadow_chain")
         battle.perform_action(selected)
@@ -62796,7 +63412,6 @@ class NewBatch129StreetDemonBehaviorTests(unittest.TestCase):
     def test_mounted_caster_and_target_unlock_after_two_owner_turns(self):
         from wujiang.tactical.heroes.street_demon import StreetMotorcycle
         battle, actor, enemy = self.fixture()
-        actor.get_skill("street_motorcycle_summon").execute(battle, actor, {})
         mount = next(unit for unit in battle.player_units(1) if isinstance(unit, StreetMotorcycle))
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": "street_shadow_chain",
@@ -63449,9 +64064,10 @@ class NewBatch205MagicDragonBehaviorTests(unittest.TestCase):
 
         battle = create_battle(["excel_r205", "excel_r203"], ["excel_r111", "bard"])
         actor, ally = battle.player_units(1)
-        enemy, other = battle.player_units(2)
+        enemy, other = battle.hero_units(2)
         actor.position, ally.position = Position(3, 3), Position(5, 4)
         enemy.position, other.position = Position(7, 3), Position(9, 9)
+        battle.mounted_unit_for(enemy).position = enemy.position
         battle.configure_turn_order([actor.unit_id, enemy.unit_id, ally.unit_id, other.unit_id])
         battle.start_current_turn()
         plush = DragonPlush(actor.player_id)
@@ -68830,6 +69446,8 @@ class NewBatch083DragonRiderBehaviorTests(unittest.TestCase):
         copies = [unit for unit in battle.all_units() if isinstance(unit, DragonRiderCopy)]
         self.assertEqual(len(copies), 1)
         copy = copies[0]
+        self.assertEqual(copy.position, cell)
+        self.assertFalse(copy.is_clone)
         self.assertFalse(copy.cannot_attack)
         self.assertFalse(copy.cannot_use_skills)
         self.assertEqual(copy.get_skill("dragon_rider_split").uses_this_battle, 1)
@@ -68916,6 +69534,41 @@ class NewBatch083DragonRiderBehaviorTests(unittest.TestCase):
         status.on_owner_turn_end(battle)
         self.assertFalse(enemy.has_status("恶龙诅咒"))
 
+    def test_evil_dragon_curse_mana_gain_is_independent_of_mana_lost(self):
+        for enemy_mana, rider_mana, expected in (
+            (0, 0, (0, 1)),
+            (0.5, 1, (0, 2)),
+            (2, 4.5, (1, 5)),
+            (2, 5, (1, 5)),
+        ):
+            with self.subTest(enemy_mana=enemy_mana, rider_mana=rider_mana):
+                battle, rider, enemy = self.fixture()
+                enemy.position = Position(4, 3)
+                battle.perform_action({"type": "skill", "unit_id": rider.unit_id,
+                                       "skill_code": "evil_dragon_curse", "target_unit_id": enemy.unit_id})
+                resolve_pending_chain(battle)
+                battle.perform_action({"type": "end_turn"})
+                enemy.current_mana, rider.current_mana = enemy_mana, rider_mana
+                battle.perform_action({"type": "attack", "unit_id": enemy.unit_id,
+                                       "target_unit_id": rider.unit_id})
+                resolve_pending_chain(battle)
+                self.assertEqual((enemy.current_mana, rider.current_mana), expected)
+
+    def test_cursed_zero_mana_electronic_ogre_grants_mana_on_both_attacks(self):
+        battle, rider, ogre = self.fixture("excel_r227")
+        ogre.position = Position(4, 3)
+        self.assertEqual(ogre.max_mana(), 0)
+        battle.perform_action({"type": "skill", "unit_id": rider.unit_id,
+                               "skill_code": "evil_dragon_curse", "target_unit_id": ogre.unit_id})
+        resolve_pending_chain(battle)
+        battle.perform_action({"type": "end_turn"})
+        rider.current_mana = 0
+        for expected in (1, 2):
+            battle.perform_action({"type": "attack", "unit_id": ogre.unit_id,
+                                   "target_unit_id": rider.unit_id})
+            resolve_pending_chain(battle)
+            self.assertEqual((ogre.current_mana, rider.current_mana), (0, expected))
+
     def test_copied_naga_trait_does_not_require_uncopied_fork_skill(self):
         from wujiang.tactical.heroes.dark_dragon_rider import EvilDragonPhantom
 
@@ -68949,6 +69602,75 @@ class NewBatch083DragonRiderBehaviorTests(unittest.TestCase):
                                 is_skill=False, is_hostile=True)
         trait.on_targeted(battle, expired)
         self.assertFalse(expired.ignore_shield)
+
+    def test_followup_shares_hits_between_dragon_riders_and_both_phantoms(self):
+        from wujiang.tactical.heroes.dark_dragon_rider import DragonRiderCopy, EvilDragonPhantom
+        from wujiang.tactical.rooms.ai_damage_probes import estimate_attack_damage
+
+        for lead, follow in (("rider", "copy"), ("copy", "rider"),
+                             ("rider_phantom", "copy"), ("copy_phantom", "rider")):
+            with self.subTest(lead=lead, follow=follow):
+                battle, rider, enemy = self.fixture("bard")
+                enemy.position = Position(4, 3)
+                copy = DragonRiderCopy(rider.player_id, rider)
+                battle.summon_unit(copy, Position(4, 2), summoner=rider)
+                allies = {"rider": rider, "copy": copy}
+                if lead.endswith("_phantom"):
+                    phantom = EvilDragonPhantom(rider.player_id, enemy)
+                    battle.summon_unit(phantom, Position(5, 3),
+                                       summoner=allies[lead.removesuffix("_phantom")])
+                    allies[lead] = phantom
+                end_turns(battle, 2)
+                enemy.shields = 2
+                attacker = allies[follow]
+                self.assertFalse(battle.attack_ignores_shield(attacker, enemy))
+                battle.perform_action({"type": "attack", "unit_id": allies[lead].unit_id,
+                                       "target_unit_id": enemy.unit_id})
+                resolve_pending_chain(battle)
+                self.assertEqual((enemy.current_hp, enemy.shields), (1, 1))
+                self.assertTrue(battle.attack_ignores_shield(attacker, enemy))
+                self.assertEqual(estimate_attack_damage(
+                    battle, attacker, enemy, {}, attack_power=attacker.stat("attack")), 0.5)
+                battle.perform_action({"type": "attack", "unit_id": attacker.unit_id,
+                                       "target_unit_id": enemy.unit_id})
+                self.assertIsNotNone(battle.pending_chain)
+                self.assertTrue(battle.pending_chain.queued_action.payload["ignore_shield"])
+                resolve_pending_chain(battle)
+                self.assertEqual((enemy.current_hp, enemy.shields), (0.5, 0))
+                end_turns(battle, 2)
+                self.assertFalse(battle.attack_ignores_shield(attacker, enemy))
+
+    def test_late_split_inherits_only_current_ally_marks_without_entry_action(self):
+        from wujiang.tactical.heroes.dark_dragon_rider import DragonRiderCopy
+
+        battle, rider, enemy = self.fixture("bard")
+        enemy.position = Position(4, 3)
+        enemy.shields = 2
+        battle.perform_action({"type": "attack", "unit_id": rider.unit_id,
+                               "target_unit_id": enemy.unit_id})
+        resolve_pending_chain(battle)
+        battle.perform_action({"type": "skill", "unit_id": rider.unit_id, "skill_code": "dragon_rider_split",
+                               "cells": [Position(4, 2).to_dict()]})
+        resolve_pending_chain(battle)
+        copy = next(u for u in battle.all_units() if isinstance(u, DragonRiderCopy))
+        self.assertTrue(battle.attack_ignores_shield(copy, enemy))
+        self.assertFalse(copy.can_take_turn_actions(battle))
+        self.assertFalse(battle.attack_ignores_shield(copy, rider))
+        end_turns(battle, 2)
+        self.assertFalse(battle.attack_ignores_shield(copy, enemy))
+
+    def test_followup_excludes_enemy_namesakes_unrelated_allies_and_cancelled_actions(self):
+        from wujiang.tactical.heroes.dark_dragon_rider import DragonRiderCopy, DragonRiderFollowupTrait
+
+        battle, rider, enemy = self.fixture("bard")
+        trait = next(t for t in rider.traits if isinstance(t, DragonRiderFollowupTrait))
+        enemy_copy = DragonRiderCopy(enemy.player_id, rider)
+        ally = create_hero("bard", rider.player_id)
+        payload = {"target_unit_id": enemy.unit_id}
+        for other in (enemy_copy, ally):
+            trait.on_any_basic_attack_finished(battle, other, payload, [], False)
+        trait.on_any_basic_attack_finished(battle, rider, {**payload, "basic_attack_cancelled": True}, [], True)
+        self.assertFalse(battle.attack_ignores_shield(rider, enemy))
 
     def test_three_ai_routes_offer_legal_split_and_curse_payloads(self):
         from wujiang.tactical.rooms.simple_ai import _skill_from_preview as simple_skill
@@ -71914,6 +72636,10 @@ class NewBatch307PuppetTwelveBehaviorTests(unittest.TestCase):
         self.assertEqual({unit.position for unit in copies},
                          {Position(x, 4) for x in range(5, 10)})
         self.assertEqual(wall.uses_this_battle, 1)
+        actor.current_hp = 0.5
+        actor.current_mana = 0
+        self.assertTrue(all(unit.is_unit_copy and not unit.is_clone and unit.current_hp == 0.5
+                            and unit.current_mana == 0 for unit in copies))
 
     def test_curse_includes_opposing_same_name_and_requires_every_unit(self):
         battle, actor, enemy = self.fixture(mirror=True)
@@ -74847,6 +75573,11 @@ class NewBatch209DragonRightEyeBehaviorTests(unittest.TestCase):
                          {"shensu", "protection", "pierce", "kotaro_fantian_gate",
                           "kotaro_heaven_eye", "kotaro_one_heart_blade", "kotaro_parry"})
         self.assertEqual(kotaro.attack_actions_per_turn(), 2)
+        # 樊天门 cannot single out another rider. Test the support on foot.
+        mounted = next(item for item in battle.action_snapshot_for(kotaro)["actions"]
+                       if item.get("code") == "kotaro_fantian_gate")
+        self.assertNotIn(masamune.unit_id, mounted["preview"].get("target_unit_ids", []))
+        battle.clear_mounted_state(masamune)
         before = (masamune.stat("attack"), masamune.stat("defense"), masamune.stat("speed"))
         action = next(item for item in battle.action_snapshot_for(kotaro)["actions"]
                       if item.get("code") == "kotaro_fantian_gate")
@@ -74857,7 +75588,6 @@ class NewBatch209DragonRightEyeBehaviorTests(unittest.TestCase):
         resolve_pending_chain(battle)
         self.assertEqual((masamune.stat("attack"), masamune.stat("defense"),
                           masamune.stat("speed")), tuple(value + 1 for value in before))
-        battle.clear_mounted_state(masamune)
         battle.perform_action({"type": "end_turn", "unit_id": kotaro.unit_id})
         battle.perform_action({"type": "skill", "unit_id": masamune.unit_id,
                                "skill_code": "six_blade_style"})
@@ -74877,6 +75607,8 @@ class NewBatch209DragonRightEyeBehaviorTests(unittest.TestCase):
         prompt = battle.pending_damage_choice
         self.assertEqual(prompt["kind"], "required_option_selection")
         self.assertEqual(prompt["choice_context"]["option_labels"]["0"], donor_name)
+        # 精兵's first printed rule defines the attack area, not a borrowable trait.
+        self.assertEqual(prompt["choice_context"]["public_option_labels"]["0"], "特性2")
         battle.perform_action({"type": "damage_choice", "unit_id": prompt["unit_id"],
                                "target_unit_id": "0"})
         resolve_pending_chain(battle)
@@ -74945,6 +75677,8 @@ class NewBatch209DragonRightEyeBehaviorTests(unittest.TestCase):
             for route in ("standard", "simple", "tendency"):
                 with self.subTest(code=code, route=route):
                     battle, kotaro, masamune, enemy = self.fixture()
+                    if code == "kotaro_fantian_gate":
+                        battle.clear_mounted_state(masamune)
                     action = next(item for item in battle.action_snapshot_for(kotaro)["actions"]
                                   if item.get("code") == code)
                     if route == "standard":
@@ -76489,28 +77223,28 @@ class NewBatch165MirrorMageBehaviorTests(unittest.TestCase):
         preview = mirror.get_skill("mirror_movement").preview(battle, mirror)
         self.assertIn(enemy.unit_id, preview["target_unit_ids"])
 
-    def test_reflection_retargets_and_target_gets_own_chain(self):
+    def test_reflection_retargets_but_speed_two_cannot_answer_it(self):
         battle, mirror, enemy = self.fixture()
         battle.perform_action(self.breath_payload(battle, enemy, mirror))
         self.assertIsNotNone(battle.pending_chain)
-        self.assertIn("mirror_reaction", {item.action_code for item in
-                        battle.pending_chain.options_by_unit[mirror.unit_id]})
+        option = next(item for item in battle.pending_chain.options_by_unit[mirror.unit_id]
+                      if item.action_code == "mirror_reaction")
         inner = self.breath_payload(battle, mirror, enemy)
+        preview = option.preview["selection"]["targets"][0]["skills"][0]["action"]
+        self.assertEqual((option.chain_speed, preview["chain_speed"]), (2, 2))
+        wrapper = mirror.get_skill("mirror_reaction")
+        _, _, copied = wrapper.declared_copy(battle, mirror, battle.pending_chain.queued_action,
+                                              {"copied_payload": inner})
+        self.assertEqual((copied.speed, copied.target_unit_ids), (2, [enemy.unit_id]))
         battle.perform_action({"type": "chain_react", "unit_id": mirror.unit_id,
                                "action_code": "mirror_reaction", "copied_payload": inner})
         while (battle.pending_chain is not None and
                battle.pending_chain.queued_action.actor_id == enemy.unit_id):
             battle.perform_action({"type": "chain_skip"})
-        self.assertIsNotNone(battle.pending_chain)
-        self.assertEqual(battle.pending_chain.queued_action.actor_id, mirror.unit_id)
-        self.assertEqual(battle.pending_chain.queued_action.payload["mirror_skill_code"],
-                         "remote_dragon_breath")
-        self.assertEqual(enemy.current_hp, enemy.max_health)
-        resolve_pending_chain(battle)
+        self.assertIsNone(battle.pending_chain)
         self.assertLess(enemy.current_hp, enemy.max_health)
         self.assertLess(mirror.current_hp, mirror.max_health)
-        self.assertEqual(mirror.get_skill("mirror_reaction").uses_this_turn, 1)
-        self.assertEqual(mirror.current_mana, 3)
+        self.assertEqual((wrapper.uses_this_turn, mirror.current_mana), (1, 3))
 
     def test_non_damage_skill_does_not_offer_reflection(self):
         battle, mirror, enemy = self.fixture()
@@ -78121,6 +78855,7 @@ class NewBatch261OperationalKnightBehaviorTests(unittest.TestCase):
         battle = create_battle(["excel_r261"], ["excel_r031"])
         knight, enemy = primary_hero(battle, 1), primary_hero(battle, 2)
         knight.position, enemy.position = Position(3, 3), Position(4, 3)
+        battle.sync_mounts_after_landing(knight)
         horse = OperationalIronHorse(2)
         horse.summoner_id = enemy.unit_id
         horse.mount_owner_id = enemy.unit_id
@@ -78139,24 +78874,20 @@ class NewBatch261OperationalKnightBehaviorTests(unittest.TestCase):
                                    "target_unit_id": prompt["options"][0]})
         resolve_pending_chain(battle)
 
-    def test_exact_kit_and_horse_is_not_predeployed(self):
+    def test_exact_kit_and_predeployed_iron_horse(self):
         battle = create_battle(["excel_r261"], ["excel_r031"])
         knight = primary_hero(battle, 1)
         self.assertEqual({skill.code for skill in knight.skills},
                          {"iron_horse", "pierce", "chain_pull", "protection",
                           "king_of_riding", "battle_waltz"})
-        self.assertEqual({trait.name for trait in knight.traits}, {"骑手直击"})
-        self.assertIsNone(battle.mounted_unit_for(knight))
-        self.assertFalse(any(unit.hero_code == "operational_iron_horse"
-                             for unit in battle.all_units()))
-        self.assertFalse(knight.get_skill("battle_waltz").can_use(battle, knight)[0])
-        battle.perform_action({"type": "skill", "unit_id": knight.unit_id,
-                               "skill_code": "iron_horse"})
-        resolve_pending_chain(battle)
+        self.assertEqual({trait.name for trait in knight.traits}, {"骑手直击", "骑士开场坐骑"})
+        self.assertEqual(knight.get_skill("iron_horse").uses_this_battle, 0)
+        self.assertFalse(knight.get_skill("iron_horse").can_use(battle, knight)[0])
+        self.assertTrue(knight.get_skill("battle_waltz").can_use(battle, knight)[0])
         horse = battle.mounted_unit_for(knight)
         self.assertIsNotNone(horse)
         self.assertEqual((horse.stat("attack"), horse.stat("defense"), horse.stat("speed"),
-                          horse.stat("attack_range"), horse.stat("mana")), (1, 5, 5, 1, 0))
+                          horse.stat("attack_range"), horse.stat("mana")), (0, 5, 5, 0, 0))
         self.assertEqual((horse.footprint_width, horse.footprint_height), (1, 2))
 
     def test_steal_prompts_original_rider_and_preserves_mount_turn_slot(self):
@@ -78240,7 +78971,7 @@ class NewBatch261OperationalKnightBehaviorTests(unittest.TestCase):
         resolve_pending_chain(battle)
         self.assertLess(enemy.current_hp, 10)
 
-    def test_chain_pull_selects_the_rider_and_dismounts_them(self):
+    def test_chain_pull_moves_the_mount_even_with_direct_rider_aim(self):
         battle, knight, enemy, horse = self.board()
         horse.position, enemy.position = Position(5, 3), Position(5, 3)
         chain = knight.get_skill("chain_pull")
@@ -78248,13 +78979,13 @@ class NewBatch261OperationalKnightBehaviorTests(unittest.TestCase):
                        if Position(5, 3) in cells)
         payload = {"type": "skill", "unit_id": knight.unit_id,
                    "skill_code": "chain_pull", "cells": [cell.to_dict() for cell in pattern]}
-        self.assertIs(chain.first_hit(battle, knight, pattern), enemy)
-        self.assertIn(enemy.unit_id, battle.build_queued_action(payload).target_unit_ids)
+        self.assertIs(chain.first_hit(battle, knight, pattern), horse)
+        self.assertEqual(battle.build_queued_action(payload).target_unit_ids, [horse.unit_id])
         battle.perform_action(payload)
         resolve_pending_chain(battle)
         self.assertEqual(enemy.position, Position(4, 3))
-        self.assertIsNone(battle.mounted_unit_for(enemy))
-        self.assertEqual(horse.position, Position(5, 3))
+        self.assertIs(battle.mounted_unit_for(enemy), horse)
+        self.assertEqual(horse.position, enemy.position)
 
     def test_waltz_moves_mount_and_queues_both_sides_speed_effects(self):
         battle, knight, enemy, horse = self.board(rider=False)
@@ -78354,6 +79085,7 @@ class NewBatch102CorpseKnightBehaviorTests(unittest.TestCase):
                           horse.stat("attack_range"), horse.stat("mana")), (1, 5, 3, 1, 0))
 
     def test_opening_horse_reserves_two_cells_in_bp_and_autochess(self):
+        from wujiang.tactical.heroes.registry import RoomBattleEntry, create_room_battle
         from wujiang.tactical.rooms.autochess import _entry_companion, _footprint
 
         battle = create_room_battle(
@@ -79437,6 +80169,7 @@ class NewBatch177ZiyanBehaviorTests(unittest.TestCase):
         actor = primary_hero(battle, 1)
         enemy = primary_hero(battle, 2)
         actor.position, enemy.position = Position(2, 2), Position(5, 2)
+        battle.mounted_unit_for(actor).position = actor.position
         battle.configure_turn_order([actor.unit_id, enemy.unit_id])
         battle.active_player = 1
         return battle, actor, enemy
@@ -79475,10 +80208,15 @@ class NewBatch177ZiyanBehaviorTests(unittest.TestCase):
         from wujiang.tactical.heroes.ziyan_general import DarkSteed
 
         battle, actor, enemy = self.board()
-        self.assertTrue(actor.get_skill("dark_steed").can_use(battle, actor, {})[0])
-        battle.perform_action({"type": "skill", "unit_id": actor.unit_id, "skill_code": "dark_steed"})
-        self.settle(battle)
-        horse = next(unit for unit in battle.player_units(1) if isinstance(unit, DarkSteed))
+        # The knight already entered mounted. Keep the starting bodies together
+        # when the fixture relocates the knight, then exercise a real remount.
+        horse = battle.mounted_unit_for(actor)
+        self.assertIsInstance(horse, DarkSteed)
+        horse.position = actor.position
+        self.assertFalse(actor.get_skill("dark_steed").can_use(battle, actor, {})[0])
+        battle.move_unit(actor, Position(3, 2))
+        self.assertIsNone(battle.mounted_unit_for(actor))
+        battle.move_unit(horse, actor.position)
         self.assertIs(battle.mounted_unit_for(actor), horse)
         self.assertEqual((horse.stat("attack"), horse.stat("defense"), horse.stat("speed")), (0, 5, 5))
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
@@ -79492,17 +80230,20 @@ class NewBatch177ZiyanBehaviorTests(unittest.TestCase):
 
     def test_blood_die_changes_hp_damage_and_is_public(self):
         battle, actor, enemy = self.board()
+        battle.move_unit(actor, Position(3, 2))
+        self.assertIsNone(battle.mounted_unit_for(actor))
         actor.current_hp = 1.0
         with mock.patch.object(battle, "roll_die", return_value=2) as rolled:
             battle.resolve_damage(DamageContext(source=enemy, target=actor, attack_power=6,
                                                 is_skill=True, action_name="测试命中"))
             rolled.assert_called_once()
         self.assertAlmostEqual(actor.current_hp, 0.75)
-        self.assertTrue(any("紫炎血骰" in item for item in battle.logs))
+        self.assertTrue(any("特性4掷出 2" in item for item in battle.logs))
 
     def test_banner_total_attacks_and_conspiracy_survival(self):
         battle, actor, enemy = self.board()
-        actor.role = "剑士"
+        actor.get_skill("red_lion_change").execute(battle, actor, {})
+        self.assertIsNone(battle.mounted_unit_for(actor))
         actor.attacks_used = 1
         battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
                                "skill_code": "banner_march"})
@@ -79525,6 +80266,9 @@ class NewBatch177ZiyanBehaviorTests(unittest.TestCase):
         from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency
 
         battle, actor, enemy = self.board()
+        battle.mounted_unit_for(actor).alive = False
+        battle.cleanup_dead_units()
+        end_turns(battle, 4)
         action = next(item for item in battle.action_snapshot_for(actor)["actions"]
                       if item.get("code") == "dark_steed")
         self.assertTrue(action["available"])
@@ -79577,15 +80321,18 @@ class NewBatch177ZiyanBehaviorTests(unittest.TestCase):
         from wujiang.tactical.heroes.ziyan_general import ImperialDuelStatus
 
         battle, actor, enemy = self.board()
-        actor.role = "剑士"
+        actor.get_skill("red_lion_change").execute(battle, actor, {})
+        self.assertIsNone(battle.mounted_unit_for(actor))
         actor.add_status(ImperialDuelStatus(enemy.unit_id), source=actor)
         enemy.add_status(ImperialDuelStatus(actor.unit_id), source=actor)
         own_status = next(status for status in actor.statuses if isinstance(status, ImperialDuelStatus))
-        for _ in range(3):
+        for _ in range(2):
             own_status.on_owner_turn_end(battle)
-        self.assertFalse(actor.cannot_move)
-        self.assertTrue(own_status.protection_turns_left > 0)
+        self.assertTrue(actor.cannot_move)
+        self.assertEqual(own_status.protection_turns_left, 1)
         own_status.on_owner_turn_end(battle)
+        self.assertFalse(actor.cannot_move)
+        self.assertEqual(own_status.protection_turns_left, 0)
         self.assertNotIn(own_status, actor.statuses)
 
         actor.add_status(ImperialDuelStatus(enemy.unit_id), source=actor)
@@ -80318,17 +81065,17 @@ class NewBatch085ManaBehaviorTests(unittest.TestCase):
                 return
         raise AssertionError("玛娜的定向连锁未在有限步骤内结束")
 
-    def test_source_kit_and_nine_mana(self):
+    def test_source_kit_and_nine_mana_cap(self):
         from wujiang.tactical.heroes.excel_roster import IMPLEMENTED_EXCEL_HERO_CODES
 
         battle, actor, _ = self.board()
         self.assertIn("excel_r085", IMPLEMENTED_EXCEL_HERO_CODES)
-        self.assertEqual((actor.current_mana, actor.max_mana()), (9, 9))
+        self.assertEqual((actor.current_mana, actor.max_mana()), (6, 9))
         self.assertEqual([skill.code for skill in actor.skills],
                          ["mind_read", "thought_sketch", "fly_leap"])
         self.assertEqual(len(actor.traits), 3)
         self.assertIn("对方在隐秘处写下0或1", actor.raw_skill_text)
-        self.assertEqual(battle.to_public_dict()["units"][0]["mana"], 9)
+        self.assertEqual(battle.to_public_dict()["units"][0]["mana"], 6)
         self.assertFalse(actor.get_skill("mind_read").can_use(battle, actor, {})[0])
 
     def test_non_attack_skill_damage_is_blocked_and_mounted_rider_is_skill_targetable(self):
@@ -80527,6 +81274,30 @@ class NewBatch085ManaBehaviorTests(unittest.TestCase):
         self.assertFalse(any(isinstance(unit, ThoughtSketchCopy) for unit in battle.all_units()))
         self.assertTrue(any("令思想速写镜像" in log for log in battle.logs))
         self.assertTrue(any("完成一次行动后破坏" in log for log in battle.logs))
+
+    def test_thought_sketch_can_offer_and_resolve_self_copy_skills(self):
+        for code, label in [("excel_r294", "米帕！"), ("excel_r053", "暗影部落"),
+                            ("excel_r265", "兽性分离"), ("excel_r230", "复制"), ("excel_r083", "分裂")]:
+            with self.subTest(hero=code):
+                battle = create_battle("excel_r085", code)
+                actor, target = primary_hero(battle, 1), primary_hero(battle, 2)
+                actor.position, target.position = Position(3, 3), Position(4, 3)
+                battle.configure_turn_order([actor.unit_id, target.unit_id])
+                battle.start_current_turn()
+                skill = actor.get_skill("thought_sketch")
+                cell = skill.preview(battle, actor)["destinations_by_target"][target.unit_id][0]
+                battle.perform_action({"type": "skill", "unit_id": actor.unit_id,
+                                       "skill_code": skill.code, "target_unit_id": target.unit_id, **cell})
+
+                def choose(prompt):
+                    options = prompt["choice_context"]["option_labels"]
+                    self.assertIn(label, options.values())
+                    return next(key for key, value in options.items() if value == label)
+
+                self.settle(battle, choice=choose)
+                self.assertTrue(any(f"使用{label}" in log for log in battle.logs))
+                self.assertTrue(all(unit.alive for unit in battle.all_units()))
+                self.assertTrue(all(item.owner is target for item in target.skills))
 
     def test_thought_sketch_can_declare_visible_decoy_without_action_error(self):
         from wujiang.tactical.heroes.mechanics.clone_split import StandardCloneSummon
@@ -80804,11 +81575,13 @@ class NewBatch149FinalBehaviorTests(unittest.TestCase):
         rider = next(unit for unit in battle.player_units(1) if not unit.is_summon)
         enemy = next(unit for unit in battle.player_units(2) if not unit.is_summon)
         rider.position, enemy.position = Position(2, 2), Position(5, 2)
+        mount = battle.mounted_unit_for(rider)
+        mount.position = rider.position
         battle.configure_turn_order([rider.unit_id, enemy.unit_id])
         battle.start_current_turn()
         battle.perform_action({"type": "skill", "unit_id": rider.unit_id,
                                "skill_code": "lava_sad_song", "x": 1, "y": 2})
-        opening = owned_lava_hawks(battle, rider)[0]
+        opening, = [hawk for hawk in owned_lava_hawks(battle, rider) if hawk is not mount]
         self.assertTrue(opening.can_take_turn_actions(battle))
         self.assertEqual(rider.get_status("悲歌召鹰").duration, 5)
         battle.perform_action({"type": "end_turn"})
@@ -80818,7 +81591,8 @@ class NewBatch149FinalBehaviorTests(unittest.TestCase):
         self.assertEqual(prompt["kind"], "required_placement")
         battle.perform_action({"type": "damage_choice", "unit_id": rider.unit_id,
                                "target_unit_id": "3,2"})
-        self.assertEqual(len(owned_lava_hawks(battle, rider)), 2)
+        self.assertEqual(len(owned_lava_hawks(battle, rider)), 3)
+        self.assertIs(battle.mounted_unit_for(rider), mount)
         self.assertEqual(rider.get_status("悲歌召鹰").duration, 4)
 
     def test_detonation_prompt_has_legal_choice_in_three_ai_routes(self):
@@ -80832,11 +81606,14 @@ class NewBatch149FinalBehaviorTests(unittest.TestCase):
         rider = next(unit for unit in battle.player_units(1) if not unit.is_summon)
         enemy = next(unit for unit in battle.player_units(2) if not unit.is_summon)
         rider.position, enemy.position = Position(2, 2), Position(3, 2)
+        mount = battle.mounted_unit_for(rider)
+        mount.position = rider.position
         battle.configure_turn_order([rider.unit_id, enemy.unit_id])
         battle.start_current_turn()
         battle.perform_action({"type": "skill", "unit_id": rider.unit_id,
                                "skill_code": "lava_sad_song", "x": 1, "y": 2})
-        battle.resolve_attack_damage(owned_lava_hawks(battle, rider)[0], enemy,
+        extra, = [hawk for hawk in owned_lava_hawks(battle, rider) if hawk is not mount]
+        battle.resolve_attack_damage(extra, enemy,
                                      action_name="龙鹰普攻")
         battle.perform_action({"type": "skill", "unit_id": rider.unit_id,
                                "skill_code": "lava_detonate"})
@@ -80951,11 +81728,11 @@ class NewBatch265FinalBehaviorTests(unittest.TestCase):
         R265Completion().test_split_copies_resources_status_and_independent_skill_uses()
         R265Completion().test_merge_keeps_real_hero_and_inherits_selected_body_state()
 
-    def test_clone_break_and_three_ai_preview(self):
+    def test_copy_lifecycle_and_three_ai_preview(self):
         from test_r265_completion import R265Completion
 
-        R265Completion().test_clone_dissolution_unlocks_original_skills()
-        R265Completion().test_new_clone_can_act_and_land_real_basic_attack_this_turn()
+        R265Completion().test_copy_survives_skill_effects_and_unlocks_original_skills_only_on_death()
+        R265Completion().test_new_copy_can_act_and_land_real_basic_attack_this_turn()
         R265Completion().test_split_and_merge_player_preview_and_three_ai_routes()
 
 

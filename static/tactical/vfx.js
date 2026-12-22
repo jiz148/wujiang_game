@@ -1,11 +1,16 @@
 // Battle visual effects and animation scheduling.
 import { $ } from '../core/dom.js';
 import { isBoardChoice } from './board-choices.js';
+import { promptHeading } from './compass.js';
+import { resolutionGroups, highlightResolution, hideChainPlayback } from './chain-order.js';
+import { recordChainResult, resetChainResult } from './chain-result.js';
 import { promptAllocation } from './stat-allocation.js';
 import { bundleFor, isChainMode, isDamageChoiceMode, isGameOver, isRespawnMode, normalizedCell, unitById, unitOccupiedCells, viewerTeamId } from '../core/net.js';
 import { state, ui } from '../core/state.js';
-import { clearCombatCues, combatLosses, showCombatAction, showCombatLosses } from './combat-cues.js';
-import { attackWindup, battleHealth, bindBattleHealth } from './combat-impact.js';
+import { clearCombatCues, combatLosses, showCombatAction, showCombatLosses, showUnitTransitions } from './combat-cues.js';
+import { withStatusChanges } from './status-changes.js';
+import { attackWindup, battleHealth, bindBattleHealth, combatDuration } from './combat-impact.js';
+import { actionMotion, attackLead, healingMotions, motionNode, placeMotion } from './spatial-effects.js';
 
 export function trimNumber(value) {
   const rounded = Math.round(Number(value || 0) * 100) / 100;
@@ -170,25 +175,20 @@ export function displayActions() {
       ];
     }
     if (isBoardChoice(prompt) || promptAllocation(prompt)) return [];
-    if (prompt.kind === "required_direction") {
-      const labels = { "-1,-1": "左上", "-1,0": "左", "-1,1": "左下",
-        "0,-1": "上", "0,1": "下", "1,-1": "右上", "1,0": "右", "1,1": "右下" };
-      return (prompt.options || []).map((option, index) => ({
-        code: `required_direction_${index}`, name: labels[option] || option,
-        kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
-        description: prompt.action_name || "选择一个方向。",
-        preview: { cells: [], target_unit_ids: [], requires_target: false },
-      }));
-    }
-    if (prompt.kind === "required_option_selection") {
+    if (prompt.kind === "required_direction" || prompt.kind === "required_option_selection") {
+      const direct = prompt.kind === "required_direction";
       const labels = prompt.choice_context?.option_labels || {};
       const previews = prompt.choice_context?.preview_cells_by_option || {};
-      return (prompt.options || []).map((option, index) => ({
-        code: `required_option_${index}`, name: labels[option] || option,
-        kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
-        description: prompt.action_name || "选择一项效果。",
-        preview: { cells: previews[option] || [], target_unit_ids: [], requires_target: false },
-      }));
+      return (prompt.options || []).map((option, index) => {
+        const heading = promptHeading(prompt, option);
+        return {
+          code: `${direct ? "required_direction" : "required_option"}_${index}`,
+          name: heading ? heading.name : labels[option] || option, heading,
+          kind: "damage_choice", target_unit_id: option, timing: "reaction", available: true,
+          description: prompt.action_name || (direct ? "选择一个方向。" : "选择一项效果。"),
+          preview: { cells: previews[option] || [], target_unit_ids: [], requires_target: false },
+        };
+      });
     }
     if (prompt.kind === "optional_heal_target") {
       return [
@@ -207,7 +207,8 @@ export function displayActions() {
     if (prompt.kind === "optional_unit_selection" || prompt.kind === "required_unit_selection") {
       return [
         ...(prompt.options || []).map((unitId) => ({
-          code: `optional_unit_${unitId}`, name: `选择${unitById(unitId)?.name || "己方武将"}`,
+          code: `optional_unit_${unitId}`,
+          name: prompt.choice_context?.option_labels?.[unitId] || `选择${unitById(unitId)?.name || "己方武将"}`,
           kind: "damage_choice", target_unit_id: unitId, timing: "reaction", available: true,
           description: prompt.action_name || "选择一名合法单位。",
           preview: { cells: [], target_unit_ids: [unitId], requires_target: false },
@@ -304,7 +305,7 @@ export function displayActions() {
   const bundle = bundleFor(state.selectedUnitId);
   if (!bundle) return dragonActions;
   if (isChainMode()) {
-    const reactions = (bundle.reactions.actions || []).map((action) => ({
+    const reactions = (bundle.reactions?.actions || []).map((action) => ({
       ...action,
       code: action.action_code,
       kind: action.action_type === "skill" ? "skill" : "reaction_action",
@@ -313,12 +314,12 @@ export function displayActions() {
     }));
     reactions.push({
       code: "chain_skip",
-      name: "不连锁",
-      action_name: "不连锁",
+      name: "本次不响应",
+      action_name: "本次不响应",
       kind: "chain_skip",
       timing: "reaction",
       chain_speed: 0,
-      description: "放弃本次连锁,让原动作按原本声明继续结算。",
+      description: "只跳过当前单位的这次响应，其他单位仍可按规则响应。",
       preview: { cells: [], target_unit_ids: [], secondary_cells: [], requires_target: false },
       available: true,
     });
@@ -355,6 +356,13 @@ function filterTutorialActions(actions) {
   const tutorial = tutorialState();
   if (!tutorial) return actions;
   const stepId = tutorial.step_id;
+  if (tutorial.lesson_id) {
+    const allowed = tutorial.step?.allowed || [];
+    if (allowed.includes("all")) return actions;
+    // Reaction bundles also contain passive skills such as Light Wall.
+    if (isChainMode()) return actions.filter(a => allowed.includes(a.kind === "chain_skip" ? "chain_skip" : "chain_react"));
+    return actions.filter(a => allowed.includes(a.code) || allowed.includes(a.kind));
+  }
   let filtered = actions;
   if (stepId === "select_unit" || stepId === "end_turn") filtered = [];
   else if (stepId === "move") filtered = actions.filter((action) => action.code === "move");
@@ -399,7 +407,7 @@ export function selectedAction() {
     state.selectedActionSnapshot = live;
     return live;
   }
-  if (state.selectedActionSnapshot?.code === state.selectedActionCode) {
+  if (!isChainMode() && state.selectedActionSnapshot?.code === state.selectedActionCode) {
     return state.selectedActionSnapshot;
   }
   return null;
@@ -483,6 +491,7 @@ function clearArmyVfxTimers() {
 }
 
 export function clearBattleVfx() {
+  hideChainPlayback();
   clearCombatCues("battle-readouts");
   battleHealth.reset();
   nextCueAt = 0;
@@ -515,9 +524,21 @@ function armyMarchWillAnimate() {
   return true;
 }
 
-function playVisualEventNow(event) {
-  const entry = createBattleVfxEntry(event);
+function playVisualEventNow(event, motion, flight) {
+  const entry = createBattleVfxEntry(event, motion, flight);
   if (entry) state.activeBattleVfx.push(entry);
+}
+
+function playMotionsNow(motions, duration) {
+  const layer = battleVfxLayer();
+  if (!layer || document.visibilityState === 'hidden' || globalThis.WujiangBattleFeedback?.reducedMotion()) return;
+  const expiresAt = Date.now() + duration;
+  for (const motion of motions) {
+    const node = motionNode(motion, duration, 0, 'arcane');
+    layer.append(node);
+    state.activeBattleVfx.push({motion, nodes:[{node}], expiresAt});
+  }
+  renderBattleVfx();
 }
 
 let nextCueAt = 0;
@@ -534,33 +555,53 @@ function scheduleBattleEffect(callback, delay) {
 
 export function playArmyStrikeWaves(events, { staggerMs = 580, previousBattle = null } = {}) {
   const pending = Array.isArray(events) ? events.filter(Boolean) : [];
+  if (pending.length) hideChainPlayback();
+  const resolutions = resolutionGroups(pending);
+  const chainResult = recordChainResult(previousBattle, state.battle, pending, resolutions, viewerTeamId());
   const beats = [];
   const reduced = globalThis.WujiangBattleFeedback?.reducedMotion();
   const now = Date.now();
   // 多人同时结算按波次错开。限制积压，避免快速对战已经换回合还在播旧提示。
-  const spacing = reduced ? 0 : Math.min(staggerMs, 2000 / Math.max(1, pending.length - 1));
-  let start = reduced ? 0 : Math.max(0, Math.min(500, nextCueAt - now));
-  for (const wave of ["melee", "ranged", "cannon"]) {
-    for (const event of pending.filter(item => armyStrikeWaveOf(item) === wave)) {
-      const style = battleVfxStyle(event);
-      const flight = !reduced && event.kind === "attack" && !style ? 140 : 0;
-      const contact = start + (reduced ? 0 : 410);
-      const travel = reduced ? 0 : style === "shell" ? .58 : style === "bolt" ? .48 : 0;
-      beats.push({event, delay:contact + Math.round(travel * battleVfxDuration(event))});
-      scheduleBattleEffect(() => showCombatAction("battle-readouts", event, state.battle, 1950, false, viewerTeamId()), start);
-      scheduleBattleEffect(() => {
-        if (flight) attackWindup($("board-stage"), event, flight);
-        playVisualEventNow(event);
-        renderBattleVfx();
-      }, contact - flight);
-      start += spacing;
-    }
+  const spacing = reduced ? 0 : Math.min(combatDuration(staggerMs), 2000 / Math.max(1, pending.length - 1));
+  let start = reduced ? 0 : Math.max(0, Math.min(combatDuration(500), nextCueAt - now));
+  // A chain is already in settlement order. An army wave must not reorder it.
+  const ordered = resolutions.size ? pending : ["melee", "ranged", "cannon"]
+    .flatMap(wave => pending.filter(item => armyStrikeWaveOf(item) === wave));
+  for (const event of ordered) {
+    const style = battleVfxStyle(event);
+    const motion = !reduced && actionMotion(event, state.battle);
+    const flight = Math.min(attackLead(motion, combatDuration(410)), battleVfxDuration(event) * .6);
+    const contact = start + (reduced ? 0 : combatDuration(410));
+    const travel = reduced ? 0 : style === "shell" ? .58 : style === "bolt" ? .48 : 0;
+    beats.push({event, delay:contact + Math.round(travel * battleVfxDuration(event))});
+    scheduleBattleEffect(() => {
+      highlightResolution(resolutions.get(event), event, state.battle, chainResult);
+      if (resolutions.has(event) && !reduced) {
+        const target = unitById(event.actor_id)?.position || event.source_cell;
+        if (target) playMotionsNow([{kind:'chain', target}], Math.min(combatDuration(550), spacing));
+      }
+      showCombatAction("battle-readouts", event, state.battle, 1950, false, viewerTeamId());
+    }, start);
+    scheduleBattleEffect(() => {
+      if (!state.replayMode && state.screen === "battle") globalThis.WujiangBattleFeedback?.action?.(event);
+      if (flight) attackWindup($("board-stage"), event, motion, flight);
+      playVisualEventNow(event, motion, flight);
+      renderBattleVfx();
+    }, contact - flight);
+    start += spacing;
   }
   if (pending.length) nextCueAt = now + start;
   if (previousBattle) {
+    if (!reduced) {
+      for (const [delay, gains] of healingMotions(previousBattle, state.battle, beats)) {
+        scheduleBattleEffect(() => playMotionsNow(gains, combatDuration(725)), delay);
+      }
+    }
     const losses = combatLosses(previousBattle, state.battle);
     const cues = battleHealth.update(previousBattle, state.battle, losses, beats, {silent:state.replayMode});
-    showCombatLosses("battle-readouts", cues, 1800);
+    const readouts = state.replayMode ? cues : withStatusChanges(cues, previousBattle, state.battle, beats[0]?.delay);
+    showCombatLosses("battle-readouts", readouts, 1800);
+    showUnitTransitions("battle-readouts", previousBattle, state.battle, beats);
   }
 }
 
@@ -579,6 +620,10 @@ function battleVfxStyle(event) {
 
 function battleVfxDuration(event) {
   if (globalThis.WujiangBattleFeedback?.reducedMotion()) return 160;
+  return combatDuration(baseVfxDuration(event));
+}
+
+function baseVfxDuration(event) {
   const custom = Number(event?.metadata?.duration_ms || 0);
   if (custom > 0) return custom;
   if (!event) return 700;
@@ -619,6 +664,8 @@ function boardCellNodes() {
 }
 
 function boardCellNodeAt(x, y) {
+  const cell = $("board")?.children?.[Number(y) * state.battle?.board?.width + Number(x)];
+  if (cell && Number(cell.dataset?.x) === Number(x) && Number(cell.dataset?.y) === Number(y)) return cell;
   return boardCellNodes().find((cell) => Number(cell.dataset.x) === Number(x) && Number(cell.dataset.y) === Number(y)) || null;
 }
 
@@ -708,18 +755,24 @@ function attachBattleVfxNode(node, layer, entry, type, ref = null) {
   entry.nodes.push({ node, type, ref });
 }
 
-function createBattleVfxEntry(event) {
+function createBattleVfxEntry(event, motion, flight) {
   const layer = battleVfxLayer();
   if (!layer || !event) return null;
   const duration = battleVfxDuration(event);
-  const linger = battleVfxStyle(event) === "shell" || battleVfxStyle(event) === "bolt" ? 180 : 0;
+  const linger = battleVfxStyle(event) === "shell" || battleVfxStyle(event) === "bolt" ? combatDuration(180) : 0;
   const entry = {
     event,
     expiresAt: Date.now() + duration + linger,
     nodes: [],
   };
-  const refs = battleVfxTargetRefs(event);
   const theme = battleVfxTheme(event);
+  if (motion && !globalThis.WujiangBattleFeedback?.reducedMotion()) {
+    entry.motion = motion;
+    const node = motionNode(motion, duration - flight, flight, theme);
+    attachBattleVfxNode(node, layer, entry, motion.kind);
+    return entry;
+  }
+  const refs = battleVfxTargetRefs(event);
   const sourcePoint = battleVfxSourcePoint(event);
   const style = battleVfxStyle(event);
   const reduced = Boolean(globalThis.WujiangBattleFeedback?.reducedMotion());
@@ -796,12 +849,12 @@ function createBattleVfxEntry(event) {
       const projectile = document.createElement("div");
       projectile.className = `battle-vfx-projectile theme-${theme}`;
       projectile.style.setProperty("--vfx-duration", `${duration}ms`);
-      projectile.style.setProperty("--flight", reduced || style ? "0ms" : "140ms");
+      projectile.style.setProperty("--flight", reduced || style ? "0ms" : combatDuration(140) + "ms");
       attachBattleVfxNode(projectile, layer, entry, "projectile", ref);
       const impact = document.createElement("div");
       impact.className = `battle-vfx-impact theme-${theme}`;
       impact.style.setProperty("--vfx-duration", `${duration}ms`);
-      impact.style.setProperty("--flight", reduced || style ? "0ms" : "140ms");
+      impact.style.setProperty("--flight", reduced || style ? "0ms" : combatDuration(140) + "ms");
       attachBattleVfxNode(impact, layer, entry, "impact", ref);
     });
   } else if (event.kind === "skill") {
@@ -908,13 +961,29 @@ export function renderBattleVfx() {
   if (!layer) return;
   const now = Date.now();
   const alive = [];
+  let host;
+  const points = new Map();
+  const pointAt = cell => {
+    const key = positionKey(cell);
+    if (points.has(key)) return points.get(key);
+    const rect = boardCellNodeAt(cell.x, cell.y)?.getBoundingClientRect();
+    if (!rect?.width) return null;
+    host ||= layer.getBoundingClientRect();
+    const point = {x:rect.left - host.left + rect.width / 2, y:rect.top - host.top + rect.height / 2,
+      size:Math.min(rect.width, rect.height)};
+    points.set(key, point);
+    return point;
+  };
+  // Read simultaneous positions before changing styles on any of the marks.
+  for (const {motion} of state.activeBattleVfx) if (motion?.target) pointAt(motion.target);
   state.activeBattleVfx.forEach((entry) => {
     if (entry.expiresAt <= now) {
       removeBattleVfxEntry(entry);
       return;
     }
     alive.push(entry);
-    positionBattleVfxEntry(entry);
+    if (entry.motion) placeMotion(entry.nodes[0].node, entry.motion, pointAt);
+    else positionBattleVfxEntry(entry);
   });
   state.activeBattleVfx = alive;
   layer.classList.toggle("is-empty", !alive.length);
@@ -928,6 +997,7 @@ export function renderBattleVfx() {
 }
 
 export function syncBattleVfxState({ hadBattle = false, boardChanged = false, previousBattle = null } = {}) {
+  if (!hadBattle || boardChanged || !state.battle || state.screen !== "battle") resetChainResult();
   if (!state.battle) {
     clearBattleVfx();
     state.lastSeenVisualEventId = 0;

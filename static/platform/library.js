@@ -1,5 +1,6 @@
-// 数据库：只读的武将全表，和战绩回放放在同一页里切换。
+// 数据库只展示武将资料。个人战绩由个人主页按需加载。
 import { $ } from '../core/dom.js';
+import { traitLines } from '../tactical/trait-text.js';
 import { state } from '../core/state.js';
 
 const STAT_LABELS = [
@@ -26,7 +27,7 @@ function renderHeroDetail(hero) {
   if (!hero) {
     const empty = document.createElement("p");
     empty.className = "meta-note";
-    empty.textContent = "从左侧选一名武将。";
+    empty.textContent = "从列表选一名武将。";
     detail.append(empty);
     return;
   }
@@ -43,9 +44,21 @@ function renderHeroDetail(hero) {
     stats.append(cell);
   });
   detail.append(title, meta, stats);
+  const trial = document.createElement("button");
+  trial.type = "button";
+  trial.className = "ghost academy-trial";
+  trial.textContent = "试用武将";
+  trial.onclick = async () => {
+    const { setScreen } = await import("../core/ui.js");
+    state.homeFlow = "tutorial";
+    state.academyHero = hero.code;
+    state.academyPage = "practice";
+    setScreen("draft");
+  };
+  detail.append(trial);
   [
     ["技能", hero.raw_skill_text],
-    ["特性", hero.raw_trait_text],
+    ...traitLines(hero),
     ["天气", hero.weather_effect_text],
   ].forEach(([label, text]) => {
     if (!text) return;
@@ -62,11 +75,8 @@ function renderHeroDetail(hero) {
 export function renderLibrary() {
   const heroesPane = $("library-heroes");
   const onLibrary = state.homeFlow === "library";
-  const showReplays = onLibrary && state.libraryTab === "replays";
-  heroesPane?.classList.toggle("hidden", !onLibrary || showReplays);
-  $("library-tab-heroes")?.classList.toggle("is-on", !showReplays);
-  $("library-tab-replays")?.classList.toggle("is-on", showReplays);
-  if (!onLibrary || showReplays) return;
+  heroesPane?.classList.toggle("hidden", !onLibrary);
+  if (!onLibrary) return;
 
   const query = String(state.libraryHeroQuery || "").trim().toLowerCase();
   const level = Number(state.libraryLevel || 0);

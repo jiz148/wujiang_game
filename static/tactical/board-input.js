@@ -1,22 +1,28 @@
 // Pointer and keyboard interaction on the battle board.
 import { $ } from '../core/dom.js';
 import { boardChoice } from './board-choices.js';
-import { directionOnlySelection, skillPaymentOnly, skillPaymentPending } from '../tactical/targeting.js';
+import { attachmentHost, setStagedBackstepTargetId, stagedBackstepTargetId, unitsAtCell } from '../core/net.js';
+import { directionOnlySelection, selectGrowthCell, skillPaymentOnly, skillPaymentPending, skillTargetAtCell } from '../tactical/targeting.js';
 import { backstepFollowUpTargetIds, canInteract, currentRespawnPrompt, inspectBoardUnit, isChainMode, isDamageChoiceMode, isRespawnMode, setStagedBackstepRetreatCell, stagedBackstepRetreatCell, unitById } from '../core/net.js';
 import { render } from '../core/render.js';
 import { state, ui } from '../core/state.js';
 import { keyboardHelpIsOpen, syncModalIsolation } from '../core/ui.js';
 import { closeProfileModal, profileModalVisible } from '../platform/auth.js';
-import { attackTargetIdAtCell, completeTutorialUnitSelection, explainInvalidBoardChoice, performAction } from '../tactical/room-api.js';
+import { attackTargetIdAtCell, completeTutorialUnitSelection, performAction } from '../tactical/room-api.js';
+import { explainInvalidBoardChoice } from './selection-tools.js';
+import { pathRejectReason, selectionBrush } from './selection-brush.js';
+import { attackMissReason } from './attack-guide.js';
 import { clearActionSelection } from '../tactical/session.js';
 import { actionNeedsTarget, attackChoicePatternSelection, bodyDirectionSelection, cellDirectionSelection, crowFormationSelection, currentPreview, movePathAnchorForClickedCell, movePathIndexForClickedCell, movePathSelection, multiUnitSelection, nextSkillPathCells, nextUnitPathCells, optionSelection, patternSelection, patternSelectionIsOrdered, reviveSelectionCells, reviveUnitCellSelection, sameCell, setStagedBodyCells, setStagedCellDirectionCell, setStagedCrowFormationRavenIds, setStagedCrowFormationTargetId, setStagedMovePath, setStagedMultiTargetIds, setStagedOptionTargetId, setStagedPatternCells, setStagedReviveCell, setStagedSkillPath, setStagedStatCells, setStagedUnitCellsPlacements, setStagedUnitCellsTargetId, setStagedUnitDirectionTargetId, setStagedUnitPath, setStagedUnitPathTargetId, skillPathSelection, stagedAttackActionPayload, stagedBodyCells, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiTargetIds, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedSkillPath, stagedStatCells, stagedUnitCellsPlacements, stagedUnitCellsTargetId, stagedUnitPath, stagedUnitPathTargetId, statCellRequired, statCellSelection, unitCellsSelection, unitDirectionSelection, unitIsSelectableTarget, unitPathSelection } from '../tactical/targeting.js';
 import { positionKey, positionsToSet, selectedAction, targetIdsToSet } from '../tactical/vfx.js';
 
 export function onBoardClick(x, y, occupant) {
+  const reject = text => explainInvalidBoardChoice({x, y}, text);
   if (isDamageChoiceMode()) {
     const prompt = state.battle.pending_damage_choice;
     const key = positionKey({ x, y });
-    const options = canInteract() && boardChoice(prompt)?.cells.get(key);
+    const placement = canInteract() && boardChoice(prompt);
+    const options = placement?.cells?.get(key);
     if (options?.length === 1) {
       performAction({ type: "damage_choice", unit_id: prompt.unit_id, target_unit_id: options[0].value });
       return;
@@ -27,6 +33,7 @@ export function onBoardClick(x, y, occupant) {
       render();
       return;
     }
+    if (placement?.cells?.size) return reject("请选择高亮格");
     inspectBoardUnit(occupant);
     render();
     return;
@@ -40,6 +47,15 @@ export function onBoardClick(x, y, occupant) {
   const preview = currentPreview();
   const action = selectedAction();
   const key = positionKey({ x, y });
+  // Keep explicit, targetable attachments (e.g. a flying dart) distinct.
+  // An untargetable binding must not steal its host's valid target id.
+  if (action && occupant && preview.targetIds.size && !preview.targetIds.has(occupant.id)) {
+    const host = attachmentHost(occupant);
+    if (host && preview.targetIds.has(host.id)) occupant = host;
+    if (action.kind === "skill" && (occupant.mounted_on_unit_id || occupant.ridden_by_unit_id)) {
+      occupant = skillTargetAtCell(action, preview.targetIds, occupant, unitsAtCell(x, y));
+    }
+  }
   let canUseCell = preview.cellKeys.has(key);
   let canUseUnit = occupant ? preview.targetIds.has(occupant.id) : false;
   const usesStructuredSelection = Boolean(
@@ -83,7 +99,8 @@ export function onBoardClick(x, y, occupant) {
 
   if (isRespawnMode()) {
     const prompt = currentRespawnPrompt();
-    if (!prompt || !canUseCell) return;
+    if (!prompt) return;
+    if (!canUseCell) return reject("请选择高亮重返格");
     performAction({
       type: "respawn_select",
       unit_id: prompt.unit_id,
@@ -94,7 +111,8 @@ export function onBoardClick(x, y, occupant) {
   }
 
   if (!state.selectedActionCode) {
-    inspectBoardUnit(occupant, { adoptIfControllable: true });
+    inspectBoardUnit(occupant, {adoptIfControllable: !isChainMode(),
+      openInfo: state.room?.tutorial?.step_id !== "select_unit" || !state.room.tutorial.lesson_id});
     clearActionSelection();
     if (occupant) completeTutorialUnitSelection(occupant.id);
     render();
@@ -107,19 +125,25 @@ export function onBoardClick(x, y, occupant) {
     return;
   }
 
-  if (occupant) inspectBoardUnit(occupant, { openInfo: false });
+  if (preview.growth && optionSelection(action)) {
+    if (selectGrowthCell(preview.growth, key)) render();
+    else reject("请点高亮格选择扩张方向");
+    return;
+  }
+  if (occupant && !preview.largeMove) inspectBoardUnit(occupant, { openInfo: false });
 
   if (!action) {
     clearActionSelection();
     render();
     return;
   }
-  if (skillPaymentPending(action) || skillPaymentOnly(action)) return;
+  if (skillPaymentPending(action)) return reject("请先选择支付方式");
+  if (skillPaymentOnly(action)) return;
 
   if (action.code === "backstep_shot" && isChainMode()) {
     const retreatCell = stagedBackstepRetreatCell(action);
     if (!retreatCell) {
-      if (!canUseCell) return;
+      if (!canUseCell) return reject("请选择高亮撤步格");
       setStagedBackstepRetreatCell({ x, y });
       render();
       return;
@@ -131,21 +155,29 @@ export function onBoardClick(x, y, occupant) {
     }
     const followUpTargetIds = backstepFollowUpTargetIds(action, retreatCell)
       .filter((id) => unitIsSelectableTarget(unitById(id)));
-    if (!(occupant && followUpTargetIds.includes(occupant.id) && canUseUnit)) return;
-    performAction({
-      type: "chain_react",
-      unit_id: state.selectedUnitId,
-      action_code: action.code,
-      x: retreatCell.x,
-      y: retreatCell.y,
-      target_unit_id: occupant.id,
-    });
+    if (!(occupant && followUpTargetIds.includes(occupant.id) && canUseUnit)) {
+      return reject(followUpTargetIds.length ? "请点高亮目标反击" : "此处无法反击，可只撤步");
+    }
+    setStagedBackstepTargetId(stagedBackstepTargetId(action) === occupant.id ? "" : occupant.id);
+    render();
     return;
   }
 
   if (movePathSelection(action)) {
     const chosenPath = stagedMovePath(action);
     const clickedCell = { x, y };
+    const route = preview.moveRoutes?.get(key);
+    if (route) {
+      setStagedMovePath(route.path);
+      render();
+      return;
+    }
+    const spent = preview.moveSpent ?? chosenPath.length;
+    if (preview.largeMove && !canUseCell) {
+      if (spent >= preview.largeMove.max) return reject("已走满步数，可撤回");
+      if (chosenPath.length && !preview.largeMove.canStop) return reject("此处不能停留，请继续移动");
+      return reject(preview.largeMove.steps.length ? "请点亮格寻路或按箭头逐格移动" : "此处没有可选方向");
+    }
     const nextAnchor = movePathAnchorForClickedCell(action, clickedCell, chosenPath);
     if (nextAnchor) {
       setStagedMovePath([...chosenPath, nextAnchor]);
@@ -158,8 +190,8 @@ export function onBoardClick(x, y, occupant) {
       render();
       return;
     }
-    explainInvalidBoardChoice(action, occupant);
-    return;
+    return reject(spent >= movePathSelection(action).max_steps
+      ? "已走满步数，可撤回" : "此处不可达，点亮格寻路或逐步移动");
   }
 
   if (skillPathSelection(action)) {
@@ -170,7 +202,7 @@ export function onBoardClick(x, y, occupant) {
     } else {
       const index = chosen.findIndex((entry) => sameCell(entry, cell));
       if (index >= 0) setStagedSkillPath(chosen.slice(0, index));
-      else explainInvalidBoardChoice(action, occupant);
+      else return reject(pathRejectReason(selectionBrush(action), chosen, cell));
     }
     render();
     return;
@@ -191,7 +223,8 @@ export function onBoardClick(x, y, occupant) {
     } else {
       const index = chosen.findIndex((entry) => sameCell(entry, cell));
       if (index >= 0) setStagedUnitPath(chosen.slice(0, index));
-      else explainInvalidBoardChoice(action, occupant);
+      else if (!stagedUnitPathTargetId(action)) return reject("请先选择高亮目标");
+      else return reject(pathRejectReason(selectionBrush(action), chosen, cell));
     }
     render();
     return;
@@ -199,16 +232,10 @@ export function onBoardClick(x, y, occupant) {
 
   if (attackChoicePatternSelection(action)) {
     const choiceCode = stagedPatternChoiceCode(action);
-    if (!choiceCode) return;
-    if (!canUseCell && !canUseUnit) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
+    if (!choiceCode) return reject("请先选择攻击方式");
+    if (!canUseCell && !canUseUnit) return reject("请选择高亮攻击目标");
     const targetUnitId = attackTargetIdAtCell(action, x, y, occupant);
-    if (!targetUnitId) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
+    if (!targetUnitId) return reject("此格没有可选目标");
     performAction({
       type: "attack",
       unit_id: state.selectedUnitId,
@@ -232,23 +259,20 @@ export function onBoardClick(x, y, occupant) {
       render();
       return;
     }
-    if (!canUseCell) return;
+    if (!canUseCell) return reject(preview.cellKeys.size ? "请选择高亮格" : "此处不能继续选格");
     setStagedPatternCells([...chosenCells, { x, y }]);
     render();
     return;
   }
 
   if (multiUnitSelection(action)) {
-    if (!(occupant && canUseUnit)) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
     const chosenIds = stagedMultiTargetIds(action);
     const maxTargets = Number(multiUnitSelection(action)?.max_targets || chosenIds.length + 1);
-    if (chosenIds.includes(occupant.id)) {
+    if (occupant && canUseUnit && chosenIds.includes(occupant.id)) {
       setStagedMultiTargetIds(chosenIds.filter((id) => id !== occupant.id));
     } else {
-      if (chosenIds.length >= maxTargets) return;
+      if (chosenIds.length >= maxTargets) return reject("最多选择 " + maxTargets + " 名目标");
+      if (!(occupant && canUseUnit)) return reject("请选择高亮目标");
       setStagedMultiTargetIds([...chosenIds, occupant.id]);
     }
     render();
@@ -262,44 +286,39 @@ export function onBoardClick(x, y, occupant) {
       render();
       return;
     }
-    if (!canUseCell || !stagedUnitCellsTargetId(action)) return;
     const maxTargets = Number(unitCellsSelection(action).max_targets || 1);
-    if (placements.length >= maxTargets) return;
+    if (placements.length >= maxTargets) return reject("最多放置 " + maxTargets + " 名单位");
+    if (!stagedUnitCellsTargetId(action)) return reject("请先选择单位");
+    if (!canUseCell) return reject("请选择高亮落点");
     setStagedUnitCellsPlacements([...placements, { id: stagedUnitCellsTargetId(action), x, y }]);
     render();
     return;
   }
 
   if (crowFormationSelection(action)) {
-    if (!(occupant && canUseUnit)) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
     const target = stagedCrowFormationTargetId(action);
+    if (!(occupant && canUseUnit)) return reject(target ? "请选择高亮单位" : "请先选择高亮目标");
     if (!target) {
-      if (!(action.preview?.target_unit_ids || []).includes(occupant.id)) return;
+      if (!(action.preview?.target_unit_ids || []).includes(occupant.id)) return reject("请先选择高亮目标");
       setStagedCrowFormationTargetId(occupant.id);
     } else if (occupant.id === target) {
       setStagedCrowFormationTargetId("");
     } else {
       const available = action.preview?.raven_ids_by_target?.[target] || [];
-      if (!available.includes(occupant.id)) return;
+      if (!available.includes(occupant.id)) return reject("请选择高亮单位");
       const chosen = stagedCrowFormationRavenIds(action);
       if (chosen.includes(occupant.id)) {
         setStagedCrowFormationRavenIds(chosen.filter((id) => id !== occupant.id));
       } else if (chosen.length < Number(crowFormationSelection(action).count)) {
         setStagedCrowFormationRavenIds([...chosen, occupant.id]);
-      }
+      } else return reject("已选满，请先取消一个单位");
     }
     render();
     return;
   }
 
   if (unitDirectionSelection(action)) {
-    if (!(occupant && canUseUnit)) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
+    if (!(occupant && canUseUnit)) return reject("请选择高亮目标");
     setStagedUnitDirectionTargetId(occupant.id);
     render();
     return;
@@ -307,11 +326,8 @@ export function onBoardClick(x, y, occupant) {
 
   if (optionSelection(action)) {
     if (!optionSelection(action).requires_unit) return;
-    if (!(occupant && canUseUnit)) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
-    setStagedOptionTargetId(occupant.id);
+    if (!(occupant && canUseUnit)) return reject("请选择高亮目标");
+    setStagedOptionTargetId(occupant.id, action);
     render();
     return;
   }
@@ -324,8 +340,8 @@ export function onBoardClick(x, y, occupant) {
       render();
       return;
     }
-    if (!canUseCell) return;
-    if (chosenCells.length >= statCellRequired(action)) return;
+    if (chosenCells.length >= statCellRequired(action)) return reject("已选满，请先取消一格");
+    if (!canUseCell) return reject("请选择高亮格");
     setStagedStatCells([...chosenCells, { x, y }]);
     render();
     return;
@@ -333,7 +349,7 @@ export function onBoardClick(x, y, occupant) {
 
   if (bodyDirectionSelection(action)) {
     const bodyKeys = positionsToSet(action.preview?.cells || []);
-    if (!bodyKeys.has(key)) return;
+    if (!bodyKeys.has(key)) return reject("请选择高亮身体格");
     const chosenCells = stagedBodyCells(action);
     const existingIndex = chosenCells.findIndex((cell) => sameCell(cell, { x, y }));
     if (existingIndex >= 0) {
@@ -346,8 +362,8 @@ export function onBoardClick(x, y, occupant) {
   }
 
   if (reviveUnitCellSelection(action)) {
-    if (!stagedReviveUnitId(action)) return;
-    if (!positionsToSet(reviveSelectionCells(action)).has(key)) return;
+    if (!stagedReviveUnitId(action)) return reject("请先选择复活单位");
+    if (!positionsToSet(reviveSelectionCells(action)).has(key)) return reject("请选择高亮复活格");
     const selectedCell = stagedReviveCell(action);
     setStagedReviveCell(selectedCell && sameCell(selectedCell, { x, y }) ? null : { x, y });
     render();
@@ -355,40 +371,30 @@ export function onBoardClick(x, y, occupant) {
   }
 
   if (cellDirectionSelection(action)) {
-    if (!canUseCell) return;
+    if (!canUseCell) return reject("请选择高亮格");
     setStagedCellDirectionCell({ x, y });
     render();
     return;
   }
 
-  if (directionOnlySelection(action)) return;
+  if (directionOnlySelection(action)) return reject("请在方向盘选择方向");
+
+  const targetHint = preview.targetIds.size ? "请选择高亮目标" : preview.cellKeys.size ? "请选择高亮格" : "此处不可选";
 
   if (isChainMode()) {
     if (!actionNeedsTarget(action)) return;
-    if (!canUseCell && !canUseUnit) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
-    const payload = {
-      type: "chain_react",
-      unit_id: state.selectedUnitId,
-      action_code: action.code,
-    };
-    if (occupant && canUseUnit) {
-      payload.target_unit_id = occupant.id;
-      payload.x = x;
-      payload.y = y;
-    } else if (canUseCell) {
-      payload.x = x;
-      payload.y = y;
-    }
-    performAction(payload);
+    if (!canUseCell && !canUseUnit) return reject(targetHint);
+    const chainTarget = {x, y};
+    if (occupant && canUseUnit) chainTarget.target_unit_id = occupant.id;
+    state.stagedPayload = {...state.stagedPayload, chainTarget};
+    render();
     return;
   }
 
   if (!canUseCell && !canUseUnit) {
-    explainInvalidBoardChoice(action, occupant);
-    return;
+    if (state.stagedPayload?.targetUnitId && action.preview?.destinations_by_target) return reject("请选择高亮落点");
+    if (action.kind === "attack") return reject(attackMissReason(action, x, y, occupant));
+    return reject(targetHint);
   }
 
   if (action.code === "move") {
@@ -413,10 +419,7 @@ export function onBoardClick(x, y, occupant) {
       return;
     }
     const targetUnitId = attackTargetIdAtCell(action, x, y, occupant);
-    if (!targetUnitId) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
+    if (!targetUnitId) return reject(attackMissReason(action, x, y, occupant));
     performAction({
       type: "attack",
       unit_id: state.selectedUnitId,
@@ -430,10 +433,12 @@ export function onBoardClick(x, y, occupant) {
 
   if (action.code === "mana_pull") {
     if (!state.stagedPayload?.targetUnitId) {
+      if (!(occupant && canUseUnit)) return reject("请先选择高亮目标");
       state.stagedPayload = { targetUnitId: occupant.id };
       render();
       return;
     }
+    if (!canUseCell) return reject("请选择高亮落点");
     performAction({
       type: "skill",
       unit_id: state.selectedUnitId,
@@ -447,15 +452,12 @@ export function onBoardClick(x, y, occupant) {
 
   if (action.code === "descent_moment") {
     if (!state.stagedPayload?.targetUnitId) {
-      if (!(occupant && canUseUnit)) return;
+      if (!(occupant && canUseUnit)) return reject("请先选择高亮目标");
       state.stagedPayload = { targetUnitId: occupant.id };
       render();
       return;
     }
-    if (!canUseCell) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
+    if (!canUseCell) return reject("请选择高亮落点");
     performAction({
       type: "skill",
       unit_id: state.selectedUnitId,
@@ -469,18 +471,12 @@ export function onBoardClick(x, y, occupant) {
 
   if (action.preview?.destinations_by_target) {
     if (!state.stagedPayload?.targetUnitId) {
-      if (!(occupant && canUseUnit)) {
-        explainInvalidBoardChoice(action, occupant);
-        return;
-      }
+      if (!(occupant && canUseUnit)) return reject("请先选择高亮目标");
       state.stagedPayload = { targetUnitId: occupant.id };
       render();
       return;
     }
-    if (!canUseCell) {
-      explainInvalidBoardChoice(action, occupant);
-      return;
-    }
+    if (!canUseCell) return reject("请选择高亮落点");
     performAction({
       type: "skill", unit_id: state.selectedUnitId, skill_code: action.code,
       target_unit_id: state.stagedPayload.targetUnitId,
@@ -500,6 +496,7 @@ export function onBoardClick(x, y, occupant) {
       });
       return;
     }
+    if (!occupant || (action.preview.target_unit_ids?.length && !canUseUnit)) return reject("请选择高亮目标");
     performAction({
       type: "skill",
       unit_id: state.selectedUnitId,
@@ -594,6 +591,18 @@ export function handleBattleKeyboard(event) {
     return;
   }
   if (state.screen !== "battle") return;
+  if (event.defaultPrevented) return;
+  const readingTarget = document.querySelector("#chain-response:not([hidden]) .cr-reader:not([hidden])");
+  if (readingTarget) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      readingTarget.querySelector(".cr-back").click();
+    }
+    return;
+  }
+  if ((event.key === "Enter" || event.key === " ") && event.target?.closest?.("#turn-bar, #turn-advice, #battle-right-rail, #selection-tools, #action-wheel, #board-alert button, #lesson-spotlight button")) return;
+  // Let Enter activate the focused choice, even if a previous choice is ready.
+  if (event.key === "Enter" && isChainMode() && event.target?.closest?.("button,summary")) return;
   const key = String(event.key || "").toLowerCase();
   let handled = false;
   if (event.key === "Escape") handled = clickEnabledControl("cancel-targeting");

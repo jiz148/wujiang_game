@@ -338,8 +338,8 @@ class FumaSkillManaTrait(Trait):
         if battle.roll_chance(0.5, action_name="风魔随机回魔",
                               beneficiary_player_id=owner.player_id):
             gained = owner.gain_mana(1)
-            battle.log_public_event(f"{owner.name} 的【风魔随机回魔】成功，获得 {gained} 点魔。", source=owner)
+            battle.log_public_event(f"{owner.name} 的{self.display_label()}回魔判定成功，获得 {gained} 点魔。", source=owner)
         else:
-            battle.log_public_event(f"{owner.name} 的【风魔随机回魔】未触发。", source=owner)
+            battle.log_public_event(f"{owner.name} 的{self.display_label()}回魔判定未触发。", source=owner)
 
 

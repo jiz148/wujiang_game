@@ -686,151 +686,6 @@ body.flow-campaign #draft-screen > .draft > .section-head,
   margin-top: 8px;
 }
 
-.recent-matches-panel {
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-3);
-  background: rgba(14, 21, 36, 0.82);
-}
-
-.recent-matches-head {
-  align-items: flex-start;
-}
-
-.recent-matches-head h3,
-.recent-matches-head p {
-  margin: 4px 0 0;
-}
-
-.recent-matches-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 12px;
-  margin-top: 14px;
-}
-
-/* 页头已经写了标题，这一层只剩操作，靠右排成一条工具条。 */
-.section-head.recent-matches-head {
-  justify-content: flex-end;
-  align-items: center;
-}
-
-/* 战绩面板内部的分区，用一条横线分隔就够，不必再套一层框。 */
-.mastery-overview {
-  display: grid;
-  gap: var(--s-3);
-  padding-top: var(--s-4);
-  border-top: 1px solid var(--line);
-}
-
-.mastery-overview-head,
-.mastery-hero-card > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.mastery-overview-head h4 {
-  margin: 2px 0 0;
-}
-
-.mastery-next-goal,
-.postgame-next-goal {
-  display: grid;
-  gap: 4px;
-  padding: 11px 13px;
-  border-left: 4px solid #d5ad54;
-  background: rgba(213, 173, 84, 0.1);
-}
-
-.mastery-next-goal span,
-.postgame-next-goal span,
-.mastery-hero-card > span {
-  color: var(--muted);
-}
-
-.mastery-hero-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 10px;
-}
-
-.mastery-hero-card {
-  display: grid;
-  gap: 7px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-3);
-  background: rgba(12, 17, 23, 0.52);
-}
-
-.mastery-hero-card progress {
-  width: 100%;
-  accent-color: #d5ad54;
-}
-
-.recent-match-card {
-  display: grid;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-3);
-  background: rgba(8, 14, 26, 0.72);
-}
-
-.recent-match-card.is-win {
-  border-color: rgba(92, 214, 148, 0.55);
-}
-
-.recent-match-card.is-loss {
-  border-color: rgba(255, 120, 120, 0.42);
-}
-
-.recent-match-title,
-.recent-match-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.recent-match-result {
-  font-weight: 800;
-}
-
-.recent-match-card.is-win .recent-match-result {
-  color: #76e7aa;
-}
-
-.recent-match-card.is-loss .recent-match-result {
-  color: #ff9b9b;
-}
-
-.recent-match-rosters,
-.recent-match-detail {
-  color: var(--muted);
-  font-size: 0.88rem;
-  line-height: 1.5;
-}
-
-@media (max-width: 620px) {
-  .recent-matches-panel {
-    padding: 14px;
-  }
-
-  .recent-matches-list {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .recent-matches-head,
-  .recent-match-title,
-  .recent-match-actions {
-    align-items: stretch;
-    flex-direction: column;
-  }
-}
-
 .strategy-panel {
   grid-area: strategy;
   display: grid;
@@ -4712,6 +4567,16 @@ button.strategy-map-tool svg {
   font-size: var(--fs-sm);
 }
 
+.seat-quota {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.seat-quota.is-over { color: #ffbc85; }
+#auto-configure-dialog .choice-toggle:has(#auto-configure-team-option:not(.hidden)) {
+  grid-template-columns: 1.25fr 1fr 1fr;
+}
+#auto-configure-dialog .choice-toggle__option { padding-inline: 3px; }
+
 /* 阵容标签：名字点开是详情，叉去掉一个。一个席位带五个人也就一行多一点。 */
 .hero-tag {
   display: inline-flex;
@@ -5248,6 +5113,7 @@ button.strategy-map-node,
 
 .hero-picker__list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 2px;
   min-height: 0;
@@ -5261,6 +5127,7 @@ button.strategy-map-node,
 
 .hero-row {
   display: flex;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: var(--s-3);
@@ -5339,6 +5206,32 @@ button.strategy-map-node,
   text-align: center;
 }
 
+/* Leave the stepper visible while browsing names on a phone. */
+@media (max-width: 600px) {
+  #hero-picker .modal-card { padding: 16px 12px; }
+  #hero-picker-title { min-width: 0; overflow-wrap: anywhere; }
+  #hero-picker-close { flex: none; }
+  .hero-row { gap: 6px; padding-inline: 0; }
+  .hero-row__tag {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 4px;
+    padding: 6px 8px;
+    border-radius: var(--r-2);
+  }
+  .hero-row__name { white-space: normal; overflow-wrap: anywhere; }
+  .hero-row__stats {
+    grid-column: 1 / -1;
+    margin: 0;
+    letter-spacing: normal;
+    word-spacing: normal;
+    white-space: normal;
+    font-size: 12px;
+  }
+  .hero-row__counter { gap: 4px; }
+  .hero-row__step { width: 40px; min-height: 44px; }
+}
+
 .hero-detail__row {
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr);
@@ -5409,6 +5302,18 @@ button.strategy-map-node,
 
 .hero-hover__label {
   color: var(--text-3);
+}
+
+.hero-hover__row.hero-hover__trait {
+  flex-direction: column;
+  gap: 2px;
+}
+.hero-hover__trait > span {
+  grid-column: 1 / -1;
+}
+.hero-hover__trait .hero-hover__label {
+  color: #8ce1d1;
+  font-weight: 600;
 }
 
 .battle-screen .arena,
@@ -5540,28 +5445,6 @@ body.battle-mode .battle-screen {
   min-width: 0;
 }
 
-.battle-hud__targets {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-}
-
-#complete-targeting.is-attention,
-#cancel-targeting.is-attention {
-  min-height: 36px;
-  padding: 6px 14px;
-  font-weight: 700;
-  box-shadow: 0 0 0 2px rgba(212, 160, 124, 0.55), 0 0 18px rgba(196, 90, 45, 0.28);
-}
-
-#complete-targeting.is-attention {
-  animation: targeting-attention 1.4s ease-in-out infinite;
-}
-
-@keyframes targeting-attention {
-  50% { box-shadow: 0 0 0 3px rgba(212, 160, 124, 0.85), 0 0 22px rgba(196, 90, 45, 0.42); }
-}
 
 .battle-chain-bar {
   display: flex;
@@ -6116,11 +5999,29 @@ body.battle-mode .effect-pill {
   grid-area: 1 / 1;
 }
 
-/* 底板独自决定镜头尺寸。坐骑标签和骑手的最小宽高不能撑大棋子层的网格。 */
-#board-world > #board-pieces {
+/* 只有底板能决定镜头尺寸。即使某个图层的样式未加载，也不能多占一行网格。 */
+#board-world > :not(#board),
+#board-pieces > :where(.direction-layer, .large-move-layer, #selection-marks) {
   position: absolute;
   inset: 0;
+  pointer-events: none;
 }
+
+/* 分项样式缺失时使用原回合提示和顺序菜单，避免重复的回合条和黑色 SVG 遮挡棋盘。 */
+:where(#turn-bar .turn-round, #turn-track, #board-world > .chain-board, #board-world > .peek-order) {
+  display: none;
+}
+:where(#turn-bar) { position: relative; pointer-events: auto; }
+:where(#turn-order) {
+  position: absolute;
+  top: 100%;
+  width: min(340px, 80vw);
+  background: #0e2332;
+  padding: 8px;
+}
+:where(#turn-list) { max-height: 46dvh; overflow: auto; }
+:where(#turn-list button) { width: 100%; height: auto; padding: 5px; }
+:where(#turn-list .turn-identity) { display: grid; }
 
 .board-pieces {
   position: relative;
@@ -6288,17 +6189,25 @@ body.battle-mode .cell {
   box-shadow: 0 0 0 3px rgba(43, 86, 101, 0.18);
 }
 
-.cell.is-ai-preview {
-  box-shadow:
-    inset 0 0 0 3px rgba(165, 72, 40, 0.64),
-    0 0 0 2px rgba(165, 72, 40, 0.18);
+#board .cell.is-ai-preview {
+  --ai-line: #e8c17a;
+  background-color: #524635;
+  box-shadow: inset 0 0 0 2px var(--ai-line);
 }
 
-.cell.is-ai-current {
-  box-shadow:
-    inset 0 0 0 4px rgba(165, 72, 40, 0.82),
-    0 0 0 3px rgba(165, 72, 40, 0.22),
-    0 0 18px rgba(165, 72, 40, 0.2);
+#board .cell[data-ai-preview="attack"] {
+  --ai-line: #ffad80;
+  background-color: #743e3c;
+}
+
+#board .cell[data-ai-preview="move"] {
+  --ai-line: #54c6bf;
+  background-color: #1b515a;
+}
+
+#board .cell.is-ai-current {
+  outline: 2px solid #a4ffea;
+  outline-offset: -5px;
 }
 
 .cell.has-field-effect {
@@ -6686,6 +6595,127 @@ body.battle-mode .piece-name {
   outline: 3px solid var(--range);
   outline-offset: 2px;
 }
+
+/* A one-cell occupant must sit above a large piece's opaque grid. Leave the
+   edges open for selecting the underlying cell and its movement previews. */
+#board-pieces .is-shared-occupant {
+  position: relative;
+  place-self: center;
+  width: min(84%, 70px);
+  height: min(84%, 70px);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  overflow: visible;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+#board-pieces .is-shared-occupant:focus-visible {
+  outline: 2px solid var(--range);
+  border-radius: 50%;
+}
+
+#board-pieces .is-shared-occupant .piece-ring {
+  flex: none;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  padding: 4px;
+  container-type: size;
+}
+
+#board-pieces .is-shared-occupant .piece-name { font-size: min(26cqmin, 13px); }
+#board-pieces .is-shared-occupant:not(.is-mounted-rider)::after { display: none; }
+
+/* The host owns the square. Keep a separate, team-coloured attachment
+   button below its ring, even when both units occupy exactly one cell. */
+#board .is-in-cell.has-attachment {
+  height: 76%;
+}
+#board .is-in-cell.has-attachment .piece-ring {
+  width: auto;
+  height: 96%;
+  aspect-ratio: 1;
+  padding: 2px;
+}
+#board .is-in-cell.has-attachment .piece-name { font-size: min(30cqmin, 16px); }
+#board .is-in-cell.has-attachment .mana-pips { bottom: 0; }
+#board-pieces .is-attached-unit {
+  position: relative;
+  align-self: end;
+  justify-self: start;
+  width: calc(100% / var(--attach-count));
+  left: calc(100% * var(--attach-slot) / var(--attach-count));
+  height: 27%;
+  bottom: -3%;
+  padding: 0;
+  container-type: size;
+  pointer-events: auto;
+  cursor: pointer;
+}
+#board-pieces .is-attached-unit::after { display: none; }
+#board-pieces .is-attached-unit .piece-ring {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  flex: none;
+  gap: 3cqw;
+  padding: 0 2px 1px;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px #061824, inset 0 0 0 1px var(--team-ink, #a7ceda);
+  font-size: min(18cqw, 72cqh, 13px);
+  line-height: 1;
+  font-weight: 700;
+  white-space: nowrap;
+}
+#board-pieces .is-attached-unit .piece-ring::before {
+  inset: auto 0 0;
+  height: 1.5px;
+  padding: 0;
+  background: linear-gradient(to right, var(--hp-color, #e04545) var(--attach-hp), #051623 var(--attach-hp));
+  mask: none;
+}
+#board-pieces .is-attached-unit b { color: #ffe2a3; }
+#board-pieces .attachment-name { overflow: hidden; text-overflow: ellipsis; }
+#board-pieces .is-attached-unit:is(:hover, :focus-visible, .is-attachment-target) .piece-ring {
+  outline: 2px solid #ffda83;
+}
+#board-pieces .is-attachment-pass { pointer-events: none; }
+
+/* Keep the mount's own name in an unoccupied square. The footprint and
+   projected movement token continue to use their original board geometry. */
+#board-pieces .has-shared-cell:not(.is-move-token) {
+  display: grid;
+  grid-template-columns: repeat(var(--body-cols), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--body-rows), minmax(0, 1fr));
+  gap: var(--board-gap, 10px);
+}
+
+#board-pieces .has-shared-cell:not(.is-move-token) :is(.piece-ring, .mana-pips) {
+  grid-column: var(--face-col);
+  grid-row: var(--face-row);
+  place-self: center;
+}
+
+#board-pieces .has-shared-cell:not(.is-move-token) .piece-ring {
+  min-width: 0;
+  min-height: 0;
+  width: min(76%, 50px);
+  height: min(76%, 50px);
+  container-type: size;
+}
+
+#board-pieces .has-shared-cell .piece-name { font-size: min(26cqmin, 12px); }
+#board-pieces .has-shared-cell:not(.is-move-token) .mana-pips { align-self: end; }
 
 .mount-health-badge {
   position: relative;
@@ -7591,6 +7621,39 @@ body.battle-mode .hover-card {
 .board-alert-choice.is-selected {
   background: rgba(255, 248, 239, 0.92);
   color: #7a2f18;
+}
+
+.board-hint__actions:has(.board-target-options) {
+  min-width: 0;
+  pointer-events: none;
+}
+
+.board-target-options {
+  min-width: 0;
+  padding: 8px 10px;
+  color: #dbeaf2;
+  background: rgba(12, 31, 43, 0.96);
+  border: 1px solid #486375;
+  border-radius: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.board-target-options__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  max-height: min(32dvh, 240px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  pointer-events: auto;
+}
+
+.board-target-options__list .board-alert-choice {
+  min-height: 34px;
+  white-space: normal;
 }
 
 .board-alert.board-placement {
@@ -9422,32 +9485,8 @@ body.battle-mode .board-piece.is-hero:not(.is-footprint):not(.is-mounted-rider):
 }
 
 .library-panel {
-  display: grid;
-  grid-template-columns: 9rem minmax(0, 1fr);
-  gap: var(--s-4);
+  min-width: 0;
   min-height: 60vh;
-}
-
-.library-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.library-nav__item {
-  min-height: 36px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--r-2);
-  background: transparent;
-  color: var(--text-2);
-  text-align: left;
-  cursor: pointer;
-}
-
-.library-nav__item.is-on {
-  background: var(--surface-3);
-  color: var(--text-1);
 }
 
 .library-heroes {
@@ -9500,6 +9539,11 @@ body.battle-mode .board-piece.is-hero:not(.is-footprint):not(.is-mounted-rider):
 }
 
 .library-hero {
+  flex: none;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  justify-content: flex-start;
   min-height: 32px;
   padding: 4px 8px;
   border: 0;
@@ -9532,15 +9576,22 @@ body.battle-mode .board-piece.is-hero:not(.is-footprint):not(.is-mounted-rider):
   white-space: pre-line;
 }
 
+@media (max-width: 660px) {
+  .library-heroes { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; }
+  .library-toolbar { gap: 8px; }
+  .library-filter { flex: 1; min-width: 0; gap: 4px; }
+  .library-toolbar .select { min-width: 0; flex: 1; padding-inline: 6px 22px; }
+  .library-toolbar .library-search { flex-basis: 100%; max-width: 100%; }
+  .library-hero-list { max-height: 25vh; }
+  .library-hero.is-on { color: #f3cf8a; }
+  .library-hero-detail { max-height: none; overflow-wrap: anywhere; }
+}
+
 .library-stats {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 14px;
   color: var(--text-2);
-}
-
-.library-replays {
-  min-width: 0;
 }
 
 .setup-block {
@@ -9585,6 +9636,13 @@ body.battle-mode .board-piece.is-hero:not(.is-footprint):not(.is-mounted-rider):
 
 .setup-span {
   grid-column: 1 / -1;
+}
+
+@media (max-width: 540px) {
+  #setup-block-field .setup-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
 }
 
 .modal-card--setup {
@@ -10699,6 +10757,12 @@ body.in-room-lobby .seat-card {
 @media (max-width: 860px) {
   body.in-room-lobby #room-lobby {
     grid-template-columns: 1fr;
+    align-content: start;
+  }
+
+  /* The stacked seat list must size to its content as cards are added or removed. */
+  body.in-room-lobby .seat-column {
+    min-height: 0;
   }
 
   body.in-room-lobby .room-side {
@@ -10744,6 +10808,11 @@ body.in-room-lobby .seat-column__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
+}
+body.in-room-lobby #add-seat { flex-shrink: 0; }
+@media (max-width: 540px) {
+  #room-team-format { font-size: 13px; letter-spacing: normal; }
 }
 
 body.in-room-lobby .draft-head-actions .menu__list {
@@ -10859,17 +10928,6 @@ body.screen-autochess .chess-shell {
   align-items: center;
   justify-content: space-between;
   gap: var(--s-3);
-}
-
-.settings-row__text {
-  min-width: 0;
-}
-
-.settings-row__hint {
-  margin: 4px 0 0;
-  color: var(--ink-soft);
-  font-size: var(--fs-sm);
-  line-height: 1.45;
 }
 
 .settings-seg {
@@ -11373,3 +11431,5 @@ body.screen-autochess .chess-shell {
     grid-template-columns: 1fr;
   }
 }
+
+:root { --layout-board: 1; }

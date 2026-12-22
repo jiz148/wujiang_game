@@ -190,7 +190,7 @@ class WarlordRebirthTrait(HellRebirthTrait):
         if owner is None or owner.position is None:
             return []
         body = battle.unit_cells(owner)
-        return [unit for unit in battle.all_units()
+        return [unit for unit in battle.effect_units(battle.all_units())
                 if _present(unit) and unit.unit_id not in excluded
                 and (self.death_side == "enemy" or not unit.magic_immunity)
                 and any(a.distance_to(b) <= 3 for a in body for b in battle.unit_cells(unit))

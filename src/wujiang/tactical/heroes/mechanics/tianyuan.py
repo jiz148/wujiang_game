@@ -74,7 +74,7 @@ class TianyuanBreakthroughSkill(Skill):
         stop = actor.position
         seen: set[str] = set()
         for cell in route:
-            blockers = [unit for unit in battle.units_at(cell) if unit.unit_id != actor.unit_id]
+            blockers = battle.effect_units_at_cells([cell], ignore=actor)
             terrain = (cell.x, cell.y) in battle.blocked_cells
             terrain = terrain or any(getattr(effect, "is_terrain", False) and cell in effect.affected_cells(battle)
                                      for effect in battle.field_effects)
@@ -176,8 +176,8 @@ class TianyuanBreakthroughSkill(Skill):
                 if not actor.alive or actor.position is None:
                     break
                 _destroy_terrain_in_cells(battle, actor, [cell], self.name)
-                for target in list(battle.units_at(cell)):
-                    if target.unit_id == actor.unit_id or _terrain_unit(target) or target.unit_id in seen:
+                for target in battle.effect_units_at_cells([cell], ignore=actor):
+                    if _terrain_unit(target) or target.unit_id in seen:
                         continue
                     seen.add(target.unit_id)
                     for _ in range(points):

@@ -232,6 +232,7 @@ class WatanukiSpaceReturnStatus(StatusEffect):
 
 
 class WatanukiDeceptiveSpaceSkill(Skill):
+    public_grant_note = "借用 2 轮，目标返场时归还"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
@@ -376,10 +377,11 @@ class WatanukiDeceptiveSpaceSkill(Skill):
             fresh = copy(definition)
             BattleComponent.__init__(fresh, fresh.name, fresh.description)
         fresh._watanuki_borrowed_from = target.unit_id
+        fresh.inherit_source_text(definition)
         actor.traits.append(fresh.bind(actor))
         fresh.on_enter_battle(battle)
         target.add_status(WatanukiSpaceReturnStatus(actor.unit_id, fresh.component_id), source=actor)
-        battle.log_public_event(f"{actor.name} 使{target.name}消失并暂借【{fresh.name}】。",
+        battle.log_public_event(f"{actor.name} 使{target.name}消失并暂借其{definition.display_label()}。",
                                 source=actor, target=target)
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
@@ -432,7 +434,9 @@ class WatanukiPlunderTargetStatus(StatusEffect):
 class WatanukiPlunderReceipt(StatusEffect):
     def __init__(self, target_id: str, original: Skill | Trait,
                  borrowed: Skill | Trait, marker_id: str) -> None:
-        super().__init__("豪夺持有", f"暂时持有{original.name}，第三个本人轮末返还。",
+        label = borrowed.display_label() if isinstance(borrowed, Trait) else borrowed.name
+        text = (original.original_text() or original.description) if isinstance(original, Trait) else ""
+        super().__init__("豪夺持有", f"暂时持有{label}，第三个本人轮末返还。{text}",
                          duration=3, tick_scope="owner_turn_end")
         self.target_id = target_id
         self.original = original
@@ -468,11 +472,13 @@ class WatanukiPlunderReceipt(StatusEffect):
             if marker is not None:
                 target.remove_status(marker, battle)
         if owner is not None and target is not None:
-            battle.log_public_event(f"{self.original.name} 已从{owner.name}返还给{target.name}。",
+            label = self.original.display_label() if isinstance(self.original, Trait) else self.original.name
+            battle.log_public_event(f"{target.name} 已从{owner.name}收回{label}。",
                                     source=owner, target=target)
 
 
 class WatanukiPlunderSkill(Skill):
+    public_grant_note = "暂持 3 个本人轮"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
@@ -566,6 +572,7 @@ class WatanukiPlunderSkill(Skill):
                                             status=marker, is_skill=True,
                                             tags={"skill", "plunder"}, cannot_evade=False):
             return
+        label = original.display_label() if isinstance(original, Trait) else original.name
         if isinstance(original, Skill):
             target.skills.remove(original)
             original.on_owner_removed(battle)
@@ -590,13 +597,14 @@ class WatanukiPlunderSkill(Skill):
             if borrowed is None:
                 borrowed = copy(original)
                 BattleComponent.__init__(borrowed, borrowed.name, borrowed.description)
+            borrowed.inherit_source_text(original)
             actor.traits.append(borrowed.bind(actor))
             borrowed.on_enter_battle(battle)
             if isinstance(original, FlyingTrait):
                 _refresh_borrowed_flight(target)
         actor.add_status(WatanukiPlunderReceipt(target.unit_id, original, borrowed,
                                                marker.component_id), source=actor)
-        battle.log_public_event(f"{actor.name} 从{target.name}豪夺【{original.name}】。",
+        battle.log_public_event(f"{actor.name} 从{target.name}豪夺【{label}】。",
                                 source=actor, target=target)
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,

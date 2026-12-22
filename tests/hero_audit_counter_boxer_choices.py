@@ -141,7 +141,7 @@ class CounterBoxerChoices(MirrorCommonAudit):
             self.play(world, action)
             self.assertEqual((source.current_hp, source.current_mana, source.attacks_used,
                               foe.current_hp, foe.total_shields(), other.current_hp, other.total_shields()),
-                             (2, 0, 0, 2.75, 0, 2.75, 0))
+                             (2, 0, 0, 3, 0, 3, 0))
             self.assertFalse(source.get_skill('ring_taunt').can_use(world, source, hand)[0])
             status = foe.get_status('擂台嘲讽')
             self.assertIsNotNone(status)
@@ -156,7 +156,7 @@ class CounterBoxerChoices(MirrorCommonAudit):
             self.assertFalse(status.forces_attack_target(world))
             self.play(world, self.reaction(source, 'boxer_block_counter'))
             self.assertEqual((foe.attacks_used, foe.current_hp, source.current_hp, friend.current_hp),
-                             (1, 2.5, 2, 0.25))
+                             (1, 2.75, 2, 0.25))
             self.assertIsNone(source.get_status('同时格挡反击'))
             return dict(both_initial_shields_broken=True, enemy_target=source.unit_id,
                         ally_saved=True, forced_attack_consumed=True, counter_triggered=True)
@@ -170,7 +170,7 @@ class CounterBoxerChoices(MirrorCommonAudit):
         self.evidence(manual=hand, manual_result=expected, enemy_uncontrolled_attack=bad_for_friend,
                       standard=picked, standard_result=actual)
 
-    def standard_holds_ring_that_would_kill_two_allies_and_uses_both_lifestealing_punches(self):
+    def standard_holds_ring_that_would_taunt_two_allies_and_uses_both_lifestealing_punches(self):
         boxer = create_hero('excel_r206', 1)
         allies = [create_hero('bard', 1) for _ in range(2)]
         victim, witness = [create_hero('bard', 2) for _ in range(2)]
@@ -183,12 +183,12 @@ class CounterBoxerChoices(MirrorCommonAudit):
         witness.current_mana, witness.base_stats.defense = 0, 4
         self.assertEqual(boxer.attack_actions_per_turn(), 2)
         ring, hand = self.skill(boxer, 'ring_taunt'), self.strike(boxer, victim)
-        self.save_board(board, boxer, '真实嘲讽会击破两名残血友军；普通两拳可分别击破敌军、命中敌方并吸血。')
+        self.save_board(board, boxer, '擂台嘲讽会令两名残血友军也受到嘲讽。普通两拳可分别击破敌军、命中敌方并吸血。')
 
         bad = self.restore()
         self.play(bad, ring)
-        self.assertTrue(all(unit.unit_id not in bad.units for unit in (*allies, victim)))
-        self.assertEqual((bad.get_unit(boxer.unit_id).current_hp, bad.get_unit(witness.unit_id).current_hp), (1, 5.75))
+        self.assertTrue(all(bad.get_unit(u.unit_id).has_status('擂台嘲讽') for u in (*allies, victim, witness)))
+        self.assertEqual([bad.get_unit(u.unit_id).current_hp for u in (*allies, victim, witness, boxer)], [0.25] * 3 + [6, 1])
 
         def standard_attack(world):
             reports = []
@@ -210,7 +210,7 @@ class CounterBoxerChoices(MirrorCommonAudit):
             remaining = other if first_id == victim.unit_id else world.get_unit(victim.unit_id)
             if use_standard:
                 second, scores = standard_attack(world)
-                self.evidence(manual=hand, dangerous_ring=ring, friendly_deaths=2, standard=[action, second],
+                self.evidence(manual=hand, dangerous_ring=ring, friendly_taunts=2, standard=[action, second],
                               standard_candidates=[first_scores, scores])
             else:
                 second = self.strike(source, remaining)
@@ -232,10 +232,10 @@ class CounterBoxerChoices(MirrorCommonAudit):
         expected, hand_second, _ = finish(board, hand)
         trial = self.restore()
         picked, first_scores = standard_attack(trial)
-        self.evidence(manual=hand, manual_result=expected, dangerous_ring=ring, friendly_deaths=2, standard=picked)
+        self.evidence(manual=hand, manual_result=expected, dangerous_ring=ring, friendly_taunts=2, standard=picked)
         actual, next_pick, elapsed = finish(trial, picked, use_standard=True)
         self.assertEqual(actual, expected)
-        self.evidence(manual=[hand, hand_second], manual_result=expected, dangerous_ring=ring, friendly_deaths=2,
+        self.evidence(manual=[hand, hand_second], manual_result=expected, dangerous_ring=ring, friendly_taunts=2,
                       standard=[picked, next_pick], standard_result=actual)
         atomic_json(Path('trigger.json'), dict(requested_units=30, actual_units=30, seed=self.audit_spec['seed'],
                     choice=next_pick, samples_wall_cpu_ms=[elapsed],

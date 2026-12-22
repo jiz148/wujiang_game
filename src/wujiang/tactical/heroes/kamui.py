@@ -71,6 +71,8 @@ class KamuiLetterSkill(Skill):
 
 
 class KamuiHawkSkill(SummonFollowerSkill):
+    public_summon_type = KamuiWindHawk
+
     def __init__(self) -> None:
         super().__init__()
         self.code = "kamui_hawk"

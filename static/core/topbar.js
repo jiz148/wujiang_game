@@ -13,11 +13,13 @@ import { $ } from './dom.js';
 import { state } from './state.js';
 import { setScreen } from './ui.js';
 import { effectiveProfileName, openProfileModal } from '../platform/auth.js';
+import { openPlayerProfile } from '../platform/profile.js';
 import { logoutAuth } from '../platform/home.js';
 import { hasRoom } from './net.js';
 import { leaveRoom } from '../tactical/room-api.js';
 
 let accountMenu = null;
+let profileButton = null;
 let primaryButton = null;
 
 export async function confirmLogout() {
@@ -38,7 +40,13 @@ function build(host) {
   primaryButton.id = "topbar-primary";
   primaryButton.className = "btn btn--sm hidden";
 
-  // 三项，从"我是谁"到"我要走"：账号 → 导航 → 登出。
+  profileButton = document.createElement("button");
+  profileButton.type = "button";
+  profileButton.id = "topbar-profile";
+  profileButton.title = "个人主页";
+  profileButton.setAttribute("aria-haspopup", "dialog");
+  profileButton.onclick = () => openPlayerProfile();
+
   // 此前还有"房间大厅"和"复制邀请链接"两项。前者的显示条件与左边那个上下文
   // 主按钮完全相同（battle 屏且有房间），等于同一件事摆了两遍；后者在房间头部
   // 的"更多"里已经有了。账号菜单收的应该是账号相关的东西。
@@ -46,7 +54,7 @@ function build(host) {
     label: "",
     ariaLabel: "账号与导航",
     items: [
-      { id: "profile", label: "用户信息", onClick: () => openProfileModal() },
+      { id: "profile", label: "修改昵称", onClick: () => openProfileModal() },
       { id: "menu", label: "返回主菜单", onClick: () => {
         if (hasRoom()) {
           void leaveRoom();
@@ -65,7 +73,7 @@ function build(host) {
   });
   accountMenu.id = "account-menu";
 
-  host.append(primaryButton, accountMenu);
+  host.append(primaryButton, profileButton, accountMenu);
 }
 
 function primaryAction() {
@@ -95,7 +103,7 @@ export function renderTopbar() {
     primaryButton.onclick = action.go;
   }
 
-  accountMenu.setLabel(effectiveProfileName());
+  profileButton.textContent = effectiveProfileName();
   const inRoom = hasRoom();
   const menuItem = accountMenu.itemEls.get("menu");
   if (menuItem) {

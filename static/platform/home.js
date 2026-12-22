@@ -1,14 +1,16 @@
-// Home screen: entry points, recent matches and onboarding.
+// Home screen: entry points and onboarding.
 import { $ } from '../core/dom.js';
-import { fetchJson, recordProductEvent, roomNameKey, roomQueryId, roomTokenKey, syncLocation } from '../core/net.js';
+import { fetchJson, roomNameKey, roomQueryId, roomTokenKey, syncLocation } from '../core/net.js';
 import { refreshState, render } from '../core/render.js';
 import { syncScreen } from '../core/ui.js';
-import { AUTH_TOKEN_KEY, LAST_TUTORIAL_ROOM_KEY, state } from '../core/state.js';
+import { AUTH_TOKEN_KEY, state } from '../core/state.js';
 import { saveProfileName, userLoggedIn } from '../platform/auth.js';
 import { clearStrategyState } from '../strategic/api.js';
-import { renderRecentMatches } from '../strategic/ui-base.js';
+import { closePlayerProfile } from './profile.js';
 import { renderLibrary } from './library.js';
-import { renderPostgameSummary } from '../tactical/battle-ui.js';
+import { renderAcademy } from './academy.js';
+import { advicePreference, saveAdvicePreference } from '../tactical/advice/preference.js';
+import { lessonRoomKey, readProgress, updateProgress } from './academy-progress.js';
 import { clearRoomView, loadStoredIdentity } from '../tactical/session.js';
 import { showConnectionNotice } from '../core/connection.js';
 
@@ -28,7 +30,7 @@ const FLOW_HEADINGS = {
   campaign: ["战役", null],
   skirmish: ["房间大厅", null],
   settings: ["设置", null],
-  tutorial: ["新手教学", "用固定阵容和地图走一遍战场操作。"],
+  tutorial: ["新手教学", null],
   library: ["数据库", null],
 };
 
@@ -36,17 +38,27 @@ export function renderHomeFlow() {
   const flow = state.homeFlow;
   for (const [name, id] of Object.entries(FLOW_PANELS)) {
     const panel = $(id);
-    if (panel) panel.classList.toggle("hidden", flow !== name);
+    const visible = flow === name && (name !== "settings" || (state.screen === "draft" && !state.room));
+    if (panel) panel.classList.toggle("hidden", !visible);
   }
   // 房间列表只在房间大厅有意义。正在选模式时这一步只回答「打哪种」，列表先让开。
   const creating = Boolean(state.modePickerOpen) && !state.room && flow === "skirmish";
   const directory = $("room-directory");
   if (directory) directory.classList.toggle("hidden", flow !== "skirmish" || creating);
 
-  const tutorialButton = $("start-tutorial");
-  const resumeButton = $("resume-tutorial");
-  const resumeNote = $("tutorial-resume-note");
-  const canResume = Boolean(state.resumableTutorial);
+  if (flow === "settings") {
+    const advice = $("settings-advice");
+    if (advice) {
+      advice.value = advicePreference();
+      advice.onchange = () => saveAdvicePreference(advice.value);
+    }
+    const hints = $("settings-coach");
+    if (hints) {
+      hints.checked = readProgress().hints;
+      hints.onchange = () => updateProgress(data=>{data.hints=hints.checked;});
+    }
+  }
+  renderAcademy();
 
   // 进了房间之后页头归 renderRoomPanels：标题是房间码，说明只在失败时出现。
   // 操作席位下拉时 renderRoomPanels 会被跳过以免拆掉正在展开的控件；如果这里
@@ -85,40 +97,16 @@ export function renderHomeFlow() {
     const button = $(id);
     if (button) button.disabled = Boolean(state.roomCreateBusy);
   }
-  if (tutorialButton) {
-    tutorialButton.disabled = state.quickStartBusy || !userLoggedIn();
-    tutorialButton.textContent = state.quickStartBusy
-      ? "正在准备教学..."
-      : (canResume ? "重新开始教学" : "进入新手教学");
-    // 有未完成进度时，「继续」才是主按钮，重新开始退居其次。
-    tutorialButton.classList.toggle("primary", !canResume);
-    tutorialButton.classList.toggle("ghost", canResume);
-  }
-  if (resumeButton) {
-    resumeButton.classList.toggle("hidden", !canResume);
-    resumeButton.disabled = state.quickStartBusy || !userLoggedIn();
-    resumeButton.textContent = state.quickStartBusy ? "正在恢复教学..." : "继续未完成教学";
-  }
-  if (resumeNote) {
-    if (canResume) {
-      const stepTitle = state.resumableTutorial.step_title || "上次步骤";
-      resumeNote.textContent = `发现未完成教学：${stepTitle}。你可以继续当前进度，也可以重新开始。`;
-    } else if (state.tutorialResumeError) {
-      resumeNote.textContent = state.tutorialResumeError;
-    } else {
-      resumeNote.textContent = "固定阵容和地图，依次练习选中、移动、普攻、技能、连锁响应和结束回合。";
-    }
-  }
 }
 
 export function clearResumableTutorial() {
   state.resumableTutorial = null;
   state.tutorialResumeError = "";
-  localStorage.removeItem(LAST_TUTORIAL_ROOM_KEY);
+  localStorage.removeItem(lessonRoomKey());
 }
 
 export async function refreshResumableTutorial() {
-  const roomId = String(localStorage.getItem(LAST_TUTORIAL_ROOM_KEY) || "").trim();
+  const roomId = String(localStorage.getItem(lessonRoomKey()) || "").trim();
   if (!roomId) {
     state.resumableTutorial = null;
     state.tutorialResumeError = "";
@@ -147,11 +135,13 @@ export async function refreshResumableTutorial() {
     state.resumableTutorial = {
       room_id: roomId,
       player_token: identity.token,
+      lesson_id: tutorial.lesson_id,
       step_id: tutorial.step_id || "",
       step_title: tutorial.step?.title || tutorial.step_title || "上次步骤",
     };
     state.tutorialResumeError = "";
   } catch (_error) {
+    if (_error?.status === 404 || _error?.error?.includes("房间不存在")) clearResumableTutorial();
     state.resumableTutorial = null;
     state.tutorialResumeError = "暂时无法检查上次教学进度；你仍可重新开始，稍后也可以再次检查。";
   }
@@ -170,10 +160,7 @@ export function clearAuthSession(message = "") {
   state.authUser = null;
   state.authPassword = "";
   state.authMessage = message;
-  state.recentMatches = [];
-  state.recentMatchesError = "";
-  state.progression = null;
-  state.progressionError = "";
+  closePlayerProfile();
   clearStrategyState();
   localStorage.removeItem(AUTH_TOKEN_KEY);
 }
@@ -203,58 +190,6 @@ export async function refreshAuthSession() {
   }
 }
 
-export async function refreshRecentMatches({renderAfter = true} = {}) {
-  if (!userLoggedIn()) {
-    state.recentMatches = [];
-    state.recentMatchesError = "";
-    if (renderAfter) renderRecentMatches();
-    return;
-  }
-  if (state.recentMatchesBusy) return;
-  state.recentMatchesBusy = true;
-  state.recentMatchesError = "";
-  if (renderAfter) renderRecentMatches();
-  try {
-    const payload = await fetchJson("/api/matches/recent");
-    state.recentMatches = payload.matches || [];
-  } catch (error) {
-    state.recentMatchesError = error.error || "读取最近战绩失败。";
-  } finally {
-    state.recentMatchesBusy = false;
-    await refreshProgression({renderAfter: false});
-    if (renderAfter) renderRecentMatches();
-  }
-}
-
-async function refreshProgression({renderAfter = true} = {}) {
-  if (!userLoggedIn()) {
-    state.progression = null;
-    state.progressionError = "";
-    if (renderAfter) renderRecentMatches();
-    return;
-  }
-  if (state.progressionBusy) return;
-  state.progressionBusy = true;
-  state.progressionError = "";
-  if (renderAfter) renderRecentMatches();
-  try {
-    const payload = await fetchJson("/api/progression/overview");
-    state.progression = payload.progression || null;
-    recordProductEvent("progression_view", {
-      source: state.screen === "battle" ? "postgame" : "home",
-      empty_state: !Number(state.progression?.total_matches || 0),
-    });
-  } catch (error) {
-    state.progressionError = error.error || "读取武将熟练度失败。";
-  } finally {
-    state.progressionBusy = false;
-    if (renderAfter) {
-      if (state.screen === "battle") renderPostgameSummary();
-      else renderRecentMatches();
-    }
-  }
-}
-
 export async function submitAuth(mode) {
   if (state.authBusy) return;
   const username = normalizeAuthUsername(state.authUsername);
@@ -281,7 +216,6 @@ export async function submitAuth(mode) {
       syncScreen();
     }
     void refreshState({preserveScreen: false});
-    void refreshRecentMatches();
   } catch (error) {
     state.authMessage = error.error || "账号操作失败。";
   } finally {

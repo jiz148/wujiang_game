@@ -408,6 +408,7 @@ class ShipBorrowedSkill(Skill):
 
 
 class FlyingDragonShipSkill(Skill):
+    public_summon_type = FlyingDragonShip
     ai_enemy_impact_requirement = False
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
@@ -671,7 +672,7 @@ class SilverSignalFlareSkill(Skill):
                          mana_cost=0.5, max_uses_per_turn=1, target_mode="self")
 
     def beneficiaries(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.player_units(actor.player_id)
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id))
                 if unit.position is not None and CREW_NAME in unit.name
                 and battle.distance_between_units(actor, unit) <= 2]
 

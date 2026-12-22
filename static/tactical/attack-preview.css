@@ -1,4 +1,4 @@
-/* Independent of the board's camera transform. Neither layer captures input. */
+/* Mouse aiming stays click-through. Long press enables touch scrolling of the text only. */
 .battle-canvas:has(#attack-preview:not([hidden])) #hover-card { display:none; }
 #attack-preview:not([hidden]) ~ .board-hint.has-attack-tip { visibility:hidden; }
 #attack-preview, #attack-focus {
@@ -24,10 +24,13 @@
   filter:drop-shadow(0 1px 2px #000);
 }
 #attack-preview {
+  --peek-accent:#80e6d9;
+  display:flex;
+  flex-direction:column;
   width:max-content;
   box-sizing:border-box;
-  min-width:min(184px,90%);
-  max-width:min(252px,95%);
+  min-width:min(254px,90%);
+  max-width:min(308px,95%);
   border:1px solid #a98e60;
   border-radius:6px;
   box-shadow:0 3px 12px #0009, inset 0 1px #fff1;
@@ -40,6 +43,30 @@
   text-shadow:none;
   font-variant-numeric:tabular-nums;
 }
+#attack-preview > :not(.peek-sources) { flex:none; }
+#attack-preview:has(.peek-sources) {
+  width:min(336px,95%);
+  max-width:95%;
+}
+#attack-preview .peek-sources {
+  max-height:min(160px,23vh);
+  margin-top:6px;
+  padding-right:3px;
+}
+/* A short viewport can leave less room than even the fixed summary. */
+#attack-preview.is-tight { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+#attack-preview.is-tight .peek-sources { flex:none; max-height:none; overflow:visible; }
+#attack-preview[data-touch].is-tight,
+#attack-preview[data-touch] .peek-sources { pointer-events:auto; touch-action:pan-y; }
+#attack-preview.has-more::after {
+  content:"鼠标停在目标上，滚轮查看原文";
+  color:#a4e3df;
+  font-size:11px;
+  text-align:right;
+  margin-top:3px;
+  flex:none;
+}
+#attack-preview[data-touch].has-more::after { content:"上下滑动查看原文"; }
 .attack-preview__head,.attack-preview__values { display:flex; align-items:center; gap:7px; }
 .attack-preview__head span {
   flex-shrink:0;
@@ -53,6 +80,20 @@
 }
 .attack-preview__head strong { font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .attack-preview__head small { font-size:12px; margin-left:auto; color:#d2e3ec; flex-shrink:0; }
+.attack-preview__stats, .attack-preview__status {
+  display:flex;
+  justify-content:space-between;
+  gap:2px 8px;
+  color:#bfd3df;
+}
+.attack-preview__stats { margin-top:5px; flex-wrap:wrap; }
+.attack-preview__stats span { white-space:nowrap; }
+.attack-preview__stats b { color:#f5fbff; font-size:14px; }
+.attack-preview__stats span:last-child b { color:#86d5ff; }
+.attack-preview__status { margin-top:2px; font-size:12px; }
+.attack-preview__status span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.attack-preview__status span:last-child { color:#ffda98; flex-shrink:0; max-width:67%; }
+.attack-preview__status span:empty { display:none; }
 .attack-preview__values {
   justify-content:space-between;
   border-top:1px solid #f7ddad35;

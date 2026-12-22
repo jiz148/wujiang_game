@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, DamageContext, HealContext, Position, QueuedAction, Skill,
+    ActionError, ActionMiss, Battle, DamageContext, HealContext, Position, QueuedAction, Skill,
     Stats, StatusEffect, Trait, Unit,
 )
 from wujiang.tactical.heroes.ai_candidate_plan import SkillCandidatePlan
@@ -67,7 +67,10 @@ class VampireNestRecoveryTrait(Trait):
 
     def on_owner_turn_start(self, battle: Battle) -> None:
         owner = self.owner
-        if not _present(owner) or battle.mounted_unit_for(owner) is not owned_nest(battle, owner):
+        if not _present(owner):
+            return
+        mount = battle.mounted_unit_for(owner)
+        if mount is None or mount is not owned_nest(battle, owner):
             return
         gained = owner.gain_mana(1)
         if gained:
@@ -77,6 +80,7 @@ class VampireNestRecoveryTrait(Trait):
 
 
 class VampireNestSkill(Skill):
+    public_summon_type = VampireNestSummon
     ai_payload_value_owned = True
 
     def __init__(self) -> None:
@@ -143,7 +147,8 @@ class VampireReturnSkill(Skill):
     ai_payload_value_owned = True
 
     def __init__(self) -> None:
-        super().__init__("vampire_return", "回巢", "随时使用，每武将轮一次，瞬移回自己召出的巢穴并骑上。",
+        super().__init__("vampire_return", "回巢",
+                         "自己召唤的吸血鬼巢穴仍在场且已离巢时，可随时瞬移回巢并骑上。每回合限一次。",
                          max_uses_per_turn=1, target_mode="self", timing="instant")
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -151,6 +156,18 @@ class VampireReturnSkill(Skill):
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
+        return self._can_return(battle, actor)
+
+    def can_react_to(self, battle: Battle, actor: Unit, queued_action: QueuedAction) -> tuple[bool, str]:
+        ok, reason = super().can_react_to(battle, actor, queued_action)
+        if not ok:
+            return ok, reason
+        return self._can_return(battle, actor)
+
+    def declared_reaction_landing_valid(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> bool:
+        return self._can_return(battle, actor)[0]
+
+    def _can_return(self, battle: Battle, actor: Unit) -> tuple[bool, str]:
         nest = owned_nest(battle, actor)
         if nest is None or nest.position is None or actor.position is None:
             return False, "本人召唤的吸血鬼巢穴不在场。"
@@ -163,7 +180,7 @@ class VampireReturnSkill(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         nest = owned_nest(battle, actor)
         if nest is None or nest.position is None:
-            raise ActionError("本人巢穴不在场。")
+            raise ActionMiss("【回巢】落空，自己召唤的吸血鬼巢穴已不在场。")
         battle.move_unit(actor, nest.position, via_skill=True, allow_anywhere=True,
                          max_distance=max(battle.width, battle.height), tags={self.code})
         if _present(actor) and _present(nest):
@@ -175,6 +192,9 @@ class VampireReturnSkill(Skill):
         return {"cells": [nest.position.to_dict()] if nest and nest.position else [],
                 "target_unit_ids": [actor.unit_id] if nest else [],
                 "secondary_cells": [], "requires_target": False}
+
+    def reaction_preview(self, battle: Battle, actor: Unit, queued_action: QueuedAction) -> dict[str, Any]:
+        return self.preview(battle, actor)
 
     def ai_requires_enemy_impact(self, battle: Battle, actor: Unit,
                                  payload: dict[str, Any]) -> bool:
@@ -211,7 +231,8 @@ class VampireReturnSkill(Skill):
 
     def ai_reaction_score(self, context: AIReactionScoreContext) -> float:
         nest = owned_nest(context.battle, context.actor)
-        if nest is None or nest.position is None or not self.can_use(context.battle, context.actor, {})[0]:
+        if (nest is None or nest.position is None
+                or not self.can_react_to(context.battle, context.actor, context.queued_action)[0]):
             return -1000.0
         threat = context.threat(context.actor)
         if threat <= 0 or context.destination_still_targeted(nest.position):

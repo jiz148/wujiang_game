@@ -1,13 +1,39 @@
+import { actionTip, placeTrainingTip } from './training-hints.js';
 // Battle screen rendering: board, units, action panel and log.
 import { $ } from '../core/dom.js';
+import { attachmentHost } from '../core/net.js';
 import { battleSeatLabel, battleTeamLabel, roomTeamIds } from './teams.js';
 import { boardChoice, boardChoiceHint, isBoardChoice } from './board-choices.js';
 import { allocationHint, promptAllocation, showAllocation } from './stat-allocation.js';
-import { setStagedPatternChoice } from './targeting.js';
-import { attackCostText, describeAttack, paintAttackPreview, placeAttackPreview } from './attack-preview.js';
-import { cellDirectionOptions, directionOnlySelection, skillPaymentOnly, skillPaymentOptions, skillPaymentPending, stagedCellDirectionCode, stagedDirectionOnly, stagedSkillPaymentCode } from '../tactical/targeting.js';
+import { optionEntries, setStagedMovePath, setStagedOptionCode, setStagedPatternChoice, skillTargetAtCell, usesTargetOptions } from './targeting.js';
+import { showLargeMove } from './large-move.js';
+import { renderSelectionTools, repositionSelectionTools } from './selection-tools.js';
+import { placeBoardPanel } from './board-panel.js';
+import { nextPatternSelectionCells } from './targeting.js';
+import { renderActionRecap } from './action-recap.js';
+import { closeActionSwitch, holdingBoardChoice, updateActionSwitch } from './battle-controls.js';
+import { paintAim, paintEnemyRange, wheelAvoidCells } from './action-aim.js';
+import { selectionOutcome } from './outcome-preview.js';
+import { rectangleOptions } from './range-shapes.js';
+import { aimedAttackTarget, attackCostText, describeAttack, paintAttackPreview, placeAttackPreview, setBoardHover } from './attack-preview.js';
+import { actionHintPosition, actionSkillText, actionWheelPosition, actionWithSkillDetails, wheelViewport } from './action-readability.js';
+import { actionAllowance } from './action-resources.js';
+import { activeReader, bindReader, bindSkillSelect, percentageControls, updatePercentage } from './choice-reader.js';
+import { choiceMarkup, effectChoice, optionDetail, percentageChoices, skillChoice, skillRemaining, unitChoice } from './choice-info.js';
+import { attackGuide, withinAttackGuide } from './attack-guide.js';
+import { scheduleLessonCoach } from './lesson-coach.js';
+import { positionCombatCues } from './combat-cues.js';
+import { renderDirectionPicker } from './direction-picker.js';
+import { renderChainBoard } from './chain-board.js';
+import { renderChainResponse, visibleChain } from './chain-response.js';
+import { shieldChoice } from './chain-targets.js';
+import { battleRoundProgress, markTurnUnit, renderTurnBar, turnHoverId, visibleTurns } from './turn-bar.js';
+import { clearTacticalPeek, renderTacticalPeek, retainTacticalPeek } from './tactical-peek.js';
+import { renderUnitDetails } from './unit-details.js';
+import { skillPaymentOnly, skillPaymentOptions, skillPaymentPending, stagedSkillPaymentCode } from '../tactical/targeting.js';
 import { applyBoardCamera, boardBasePixels, clampBoardZoom } from '../core/events.js';
-import { activeBundles, activeOccupantAt, allUnits, backstepFollowUpTargetIds, boardPieceZIndex, boardUnits, bundleFor, canInteract, currentRespawnPrompt, hasBattle, hasRoom, hoveredUnit, inspectBoardUnit, inspectedUnit, isAiTakeover, isChainMode, isDamageChoiceMode, isGameOver, isReplayMode, isRespawnMode, selectedUnit, stagedBackstepRetreatCell, stagedTarget, unitById, unitFootprintBounds, unitHasLargeFootprint, unitOccupiedCells, unitsAtCell, viewerPlayerId, viewerTeamId, visibleUnitAt } from '../core/net.js';
+import { renderHeroAdvice, syncAdviceHover } from './hero-advice.js';
+import { activeBundles, activeOccupantAt, allUnits, boardPieceZIndex, boardUnits, bundleFor, canInteract, currentRespawnPrompt, hasBattle, hasRoom, hoveredUnit, inspectBoardUnit, inspectedUnit, isAiTakeover, isChainMode, isDamageChoiceMode, isGameOver, isReplayMode, isRespawnMode, selectedUnit, sharedBodyCell, stagedTarget, unitById, unitFootprintBounds, unitHasLargeFootprint, unitOccupiedCells, viewerPlayerId, viewerTeamId } from '../core/net.js';
 import { render } from '../core/render.js';
 import { applyScreen } from '../core/router.js';
 import { state, ui } from '../core/state.js';
@@ -15,9 +41,9 @@ import { effectiveProfileName } from '../platform/auth.js';
 import { currentBattleLaunch, isCampaignBattleLaunch } from '../bridge/battle-launch.js';
 import { isRandomRoomMode, loadReplayStep, onActionClick, performAction, roomModeMeta, setArmyOrder, shouldShowLobbyPanel } from '../tactical/room-api.js';
 import { clearActionSelection } from '../tactical/session.js';
-import { actionLabel, actionLimitLabel, actionManaLabel, actionNeedsTarget, actionTierLabel, actionTimingLabel, actionTitle, bodyDirectionSelection, canCompleteTargetSelection, cellDirectionSelection, choicePatternSelection, crowFormationSelection, currentPreview, fieldEffectMarker, fieldEffectsByCell, hasCancelableTargetSelection, movePathSelection, multiUnitSelection, unitPathSelection, normalizedPatternCells, optionSelection, patternSelection, patternSelectionCanComplete, randomRoomFallbackSummary, randomRoomRosterSize, reviveUnitCellSelection, stagedAttackVariantCode, stagedBodyCells, stagedBodyDirection, stagedCellDirection, stagedCellDirectionCell, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiDirection, stagedMultiTargetIds, stagedOptionCode, stagedOptionTargetId, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedStatCells, stagedStatName, stagedUnitCellsPlacements, stagedUnitCellsTargetId, stagedUnitDirection, stagedUnitDirectionTargetId, stagedUnitPath, stagedUnitPathTargetId, statCellRequired, statCellSelection, unitCellsSelection, unitDirectionSelection, unitIsSelectableTarget } from '../tactical/targeting.js';
+import { actionLabel, actionLimitLabel, actionManaLabel, actionNeedsTarget, actionTierLabel, actionTimingLabel, actionTitle, bodyDirectionSelection, canCompleteTargetSelection, choicePatternSelection, crowFormationSelection, currentPreview, fieldEffectMarker, fieldEffectsByCell, hasCancelableTargetSelection, movePathSelection, multiUnitSelection, unitPathSelection, normalizedPatternCells, optionSelection, patternSelection, patternSelectionCanComplete, randomRoomFallbackSummary, randomRoomRosterSize, reviveUnitCellSelection, stagedAttackVariantCode, stagedCrowFormationRavenIds, stagedCrowFormationTargetId, stagedMovePath, stagedMultiTargetIds, stagedOptionCode, stagedOptionTargetId, stagedPatternCells, stagedPatternChoiceCode, stagedReviveCell, stagedReviveUnitId, stagedStatCells, stagedStatName, stagedUnitCellsPlacements, stagedUnitCellsTargetId, stagedUnitDirectionTargetId, stagedUnitPath, stagedUnitPathTargetId, statCellRequired, statCellSelection, unitCellsSelection, unitIsSelectableTarget } from '../tactical/targeting.js';
 import { skillPathSelection, stagedSkillPath } from '../tactical/targeting.js';
-import { actionByCode, actionWheelLayer, displayActions, fieldEffectDuration, fieldEffects, flushPendingArmyVfx, hoveredAction, hpRatio, manaDisplayClass, manaPipsMarkup, positionKey, positionsToSet, renderBattleVfx, selectedAction, statusEffectLabel, trimNumber, tutorialState, unitBoundsRelativeToStage, unitStatusSummary } from '../tactical/vfx.js';
+import { actionByCode, actionWheelLayer, displayActions, fieldEffectDuration, fieldEffects, flushPendingArmyVfx, hpRatio, manaDisplayClass, manaPipsMarkup, positionKey, positionsToSet, renderBattleVfx, selectedAction, trimNumber, tutorialState, unitBoundsRelativeToStage } from '../tactical/vfx.js';
 
 export function renderScreens() {
   applyScreen();
@@ -30,18 +56,78 @@ function hideBoardHint() {
   node.innerHTML = "";
 }
 
+let lastHint = null;
 function showBoardHint(title, body, actionsHtml = "") {
   const node = $("board-alert");
   if (!node) return;
-  node.className = "board-alert board-hint is-active";
+  // A refresh with the same prompt must preserve presses, scroll, native
+  // select values and checkbox selections. Never reuse a new turn's choices.
+  const menu = JSON.stringify([state.room?.room_id, state.room?.input_version, state.selectedUnitId,
+    state.selectedActionCode, state.battle?.pending_damage_choice?.prompt_id,
+    state.stagedPayload?.targetUnitId, title]);
+  const key = JSON.stringify([menu, body, actionsHtml]);
+  if (lastHint?.key === key && lastHint.anchor === node.firstElementChild) return;
+  // A selection changes the highlighted entry and the instructions, but
+  // the player is still reading the same list. Keep both scroll positions.
+  const retain = actionsHtml && lastHint?.menu === menu && lastHint.anchor === node.firstElementChild;
+  const offsets = retain && Array.from(node.querySelectorAll(".board-hint__actions, .board-target-options__list"), el => el.scrollTop);
+  node.className = "board-alert board-hint is-active" + (actionsHtml ? " is-choice-panel" : "");
+  const name = escapeStatusMarkup(String(title || "选择"));
   node.innerHTML = `
-    <button type="button" class="board-hint__icon" aria-label="${title}">!</button>
+    ${actionsHtml ? `<strong class="board-hint__title">${name}</strong>` : ""}
+    <button type="button" class="board-hint__icon" aria-label="${name}说明">${actionsHtml ? "?" : "!"}</button>
     <div class="board-hint__pop" role="tooltip">
-      <strong>${title}</strong>
+      <strong>${name}</strong>
       <span>${body}</span>
     </div>
     ${actionsHtml ? `<div class="board-hint__actions board-alert-actions">${actionsHtml}</div>` : ""}
   `;
+  lastHint = {key, menu, anchor:node.firstElementChild};
+  if (!actionsHtml) return;
+  for (const select of node.querySelectorAll("[data-unit-skill-code], [data-agency-skill], [data-heaven-skill]")) {
+    bindSkillSelect(select, (button, code) => bindChoiceButton(button, () => boardOptionDetail(select, code)));
+  }
+  for (const button of node.querySelectorAll("[data-mimic-code], [data-unit-skill-declare-code], [data-ancient-fusion-skill], [data-option-code], [data-pattern-choice], [data-revive-unit-id], [data-skill-payment], [data-stat-choice], [data-attack-variant]")) {
+    bindChoiceButton(button, () => boardOptionDetail(button));
+  }
+  if (offsets) node.querySelectorAll(".board-hint__actions, .board-target-options__list").forEach((el,i) => {
+    el.scrollTop = offsets[i] || 0;
+  });
+}
+
+function boardOptionDetail(button, selectedCode) {
+  const action = selectedAction();
+  const selection = action?.preview?.selection;
+  if (!action) return null;
+  const data = button.dataset;
+  if (data.attackVariant != null) {
+    const variant = data.attackVariant
+      ? action.attackVariants?.find(item => String(item.code) === data.attackVariant) : action;
+    if (!variant) return null;
+    const entry = actionPresentation(variant, selectedUnit());
+    return {kind:"effect", name:entry.name, cost:entry.cost, remaining:entry.remaining,
+      description:entry.original || entry.supplement};
+  }
+  const sourceId = data.mimicSource ?? data.unitSkillDeclareTarget ?? data.unitSkillCode
+    ?? (data.agencySkill != null ? $("board-alert").querySelector("[data-agency-target]")?.value
+      : data.heavenSkill != null ? $("board-alert").querySelector("[data-heaven-target]")?.value : null);
+  if (sourceId != null || data.ancientFusionSkill != null) {
+    const targets = data.heavenSkill != null ? action.preview.heaven_punishment_targets : selection?.targets;
+    const source = targets?.find(item => String(item.unit_id) === sourceId);
+    const skills = data.ancientFusionSkill != null ? selection?.skills : source?.skills;
+    const code = data.mimicCode ?? data.unitSkillDeclareCode ?? data.ancientFusionSkill ?? selectedCode ?? button.value;
+    const skill = skills?.find(item => String(item.code) === code);
+    return skillChoice(skill, sourceId == null ? selectedUnit() : unitById(sourceId) || source, action.code);
+  }
+  if (data.reviveUnitId != null) {
+    return selection?.candidates?.find(u => u.id === data.reviveUnitId)?.choice_detail ||
+      unitChoice(state.battle?.destroyed_units?.find(u => u.id === data.reviveUnitId));
+  }
+  const entries = data.optionCode != null ? optionEntries(action) : data.patternChoice != null ? selection?.choices
+    : data.statChoice != null ? selection?.stats : skillPaymentOptions(action);
+  const code = data.optionCode ?? data.patternChoice ?? data.statChoice ?? data.skillPayment;
+  const entry = entries?.find(item => String(item.code) === code);
+  return effectChoice(entry, action, selectedUnit());
 }
 
 function attackVariantButtons(action) {
@@ -60,6 +146,10 @@ function showPlacementHint(prompt, placement) {
   const node = $("board-alert");
   if (!node) return;
   const tied = placement.cells.get(state.stagedPayload?.choiceCell) || [];
+  const key = JSON.stringify(["placement", state.room?.room_id, state.room?.input_version, prompt.unit_id,
+    prompt.prompt_id, placement.title, state.battleSubmitting, tied, placement.buttons, placement.path,
+    [...placement.cells.keys()]]);
+  if (lastHint?.key === key && lastHint.anchor === node.firstElementChild) return;
   node.className = "board-alert board-placement";
   // Keep the prompt away from the part of the board where choices are clustered.
   const middle = state.battle.board.height / 2;
@@ -70,15 +160,24 @@ function showPlacementHint(prompt, placement) {
   const heading = document.createElement("strong");
   heading.textContent = placement.title;
   const help = document.createElement("span");
-  help.textContent = tied.length ? "该格可供多个单位使用，请选择单位。" : boardChoiceHint(prompt);
+  help.textContent = state.battleSubmitting ? "正在提交选择…"
+    : tied.length ? "该格可供多个单位使用，请选择单位。" : boardChoiceHint(prompt);
   node.append(heading, help);
+  lastHint = {key, anchor:heading};
   const addChoice = (name, value) => {
     const button = document.createElement("button");
     button.className = "board-alert-choice";
     button.type = "button";
     button.textContent = name;
+    button.disabled = state.battleSubmitting;
+    if (prompt.option_details?.[value]) {
+      bindChoiceButton(button, () => state.battle?.pending_damage_choice?.option_details?.[value]);
+    }
     button.addEventListener("click", () => {
-      if (state.battle?.pending_damage_choice !== prompt) return;
+      const current = state.battle?.pending_damage_choice;
+      if (!canInteract() || !current || current.unit_id !== prompt.unit_id ||
+          current.prompt_id !== prompt.prompt_id || lastHint?.key !== key ||
+          (value !== "decline" && !current.options?.includes(value))) return;
       onActionClick({ kind: "damage_choice", target_unit_id: value });
     });
     node.append(button);
@@ -90,6 +189,59 @@ function showPlacementHint(prompt, placement) {
     addChoice(entry.label || `${unit?.name || entry.unitId}${suffix}`, entry.value);
   }
   for (const entry of placement.buttons) addChoice(entry.name, entry.value);
+}
+
+let placeMovePanel = null;
+
+// Place after rendering, including when the same prompt was reused. The
+// camera, side drawer or viewport can move without changing the action.
+function placeChoicePanel(panel) {
+  const board = $("board");
+  const prompt = state.battle?.pending_damage_choice;
+  const action = selectedAction();
+  const payload = state.stagedPayload;
+  const target = prompt ? unitById(prompt.unit_id) : unitById(stagedOptionTargetId(action)
+    || stagedUnitPathTargetId(action) || stagedUnitCellsTargetId(action));
+  const cell = unitOccupiedCells(target)[0] || unitOccupiedCells(selectedUnit())[0];
+  const [x,y] = prompt && payload?.choiceCell ? payload.choiceCell.split(",").map(Number) : [cell?.x,cell?.y];
+  const origin = board.children[y * state.battle.board.width + x];
+  // The board stops marking alternative cells after a complete pattern.
+  // Keep them clear so a second drag, or a change of mode, is still possible.
+  const reserved = action && stagedPatternCells(action).length ? nextPatternSelectionCells(action, []) : [];
+  placeBoardPanel(panel, board, origin, reserved);
+}
+
+let choiceResize;
+function layoutBoardChoices(panel) {
+  if (!panel || panel.classList.contains("large-move-panel")) return;
+  if (panel.classList.contains("stat-allocation") ||
+      panel.classList.contains("board-placement") && panel.querySelector("button")) panel.classList.add("is-choice-panel");
+  if (!panel.classList.contains("is-choice-panel")) {
+    panel.style.left = "";
+    panel.style.top = "";
+    return;
+  }
+  placeChoicePanel(panel);
+  // Opening a skill list or collapsing an allocation changes only the DOM.
+  // Measure again without rebuilding controls or clearing an in-progress drag.
+  if (!choiceResize && typeof ResizeObserver !== "undefined") {
+    choiceResize = new ResizeObserver(() => {
+      if (state.screen !== "battle" || !panel.classList.contains("is-choice-panel")) return;
+      placeChoicePanel(panel);
+      repositionSelectionTools();
+    });
+    choiceResize.observe(panel);
+  }
+}
+
+function paymentChoices(action) {
+  const paymentOptions = skillPaymentOptions(action);
+  const paymentCode = stagedSkillPaymentCode(action);
+  return paymentOptions?.length > 1 ? paymentOptions.map((entry) => {
+    const selected = entry.code === paymentCode;
+    return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}"
+      data-skill-payment="${escapeStatusMarkup(entry.code)}" aria-pressed="${selected}">${escapeStatusMarkup(entry.label || entry.code)}</button>`;
+  }).join("") : "";
 }
 
 function renderBoardAlert() {
@@ -120,18 +272,13 @@ function renderBoardAlert() {
   }
   const placement = boardChoice(prompt);
   if (placement) {
-    if (canInteract()) showPlacementHint(prompt, placement);
+    if (canInteract() || state.battleSubmitting) showPlacementHint(prompt, placement);
     else hideBoardHint();
     return;
   }
   const action = selectedAction();
   const paymentOptions = skillPaymentOptions(action);
-  const paymentCode = stagedSkillPaymentCode(action);
-  const paymentButtons = paymentOptions?.length > 1 ? paymentOptions.map((entry) => {
-    const selected = entry.code === paymentCode;
-    return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}"
-      data-skill-payment="${escapeStatusMarkup(entry.code)}" aria-pressed="${selected}">${escapeStatusMarkup(entry.label || entry.code)}</button>`;
-  }).join("") : "";
+  const paymentButtons = paymentChoices(action);
   if (action && skillPaymentPending(action)) {
     showBoardHint(actionTitle(action), paymentOptions.length ? "请选择免费或付费。" : "当前没有可用的施放方式。", paymentButtons);
     return;
@@ -145,9 +292,9 @@ function renderBoardAlert() {
     const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
     const selection = action.preview.selection;
     const rows = (selection.targets || []).map((target) => `
-      <label class="board-alert-choice"><input type="checkbox" data-unit-skill-unit="${escape(target.unit_id)}">
-      ${escape(target.name)} · <select data-unit-skill-code="${escape(target.unit_id)}">${(target.skills || []).map((skill) =>
-        `<option value="${escape(skill.code)}">${escape(skill.name)}</option>`).join("")}</select></label>
+      <div class="skill-choice-row"><label><input type="checkbox" data-unit-skill-unit="${escape(target.unit_id)}">
+      ${escape(target.name)}</label><select data-unit-skill-code="${escape(target.unit_id)}">${(target.skills || []).map((skill) =>
+        `<option value="${escape(skill.code)}">${escape(skill.name)}</option>`).join("")}</select></div>
     `).join("");
     showBoardHint(action.name, selection.prompt || "选择单位和各一项技能。",
       `${rows}<button type="button" class="board-alert-choice" data-unit-skill-confirm>确认选择</button>`);
@@ -177,7 +324,10 @@ function renderBoardAlert() {
   if (action?.preview?.selection?.mode === "mimic_skill") {
     const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
     const buttons = (action.preview.selection.targets || []).flatMap((source) => source.skills.map((skill) =>
-      `<button type="button" class="board-alert-choice" data-mimic-source="${escape(source.unit_id)}" data-mimic-code="${escape(skill.code)}" ${skill.action.available ? "" : "disabled"} title="${escape(skill.action.reason || "")}">${escape(source.name)} · ${escape(skill.name)}（${["agency_borrowed_skill", "joe_touchdown", "divine_grace", "mirror_reaction", "xiaoyue_release"].includes(action.code) ? "" : "1点 + "}${trimNumber(skill.action.mana_cost)}魔）</button>`
+      `<button type="button" class="board-alert-choice" data-mimic-source="${escape(source.unit_id)}" data-mimic-code="${escape(skill.code)}" aria-disabled="${!skill.action.available}">
+        <b>${escape(skill.name)}</b><span>${escape(source.name)}</span>
+        <small>${escape(skillChoice(skill,source,action.code).cost || "按选择计费")}</small>
+      </button>`
     )).join("");
     showBoardHint(action.name, "选择技能后，按高亮范围选择目标或落点。费用与使用限制按自身计算，其他特殊代价仍需支付。", buttons);
     return;
@@ -192,7 +342,7 @@ function renderBoardAlert() {
     const controls = source ? `
       <label>载体 <select data-agency-target>${options(targets.map((entry) => [entry.unit_id, entry.name]), source.unit_id)}</select></label>
       <label>属性 <select data-agency-stat>${options(action.preview.selection.stats.map((name) => [name, labels[name]]), state.stagedPayload?.agencyStat || "attack")}</select></label>
-      <label>技能 <select data-agency-skill>${options(source.skills.map((skill) => [skill.code, skill.name]), state.stagedPayload?.agencySkill || source.skills[0]?.code)}</select></label>
+      <div class="skill-choice-row">技能 <select data-agency-skill>${options(source.skills.map((skill) => [skill.code, skill.name]), state.stagedPayload?.agencySkill || source.skills[0]?.code)}</select></div>
       <button type="button" class="board-alert-choice" data-agency-bind>确认附着</button>` : "";
     showBoardHint("代行契约", source ? "选择载体、要借用的属性和技能，再确认附着。附着期间随载体移动。" : "当前没有可用载体。", controls);
     return;
@@ -206,7 +356,7 @@ function renderBoardAlert() {
     const option = (value, label, selected) => `<option value="${escape(value)}" ${value === selected ? "selected" : ""}>${escape(label)}</option>`;
     const controls = target ? `
       <label>敌方单位 <select data-heaven-target>${targets.map((entry) => option(entry.unit_id, entry.name, target.unit_id)).join("")}</select></label>
-      <label>封印技能 <select data-heaven-skill>${target.skills.map((entry) => option(entry.code, entry.name, selectedSkill?.code)).join("")}</select></label>
+      <div class="skill-choice-row">封印技能 <select data-heaven-skill>${target.skills.map((entry) => option(entry.code, entry.name, selectedSkill?.code)).join("")}</select></div>
       <button type="button" class="board-alert-choice" data-heaven-select>确定目标和技能</button>` : "";
     const chosen = stagedPatternCells(action);
     showBoardHint("天罚", target
@@ -223,7 +373,7 @@ function renderBoardAlert() {
   if (isRespawnMode()) {
     const prompt = currentRespawnPrompt();
     const unit = unitById(prompt?.unit_id || "");
-    showBoardHint(prompt?.kind === "hell_rebirth" ? "地狱再临" : "重新出现",
+    showBoardHint(prompt?.kind === "hell_rebirth" ? "特性触发返场" : "重新出现",
       prompt?.kind === "hell_rebirth"
         ? `${unit?.name || "该武将"} 将以0魔回场。请点击蓝色高亮的合法相邻格。`
         : `${unit?.name || "该单位"} 即将重新出现。请点击蓝色高亮的最近可用格子。`);
@@ -231,29 +381,39 @@ function renderBoardAlert() {
   }
 
   if (action && movePathSelection(action)) {
+    if (placeMovePanel) {
+      placeMovePanel();
+      return;
+    }
     const chosenCells = stagedMovePath(action);
     showBoardHint(
       actionTitle(action),
-      `${chosenCells.length ? `已选择 ${chosenCells.length} 格移动路径。` : "请逐格点出这次移动的路径。"} 绿色高亮表示单位最后会占据的格子；多格单位可以点击绿色占据区域来选择落点。可以提前点击“完成选择”，也可以点击已选格子回退路径。`,
+      `${chosenCells.length ? `已选 ${chosenCells.length} 步，可继续选路或撤回。` : "点高亮终点自动寻路，也可逐格点选或拖动。"} 确认后移动。`,
     );
     return;
   }
   if (action && skillPathSelection(action)) {
     const cells = stagedSkillPath(action);
     showBoardHint(actionTitle(action),
-      `逐格选择不重叠的攻击路径：已选 ${cells.length}/${skillPathSelection(action).max_steps} 格。点击已选格可回退；选满后点击“完成选择”。`);
+      `点选或拖动绘制攻击路径，已选 ${cells.length}/${skillPathSelection(action).max_steps} 格。点击已选格可回退。`);
     return;
   }
   if (action && unitPathSelection(action)) {
     const chosenId = stagedUnitPathTargetId(action);
     const path = stagedUnitPath(action);
     const selection = unitPathSelection(action);
-    const buttons = (selection.candidates || []).map((entry) => `
-      <button type="button" class="board-alert-choice ${chosenId === String(entry.id) ? "is-selected" : ""}" data-unit-path-target="${entry.id}">${entry.name}</button>
+    if (chosenId) {
+      // The candidate menu would otherwise cover the first step next to
+      // the target. The selection bar can bring it back with 换目标.
+      const name = unitById(chosenId)?.name || selection.subject_label || "目标";
+      showBoardHint(actionTitle(action),
+        `从${escapeStatusMarkup(name)}所在的起点出发，逐格点选或拖动。已选 ${path.length}/${selection.max_steps} 步，点「完成选择」才会提交。`);
+      return;
+    }
+    const buttons = (action.preview.target_unit_ids || []).map(unitById).filter(Boolean).map((target) => `
+      <button type="button" class="board-alert-choice" data-unit-path-target="${escapeStatusMarkup(target.id)}">${escapeStatusMarkup(target.name)}</button>
     `).join("");
-    showBoardHint(actionTitle(action), chosenId
-      ? `已选择${selection.subject_label || "目标"}；逐格点出 ${selection.max_steps} 步路径（当前 ${path.length} 步）。`
-      : (selection.instruction || "先选择目标单位，再逐格指定路径。"), buttons);
+    showBoardHint(actionTitle(action), selection.instruction || "先选择目标单位，再逐格指定路径。", buttons);
     return;
   }
 
@@ -287,34 +447,17 @@ function renderBoardAlert() {
     return;
   }
 
-  if (action?.code === "backstep_shot" && isChainMode()) {
-    const retreatCell = stagedBackstepRetreatCell(action);
-    const source = unitById(state.battle?.pending_chain?.queued_action?.actor_id || "");
-    const targetIds = retreatCell ? backstepFollowUpTargetIds(action, retreatCell) : [];
-    const canCounter = targetIds.some((id) => unitIsSelectableTarget(unitById(id)));
-    if (!retreatCell) {
-      showBoardHint(actionTitle(action), `先点击一个直线 2 格的撤步落点。撤步完成后，你可以选择只反击 ${source?.name || "原连锁来源"}，也可以直接点“完成选择”放弃反击。`);
-      return;
-    }
-    showBoardHint(
-      actionTitle(action),
-      `${canCounter ? `撤步落点已确定。现在先决定是否反击：点击 ${source?.name || "原连锁来源"} 就会立刻反击；点击“完成选择”则表示不反击。` : "撤步落点已确定，但撤步后已无法攻击原连锁来源。请直接点“完成选择”结算。"} 再点一次已选落点可回到第一步。`,
-    );
+  if (action && isChainMode() && (action.code === "backstep_shot" || multiUnitSelection(action))) {
+    hideBoardHint();
     return;
   }
 
   if (action && multiUnitSelection(action)) {
     const chosenIds = stagedMultiTargetIds(action);
-    const direction = stagedMultiDirection(action);
-    const buttons = (multiUnitSelection(action).directions || []).map((entry) => {
-      const selected = direction && direction.dx === Number(entry.dx) && direction.dy === Number(entry.dy);
-      return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}" data-multi-direction-dx="${entry.dx}" data-multi-direction-dy="${entry.dy}">${entry.label || `${entry.dx},${entry.dy}`}</button>`;
-    }).join("");
     showBoardHint(
       actionTitle(action),
       multiUnitSelection(action).prompt
         || `${chosenIds.length ? `已选择 ${chosenIds.length} 个目标。` : "请点击高亮单位来选择目标。"} 选好后可以点击“完成选择”，再次点击同一目标可取消。`,
-      buttons,
     );
     return;
   }
@@ -341,16 +484,42 @@ function renderBoardAlert() {
 
   if (action && optionSelection(action)) {
     const selection = optionSelection(action);
+    if (rectangleOptions(selection)) {
+      hideBoardHint();
+      return;
+    }
     const chosen = stagedOptionCode(action);
-    const target = stagedOptionTargetId(action);
-    const allowed = selection.options_by_target?.[target];
-    const buttons = (selection.options || []).map((entry) => {
-      const code = String(entry.code || "");
-      const disabled = target && Array.isArray(allowed) && !allowed.includes(code);
+    const entries = optionEntries(action);
+    if (percentageChoices(entries)) {
+      showBoardHint(actionTitle(action), selection.prompt || "拖动或点击数字选择百分比。", percentageControls);
+      updatePercentage($("board-alert").querySelector(".percentage-choice"), chosen, code => {
+        if (!canInteract() || selectedAction()?.code !== action.code) return;
+        setStagedOptionCode(code);
+        render();
+      });
+      return;
+    }
+    const buttons = entries.map((entry) => {
+      const code = String(entry.code ?? "");
+      const original = entry.choice_detail?.kind === "trait" && entry.choice_detail.description;
       return `<button type="button" class="board-alert-choice ${chosen === code ? "is-selected" : ""}"
-        data-option-code="${escapeStatusMarkup(code)}" ${disabled ? "disabled" : ""}>${escapeStatusMarkup(String(entry.label || code))}</button>`;
+        data-option-code="${escapeStatusMarkup(code)}" aria-pressed="${chosen === code}"
+        aria-disabled="${Boolean(entry.disabled)}">${escapeStatusMarkup(String(entry.label || code))}${
+          original ? `<small class="trait-option-text">${escapeStatusMarkup(original)}</small>` : ""}</button>`;
     }).join("");
-    showBoardHint(actionTitle(action), selection.prompt || "选择效果后点击完成选择。", buttons);
+    let controls = buttons;
+    if (usesTargetOptions(action)) {
+      const target = unitById(stagedOptionTargetId(action));
+      const ready = entries.some(entry => !entry.disabled && String(entry.code) === chosen);
+      const hint = !target ? "点击高亮单位" : !entries.length ? "请更换目标"
+        : ready ? "点击「完成选择」确认" : "请选择一项";
+      const title = target ? target.name : actionTitle(action);
+      controls = `<div class="board-target-options">
+        <div role="status"><strong>${escapeStatusMarkup(title)}</strong> · ${hint}</div>
+        ${buttons ? `<div class="board-target-options__list">${buttons}</div>` : ""}
+      </div>`;
+    }
+    showBoardHint(actionTitle(action), selection.prompt || "选择效果后点击完成选择。", controls);
     return;
   }
 
@@ -364,17 +533,6 @@ function renderBoardAlert() {
     const hint = statCellSelection(action).prompt
       || `先选择要吸取的能力值，再选择 ${required} 个新增占格。当前已选 ${chosenCells.length} 个新增格。`;
     showBoardHint(actionTitle(action), hint, statButtons);
-    return;
-  }
-
-  if (action && bodyDirectionSelection(action)) {
-    const chosenCells = stagedBodyCells(action);
-    const direction = stagedBodyDirection(action);
-    const directionButtons = (bodyDirectionSelection(action).directions || []).map((entry) => {
-      const selected = direction && Number(entry.dx) === direction.dx && Number(entry.dy) === direction.dy;
-      return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}" data-direction-dx="${entry.dx}" data-direction-dy="${entry.dy}">${entry.label}</button>`;
-    }).join("");
-    showBoardHint(actionTitle(action), `点击岩神身体格选择要发射的部分，然后选择方向。当前已选 ${chosenCells.length} 格；再次点击已选身体格可取消。`, directionButtons);
     return;
   }
 
@@ -412,11 +570,12 @@ function renderBoardAlert() {
       if (choiceCode) {
         showBoardHint(actionTitle(action), canComplete ? "点击完成选择，确认落点。" : selection.cell_prompt,
           `<button type="button" class="board-alert-choice" data-edit-allocation>${escapeStatusMarkup(choiceLabel)} · 重分配</button>`);
-        $("board-alert")?.querySelector("[data-edit-allocation]")?.addEventListener("click", () => {
+        const edit = $("board-alert")?.querySelector("[data-edit-allocation]");
+        if (edit) edit.onclick = () => {
           setStagedPatternChoice("");
           state.stagedPayload = { ...state.stagedPayload, allocationDraft: choiceCode.split(",").map(Number) };
           render();
-        });
+        };
         return;
       }
       showAllocation($("board-alert"), selection.allocation, {
@@ -453,62 +612,18 @@ function renderBoardAlert() {
       return;
     }
     if (!choiceCode) {
-      showBoardHint(actionTitle(action), choicePatternSelection(action).choice_prompt || "先选择这次的 n，再逐格点击要覆盖的区域。", choiceButtons);
+      showBoardHint(actionTitle(action), choicePatternSelection(action).choice_prompt || "先选择施放方式，再在棋盘上选取范围。", choiceButtons);
       return;
     }
     if (!chosenCells.length) {
-      showBoardHint(actionTitle(action), `已选择 ${choiceLabel}。${choicePatternSelection(action).cell_prompt || "现在请逐格点击对应的合法区域；若已选满，可以直接点“完成选择”。"}`, choiceButtons);
+      showBoardHint(actionTitle(action), `已选择 ${choiceLabel}。${choicePatternSelection(action).cell_prompt || "点选或拖动选择范围，再确认施放。"}`, choiceButtons);
       return;
     }
     showBoardHint(
       actionTitle(action),
-      `已选择 ${choiceLabel}，并选中 ${chosenCells.length} 格。${canComplete ? "当前已经可以点击“完成选择”结算；若还想扩大到同一合法区域，可继续点蓝色高亮格子。" : "请继续点击蓝色高亮的剩余格子。"} 点击已选格子可撤回该格。`,
+      `${choiceLabel} · 已选 ${chosenCells.length} 格。${canComplete ? "检查金色范围后即可确认。" : "继续点选或拖过蓝色格。"}`,
       choiceButtons,
     );
-    return;
-  }
-
-  if (action && unitDirectionSelection(action)) {
-    const targetId = stagedUnitDirectionTargetId(action);
-    const direction = stagedUnitDirection(action);
-    const buttons = (unitDirectionSelection(action).directions || []).map((entry) => {
-      const selected = direction && direction.dx === Number(entry.dx) && direction.dy === Number(entry.dy);
-      return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}" data-unit-direction-dx="${entry.dx}" data-unit-direction-dy="${entry.dy}">${entry.label || `${entry.dx},${entry.dy}`}</button>`;
-    }).join("");
-    showBoardHint(actionTitle(action), targetId ? "已选目标。请选择推动方向，再点“完成选择”。" : "请先点击要推动的近战目标，再选方向。", buttons);
-    return;
-  }
-
-  if (action && directionOnlySelection(action)) {
-    const direction = stagedDirectionOnly(action);
-    const buttons = (directionOnlySelection(action).directions || []).map((entry) => {
-      const selected = direction && direction.dx === Number(entry.dx) && direction.dy === Number(entry.dy);
-      return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}" data-direction-only-dx="${entry.dx}" data-direction-only-dy="${entry.dy}">${entry.label || `${entry.dx},${entry.dy}`}</button>`;
-    }).join("");
-    showBoardHint(actionTitle(action), directionOnlySelection(action).prompt || "选择方向，再点“完成选择”。", buttons);
-    return;
-  }
-
-  if (action && cellDirectionSelection(action)) {
-    const cell = stagedCellDirectionCell(action);
-    const direction = stagedCellDirection(action);
-    const directionCode = stagedCellDirectionCode(action);
-    const buttons = cellDirectionOptions(action, cell).map((entry) => {
-      if (entry.code) {
-        if (!cell) return "";
-        const selected = entry.code === directionCode;
-        return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}"
-          data-cell-direction-code="${escapeStatusMarkup(entry.code)}" aria-pressed="${selected}">${escapeStatusMarkup(entry.label || entry.code)}</button>`;
-      }
-      const selected = direction && direction.dx === Number(entry.dx) && direction.dy === Number(entry.dy);
-      return `<button type="button" class="board-alert-choice ${selected ? "is-selected" : ""}" data-cell-direction-dx="${entry.dx}" data-cell-direction-dy="${entry.dy}">${entry.label || `${entry.dx},${entry.dy}`}</button>`;
-    }).join("");
-    let hint = cell ? "已选落点。请选择攻击方向，再点“完成选择”。" : "请先点击直线位移的合法落点，再选攻击方向。";
-    if (cellDirectionOptions(action, cell).some((entry) => entry.code)) {
-      hint = cell ? (directionCode ? "已选落点和方向。点击“完成选择”施放。" : "已选落点。请选择攻击方向。")
-        : (cellDirectionSelection(action).prompt || "请先点击合法落点，再选攻击方向。");
-    }
-    showBoardHint(actionTitle(action), hint, `${paymentButtons}${buttons}`);
     return;
   }
 
@@ -516,19 +631,22 @@ function renderBoardAlert() {
     const chosenCells = stagedPatternCells(action);
     const canComplete = patternSelectionCanComplete(action, chosenCells);
     if (!chosenCells.length) {
-      showBoardHint(actionTitle(action), "请依次点击要覆盖的格子；若贴着边界导致剩余格子本应落在棋盘外，可以直接点“完成选择”，也可以随时取消。", paymentButtons);
+      showBoardHint(actionTitle(action), "点选或拖过高亮格。出现方向键时，可直接调整覆盖范围。", paymentButtons);
       return;
     }
     showBoardHint(
       actionTitle(action),
-      `已选 ${chosenCells.length} 格。${canComplete ? "当前已经可以点击“完成选择”结算；若还想扩大到同一合法区域，可继续点蓝色高亮格子。" : "请继续点击蓝色高亮的剩余格子。"} 点击已选格子可撤回该格。`,
+      `已选 ${chosenCells.length} 格。${canComplete ? "检查金色范围后即可确认。" : "继续点选或拖过蓝色格。"}`,
       paymentButtons,
     );
     return;
   }
 
   if (action && actionNeedsTarget(action)) {
-    showBoardHint(actionTitle(action), "请点击棋盘上蓝色高亮的可选目标或范围。");
+    const guide = attackGuide(action);
+    showBoardHint(actionTitle(action), guide
+      ? "淡色为射程，亮框为可选目标。" + (action.preview.target_unit_ids?.length ? "" : "当前没有可选目标。")
+      : "请点击棋盘上蓝色高亮的可选目标或范围。");
     if (action.kind === "attack" && !action.preview?.cell_targeted_attack) {
       $("board-alert")?.classList.add("has-attack-tip");
     }
@@ -756,13 +874,13 @@ function playArmyMarchIfNeeded() {
     state.armyMarch.tick += 1;
     applyArmyMarchFrame(traces, state.armyMarch.tick);
     if (state.armyMarch.tick < maxLen - 1) {
-      ui.armyMarchTimer = window.setTimeout(step, 110);
+      ui.armyMarchTimer = window.setTimeout(step, globalThis.WujiangBattleFeedback?.duration?.(110) ?? 110);
     } else {
       ui.armyMarchTimer = 0;
       flushPendingArmyVfx();
     }
   };
-  ui.armyMarchTimer = window.setTimeout(step, 110);
+  ui.armyMarchTimer = window.setTimeout(step, globalThis.WujiangBattleFeedback?.duration?.(110) ?? 110);
 }
 
 function sideTone(playerId) {
@@ -772,18 +890,50 @@ function sideTone(playerId) {
   return Number(playerId) === Number(viewer) ? "is-friendly" : "is-hostile";
 }
 
+// Keep the actual hit targets between polls, even if the server sent fresh
+// objects. Markers, placements and army marches manage their own child nodes.
+const paintedBoards = new WeakMap();
+const paintedPieces = new WeakMap();
+const paintedFields = new WeakMap();
+
+function boardCells(board, width, height, reusable) {
+  const key = JSON.stringify([state.room?.room_id, state.room?.match_id,
+    state.room?.viewer_player_id, state.replayMode, width, height]);
+  const last = paintedBoards.get(board);
+  if (reusable && last?.key === key && board.childElementCount === width * height) {
+    return last.cells;
+  }
+  board.innerHTML = "";
+  const cells = [];
+  if (reusable) paintedBoards.set(board, {key, cells});
+  else paintedBoards.delete(board);
+  return cells;
+}
+
 export function renderBoard() {
+  renderChainResponse({canCommand:viewerMustCommand, describe:actionPresentation, pick:onActionClick,
+    inspect:bindReactionReader,
+    prompt:chainQueuedActionPrompt, detailOptions:unitDetailOptions});
+  renderTurnBar();
+  if (holdingBoardChoice()) {
+    applyBoardCamera();
+    return;
+  }
+  placeMovePanel = null;
   const board = $("board");
   const piecesLayer = $("board-pieces");
   const focused = document.activeElement;
   const restoreCell = focused?.matches?.(".cell:focus-visible") && board.contains(focused)
-    && selectedAction()?.kind === "attack" ? focused.dataset : null;
-  board.innerHTML = "";
+    && (selectedAction()?.kind === "attack" || board.classList.contains("is-large-move")) ? focused.dataset : null;
+  board.classList.remove("is-large-move");
   if (piecesLayer) piecesLayer.innerHTML = "";
   const preview = currentPreview();
-  const selected = inspectedUnit();
+  const move = preview.largeMove && viewerMustCommand(preview.largeMove.unit) ? preview.largeMove : null;
+  const selected = state.selectedActionCode || isChainMode() ? selectedUnit() : inspectedUnit();
 
   if (!state.battle) {
+    board.innerHTML = "";
+    paintedBoards.delete(board);
     board.classList.remove("is-large-board");
     board.style.width = "";
     board.style.minWidth = "";
@@ -816,65 +966,155 @@ export function renderBoard() {
   const chainSource = unitById(chain?.queued_action?.actor_id || "");
   const chainReactor = unitById(chain?.current_unit_id || "");
   const fieldCellMap = fieldEffectsByCell();
-  const activeAction = hoveredAction();
+  // Only collapse a single shared effect covering the entire board. Two
+  // effects with the same abbreviation need not have the same source.
+  const wholeField = fieldCellMap.get("0,0")?.[0];
+  board.classList.toggle("has-uniform-field", Boolean(wholeField)
+    && fieldCellMap.size === state.battle.board.width * state.battle.board.height
+    && Array.from(fieldCellMap.values()).every(items => items.length === 1 && items[0] === wholeField));
+  const activeAction = selectedAction();
+  const guide = activeAction && attackGuide(activeAction);
   const bodySelectionActive = Boolean(preview.placement || bodyDirectionSelection(activeAction));
   const routeSteps = new Map(preview.placement?.path.map((pos, index) => [positionKey(pos), index + 1]));
   const aiPreviewCells = Array.isArray(state.aiPreview?.cells)
     ? state.aiPreview.cells.slice(0, Math.max(0, Number(state.aiPreview.visibleCount || 0)))
     : [];
   const aiPreviewKeys = positionsToSet(aiPreviewCells);
-  const aiCurrentKey = aiPreviewCells.length ? positionKey(aiPreviewCells[aiPreviewCells.length - 1]) : "";
-  const placementSize = Number(selectedAction()?.preview?.placement_size || 1);
-  const shipFootprint = selectedAction()?.preview?.ship_footprint;
+  const aiCurrentKey = aiPreviewCells.length && state.aiPreview.type === "move"
+    ? positionKey(aiPreviewCells[aiPreviewCells.length - 1]) : "";
+  const placementSize = Number(activeAction?.preview?.placement_size || 1);
+  const shipFootprint = activeAction?.preview?.ship_footprint;
   const placementWidth = Number(shipFootprint?.width || placementSize);
   const placementHeight = Number(shipFootprint?.height || placementSize);
   const boardWidth = state.battle.board.width;
-  const cellAt = [];
+  const cellAt = boardCells(board, boardWidth, state.battle.board.height,
+    piecesLayer && placementWidth <= 1 && placementHeight <= 1 && !preview.placement && !preview.growth && !move
+      && !state.battle.army?.move_traces?.length);
+  const stalePieces = new Set();
+  const units = boardUnits();
+  // Index the displayed footprint (including the origin of step prompts)
+  // once per frame. The full occupant resolver is still used for overlaps.
+  const occupants = new Map();
+  const selectedCells = positionsToSet(unitOccupiedCells(selected));
+  const sourceCells = positionsToSet(unitOccupiedCells(chainSource));
+  const reactorCells = positionsToSet(unitOccupiedCells(chainReactor));
+  const walls = new Set();
+  const rocks = new Set();
+  const terrain = state.battle.board.terrain;
+  for (const item of Array.isArray(terrain) ? terrain : []) {
+    const key = `${Number(item.x)},${Number(item.y)}`;
+    if (item.kind === "wall") walls.add(key);
+    if (item.kind === "big_rock") rocks.add(key);
+  }
+  const carriers = new Map();
+  const attachments = new Map();
+  for (const unit of units) {
+    for (const cell of unitOccupiedCells(unit)) {
+      const key = positionKey(cell);
+      if (!occupants.has(key)) occupants.set(key, []);
+      const group = occupants.get(key);
+      if (group[group.length - 1] !== unit) group.push(unit);
+    }
+    const host = attachmentHost(unit, units);
+    if (!host) continue;
+    carriers.set(unit.id, host);
+    if (!attachments.has(host.id)) attachments.set(host.id, []);
+    attachments.get(host.id).push(unit.id);
+  }
+  // Layer visible bodies even in older snapshots with a missing riding link.
+  const upperUnits = new Set();
 
   for (let y = 0; y < state.battle.board.height; y += 1) {
     for (let x = 0; x < state.battle.board.width; x += 1) {
-      const cell = document.createElement("button");
-      cell.className = "cell";
-      cell.type = "button";
-      cell.dataset.x = x;
-      cell.dataset.y = y;
-      cell.style.gridColumn = String(x + 1);
-      cell.style.gridRow = String(y + 1);
-      cell.disabled = false;
-
-      const unitsHere = boardUnits().filter(
-        (unit) => unit.position && unitOccupiedCells(unit).some((cellPosition) => cellPosition.x === x && cellPosition.y === y),
-      );
-      const occupant = activeOccupantAt(x, y) || unitsHere.find((unit) => !unit.banished) || unitsHere[0] || null;
-      const ghostUnits = unitsHere.filter((unit) => unit.banished);
-
       const key = `${x},${y}`;
-      const terrain = Array.isArray(state.battle?.board?.terrain) ? state.battle.board.terrain : [];
-      const isWall = terrain.some((item) => Number(item.x) === x && Number(item.y) === y && item.kind === "wall");
-      const isBigRock = terrain.some((item) => Number(item.x) === x && Number(item.y) === y && item.kind === "big_rock");
+      const index = y * boardWidth + x;
+      const unitsHere = occupants.get(key) || [];
+      const occupant = unitsHere.length > 1
+        ? activeOccupantAt(x, y) || unitsHere.find(unit => !unit.banished) || unitsHere[0]
+        : unitsHere[0];
+      const ghostUnits = unitsHere.filter(unit => unit.banished);
+      if (unitsHere.length > 1) {
+        const visible = unitsHere.filter(u => !u.banished && !u.standable_terrain);
+        const big = visible.filter(unitHasLargeFootprint);
+        if (big.length && big.length < visible.length) {
+          for (const u of visible) if (!big.includes(u)) upperUnits.add(u.id);
+        }
+      }
+      const isBigRock = rocks.has(key);
       const cellEffects = fieldCellMap.get(key) || [];
-      if (isWall) cell.classList.add("is-terrain-wall");
-      if (isBigRock) cell.classList.add("is-terrain-big-rock");
-      if (preview.cellKeys.has(key)) cell.classList.add("is-preview");
-      if (preview.secondaryCellKeys.has(key)) cell.classList.add("is-secondary");
-      if (preview.destinationCellKeys?.has(key)) cell.classList.add("is-footprint-destination");
-      if (occupant && preview.targetIds.has(occupant.id)) cell.classList.add("is-target");
-      if (unitOccupiedCells(selected).some((cellPosition) => cellPosition.x === x && cellPosition.y === y)) cell.classList.add("is-selected");
-      if (unitOccupiedCells(chainSource).some((cellPosition) => cellPosition.x === x && cellPosition.y === y)) cell.classList.add("is-chain-source");
-      if (unitOccupiedCells(chainReactor).some((cellPosition) => cellPosition.x === x && cellPosition.y === y)) cell.classList.add("is-chain-reactor");
-      if (aiPreviewKeys.has(key)) cell.classList.add("is-ai-preview");
-      if (aiCurrentKey && aiCurrentKey === key) cell.classList.add("is-ai-current");
-      if (cellEffects.length) cell.classList.add("has-field-effect");
+      const fieldKey = cellEffects.length && JSON.stringify(cellEffects.map(effect =>
+        [fieldEffectMarker(effect), effect.name, effect.description, effect.duration]));
+      let cell = cellAt[index];
+      const classes = ["cell"];
+      if (!cell) {
+        cell = cellAt[index] = document.createElement("button");
+        cell.type = "button";
+        cell.dataset.x = x;
+        cell.dataset.y = y;
+        cell.style.gridColumn = String(x + 1);
+        cell.style.gridRow = String(y + 1);
+        board.append(cell);
+      } else if (cell.childElementCount) {
+        const fields = fieldKey && paintedFields.get(cell.firstElementChild) === fieldKey;
+        const token = unitsHere.length === 1 && !ghostUnits.length && paintedPieces.has(cell.lastElementChild);
+        if ((fieldKey && !fields) || cell.childElementCount !== Number(fields) + Number(token)) {
+          cell.replaceChildren();
+        } else if (token) {
+          stalePieces.add(cell.lastElementChild);
+          classes.push("has-unit");
+        }
+      }
+      if (walls.has(key)) classes.push("is-terrain-wall");
+      if (isBigRock) classes.push("is-terrain-big-rock");
+      if (preview.cellKeys.has(key)) classes.push("is-preview");
+      if (preview.moveRoutes?.has(key)) classes.push("is-move-stop");
+      if (preview.secondaryCellKeys.has(key)) classes.push("is-secondary");
+      if (!move && preview.destinationCellKeys?.has(key)) classes.push("is-footprint-destination");
+      const cellTarget = unitsHere.length > 1 && preview.targetIds.size
+        ? skillTargetAtCell(activeAction, preview.targetIds, occupant, unitsHere) : occupant;
+      const isTarget = cellTarget && preview.targetIds.has(cellTarget.id) && (!guide || preview.cellKeys.has(key));
+      if (guide && isTarget) classes.push("is-attack-target");
+      else if (guide && withinAttackGuide(guide, x, y)) classes.push("is-attack-reach");
+      if (isTarget) classes.push("is-target");
+      if (selectedCells.has(key)) classes.push("is-selected");
+      if (sourceCells.has(key)) classes.push("is-chain-source");
+      if (reactorCells.has(key)) classes.push("is-chain-reactor");
+      if (cellEffects.length) classes.push("has-field-effect");
+      // Leave a readable label at the start of each zone and on empty
+      // squares. A repeated long label would cover the unit's name.
+      if (occupant && cellEffects.length === 1) {
+        const label = fieldEffectMarker(cellEffects[0]);
+        if (label.length > 1 && [`${x-1},${y}`, `${x},${y-1}`].some(neighbor => {
+          const first = fieldCellMap.get(neighbor)?.[0];
+          return first && fieldEffectMarker(first) === label;
+        })) classes.push("is-repeated-field");
+      }
       const cellLabels = [`第 ${y + 1} 行，第 ${x + 1} 列`];
+      if (aiPreviewKeys.has(key)) {
+        classes.push("is-ai-preview");
+        if (cell.dataset.aiPreview !== state.aiPreview.type) cell.dataset.aiPreview = state.aiPreview.type;
+        if (aiCurrentKey === key) classes.push("is-ai-current");
+        cellLabels.push("AI 预览 " + state.aiPreview.name);
+      } else if (cell.dataset.aiPreview) delete cell.dataset.aiPreview;
       if (occupant) {
         const label = state.room ? battleSeatLabel(occupant.player_id, occupant) : `队伍 ${occupant.player_id}`;
         cellLabels.push(`${occupant.name}，${label}`);
+        for (const attached of unitsHere) {
+          if (carriers.get(attached.id) === occupant) cellLabels.push("附身者 " + attached.name);
+        }
       } else cellLabels.push("空格");
       if (preview.cellKeys.has(key)) cellLabels.push("可选范围");
+      const route = preview.moveRoutes?.get(key);
+      if (route) cellLabels.push(`自动寻路，共 ${route.path.length} 步，消耗 ${route.cost} 移动力`);
+      const expansion = preview.growth?.cells.get(key);
+      if (expansion) {
+        cellLabels.push("向" + expansion.choices.map(c => c.heading.name).join("或") + "扩展");
+        classes.push("is-growth-option");
+      }
       if (preview.placement) {
         const entries = preview.placement.cells.get(key);
         if (entries) {
-          cell.classList.add("is-placement-option");
+          classes.push("is-placement-option");
           const labels = entries.map(entry => entry.label || (entry.unitId && unitById(entry.unitId)?.name)).filter(Boolean);
           if (labels.length) {
             cell.title = labels.join("、");
@@ -889,28 +1129,29 @@ export function renderBoard() {
       if ((placementWidth > 1 || placementHeight > 1) && preview.cellKeys.has(key)) {
         cellLabels.push(`落点将占用 ${placementWidth}×${placementHeight} 格`);
       }
-      if (occupant && preview.targetIds.has(occupant.id)) cellLabels.push("可选目标");
-      if (unitOccupiedCells(selected).some((cellPosition) => cellPosition.x === x && cellPosition.y === y)) cellLabels.push("当前选择");
-      if (cellEffects.length) cellLabels.push(`战场状态：${cellEffects.map((effect) => effect.name).join("、")}`);
+      if (isTarget) cellLabels.push(cellTarget === occupant ? "可选目标" : "可选目标 " + cellTarget.name);
+      if (selectedCells.has(key)) cellLabels.push("当前选择");
+      if (cellEffects.length) cellLabels.push("战场状态：" + cellEffects.map(effect =>
+        [effect.name, effect.description].filter(Boolean).join("，")).join("；"));
       if (isBigRock) cellLabels.push("大石头地形");
-      cell.setAttribute?.("aria-label", cellLabels.join("；"));
-      if (typeof cell.setAttribute !== "function") cell.ariaLabel = cellLabels.join("；");
+      const label = cellLabels.join("；");
+      if (cell.getAttribute?.("aria-label") !== label) cell.setAttribute?.("aria-label", label);
+      if (typeof cell.setAttribute !== "function") cell.ariaLabel = label;
 
-      if (cellEffects.length) {
+      if (fieldKey && !cell.firstElementChild) {
         const markerStack = document.createElement("div");
         markerStack.className = "cell-effects";
-        cellEffects.forEach((effect) => {
-          const marker = document.createElement("span");
-          marker.className = "cell-effect-tag";
-          marker.textContent = fieldEffectMarker(effect);
-          marker.title = effect.description ? `${effect.name}:${effect.description}` : effect.name;
-          markerStack.append(marker);
-        });
+        paintedFields.set(markerStack, fieldKey);
+        const marker = document.createElement("span");
+        marker.className = "cell-effect-tag";
+        marker.textContent = fieldEffectMarker(cellEffects[0]);
+        if (cellEffects.length > 1) marker.textContent += "+" + (cellEffects.length - 1);
+        markerStack.append(marker);
         cell.append(markerStack);
       }
 
       if (ghostUnits.length) {
-        cell.classList.add("has-ghost");
+        classes.push("has-ghost");
         const ghostStack = document.createElement("div");
         ghostStack.className = "ghost-stack";
         ghostUnits.forEach((ghostUnit) => {
@@ -922,8 +1163,8 @@ export function renderBoard() {
         cell.append(ghostStack);
       }
 
-      cellAt[y * boardWidth + x] = cell;
-      board.append(cell);
+      const className = classes.join(" ");
+      if (cell.className !== className) cell.className = className;
     }
   }
 
@@ -951,7 +1192,7 @@ export function renderBoard() {
   }
 
   const marchTraces = ensureArmyMarchPlayback();
-  boardUnits()
+  units
     .filter((unit) => unit.position && !unit.banished)
     .sort((left, right) => {
       const layerGap = boardPieceZIndex(left) - boardPieceZIndex(right);
@@ -964,7 +1205,11 @@ export function renderBoard() {
       const occupied = unitOccupiedCells(unit);
       const largeFootprint = unitHasLargeFootprint(unit);
       const mountedRider = Boolean(unit.mounted_on_unit_id);
-      const riddenMount = Boolean(unit.ridden_by_unit_id || unit.ridden_by_unit_ids?.length);
+      const riddenMount = (unit.ridden_by_unit_id || unit.ridden_by_unit_ids?.length)
+        && units.some(other => other.position && !other.banished && other.mounted_on_unit_id === unit.id);
+      const carrier = carriers.get(unit.id);
+      const upper = !carrier && upperUnits.has(unit.id);
+      const freeCell = largeFootprint && sharedBodyCell(unit, units);
       const marchCell = armyMarchCellForUnit(unit, marchTraces);
       const placeX = marchCell ? Number(marchCell.x) : bounds.minX;
       const placeY = marchCell ? Number(marchCell.y) : bounds.minY;
@@ -984,69 +1229,113 @@ export function renderBoard() {
         `
         : "";
       const kind = soldierKindOf(unit);
-      const standingOnTerrain = !largeFootprint && unitsAtCell(placeX, placeY).some(
-        (other) => other.id !== unit.id && other.standable_terrain,
+      const standingOnTerrain = !largeFootprint && occupants.get(`${placeX},${placeY}`)?.some(
+        (other) => !other.banished && other.id !== unit.id && other.standable_terrain,
       );
-      const piece = document.createElement("div");
-      piece.className = [
+      const independent = mountedRider || upper || standingOnTerrain || Boolean(carrier);
+      const attachedTarget = carrier && preview.targetIds.has(unit.id);
+      const passThrough = carrier && state.selectedActionCode && !attachedTarget;
+      const pieceClasses = [
         "piece",
         "board-piece",
         `player-${unit.player_id}`,
         sideTone(unit.player_id),
         largeFootprint ? "is-footprint" : "",
         mountedRider ? "is-mounted-rider" : "",
+        upper ? "is-shared-occupant" : "",
+        carrier ? "is-attached-unit" : "",
+        attachments.has(unit.id) ? "has-attachment" : "",
+        attachedTarget ? "is-attachment-target" : "",
+        passThrough ? "is-attachment-pass" : "",
+        freeCell ? "has-shared-cell" : "",
         standingOnTerrain ? "is-terrain-occupant" : "",
         isStealthed ? "is-stealthed" : "",
         kind ? "is-soldier" : "is-hero",
         kind === "arrow_tower" ? "is-structure is-arrow-tower" : "",
         kind === "cannon" ? "is-siege-engine is-cannon" : "",
         kind === "cannon" && siegeReloadState(unit) === "ready" ? "is-loaded" : "",
+        state.room?.team_ids?.length ? `team-${unit.player_id}` : "",
       ].filter(Boolean).join(" ");
-      piece.dataset.unitId = unit.id;
-      if (state.room?.team_ids?.length) {
-        piece.classList.add(`team-${unit.player_id}`);
-        if (state.room.seat_count > 2 || unit.player_id > 2) {
-          piece.dataset.teamMark = battleTeamLabel(unit.player_id)[0];
-        }
-      }
-      if (mountedRider || standingOnTerrain) {
-        piece.title = `${mountedRider ? "骑手：" : ""}${unit.name}（点击选择）`;
-        piece.setAttribute?.("role", "button");
-        piece.setAttribute?.("aria-label", `选择${mountedRider ? "骑手 " : ""}${unit.name}`);
-        piece.tabIndex = 0;
-        piece.addEventListener("pointerenter", (event) => {
-          state.hoveredUnitId = unit.id;
-          state.hoverPointer = { x: event.clientX, y: event.clientY };
-          renderHoverCard();
-        });
-        piece.addEventListener("pointerleave", () => {
-          state.hoveredUnitId = "";
-          state.hoverPointer = null;
-          renderHoverCard();
-        });
-      }
-      piece.dataset.footprintWidth = String(bounds.width);
-      piece.dataset.footprintHeight = String(bounds.height);
-      if (unit.position || marchCell) {
-        piece.dataset.x = String(placeX);
-        piece.dataset.y = String(placeY);
-      }
-      piece.style.zIndex = String(boardPieceZIndex(unit));
-      piece.style.setProperty("--hp-angle", `${hpRatio(unit) * 360}deg`);
-      const hideMana = Boolean(kind);
-      const face = pieceCoreMarkup(unit);
-      piece.innerHTML = `
+
+      const teamMark = state.room?.team_ids?.length && (state.room.seat_count > 2 || unit.player_id > 2)
+        ? battleTeamLabel(unit.player_id)[0] : "";
+      const hp = hpRatio(unit);
+      const z = carrier ? 8 : upper ? 7 : boardPieceZIndex(unit);
+      const hideMana = carrier || Boolean(kind) || (freeCell && !unit.mana && !unit.max_mana);
+      const face = carrier
+        ? '<b>附</b><span class="attachment-name">' + escapeStatusMarkup(unit.name.split("。").pop()) + '</span>'
+        : pieceCoreMarkup(unit);
+      const content = `
         ${footprintCellsMarkup}
         <div class="piece-ring ${isStealthed ? "is-stealthed" : ""}">
-          ${kind ? `<div class="piece-core">${face}</div>` : face}
+          ${kind && !carrier ? `<div class="piece-core">${face}</div>` : face}
         </div>
         ${hideMana ? "" : `
         <div class="${manaDisplayClass(unit)}" aria-label="魔力 ${trimNumber(unit.mana)} / ${unit.unbounded_mana ? "无上限" : trimNumber(unit.max_mana || unit.base_stats?.mana || unit.stats?.max_mana || unit.stats?.mana || unit.mana)} ">
           ${manaPipsMarkup(unit)}
         </div>`}
       `;
-      const host = !largeFootprint && !mountedRider && !standingOnTerrain ? cellAt[placeY * boardWidth + placeX] : null;
+      const host = !largeFootprint && !independent ? cellAt[placeY * boardWidth + placeX] : null;
+      // Keep transient ring animations alive across equal network snapshots.
+      // Shared bodies and march overlays still rebuild with their live handlers.
+      const previous = host?.lastElementChild;
+      const prior = stalePieces.has(previous) && paintedPieces.get(previous);
+      if (prior && prior.id === unit.id && prior.pieceClasses === pieceClasses && prior.teamMark === teamMark
+          && prior.z === z && prior.content === content && prior.hp === hp && !riddenMount) {
+        stalePieces.delete(previous);
+        return;
+      }
+      const piece = document.createElement("div");
+      piece.className = pieceClasses;
+      piece.dataset.unitId = unit.id;
+      if (teamMark) piece.dataset.teamMark = teamMark;
+      if (carrier) {
+        const siblings = attachments.get(carrier.id);
+        piece.dataset.carrierId = carrier.id;
+        piece.style.setProperty("--attach-count", String(siblings.length));
+        piece.style.setProperty("--attach-slot", String(siblings.indexOf(unit.id)));
+        piece.style.setProperty("--attach-hp", hpRatio(unit) * 100 + "%");
+      }
+      if (independent && !passThrough) {
+        const role = carrier ? "附身者 " : mountedRider ? "骑手 " : "";
+        piece.title = carrier ? `${unit.name} 附在 ${carrier.name} 身上` : `${mountedRider ? "骑手：" : ""}${unit.name}（点击选择）`;
+        piece.setAttribute?.("role", "button");
+        piece.setAttribute?.("aria-label", `选择${role}${unit.name}`);
+        piece.tabIndex = 0;
+        piece.addEventListener("pointerenter", (event) => {
+          // A finger can cross a rider while painting a range. Only the
+          // deliberate long-press gesture should inspect it in this case.
+          if (event.pointerType === "touch" && state.selectedActionCode) return;
+          setBoardHover(piece, { x: event.clientX, y: event.clientY });
+          renderHoverCard();
+        });
+        piece.addEventListener("pointerleave", (event) => {
+          if (event.pointerType === "touch" && state.selectedActionCode) return;
+          setBoardHover(null);
+          renderHoverCard();
+        });
+      }
+      piece.dataset.footprintWidth = String(bounds.width);
+      piece.dataset.footprintHeight = String(bounds.height);
+      if (unit.position || marchCell) {
+        // The top-left corner of a scattered footprint can be empty.
+        const hitCell = !marchCell && freeCell && occupied.length < bounds.width * bounds.height
+          ? freeCell : null;
+        piece.dataset.x = String(hitCell?.x ?? placeX);
+        piece.dataset.y = String(hitCell?.y ?? placeY);
+      }
+      piece.style.zIndex = String(z);
+      if (freeCell) {
+        // Only move the name and health ring, never the footprint or input cell.
+        piece.style.setProperty("--body-cols", String(bounds.width));
+        piece.style.setProperty("--body-rows", String(bounds.height));
+        piece.style.setProperty("--face-col", String(freeCell.x - bounds.minX + 1));
+        piece.style.setProperty("--face-row", String(freeCell.y - bounds.minY + 1));
+      }
+      piece.style.setProperty("--hp-angle", `${hp * 360}deg`);
+      piece.innerHTML = content;
       if (host) {
+        paintedPieces.set(piece, {id:unit.id, pieceClasses, teamMark, z, content, hp});
         piece.classList.add("is-in-cell");
         host.classList.add("has-unit");
         host.append(piece);
@@ -1063,8 +1352,8 @@ export function renderBoard() {
         badge.textContent = `坐骑 ${percent}%`;
         badge.title = `${unit.name}：生命 ${trimNumber(unit.hp)} / ${trimNumber(unit.max_hp)}`;
         badge.setAttribute("aria-label", badge.title);
-        // 骑手占上方，血量放在坐骑实际占用的最下排左侧，避开骑手的名字。
-        const corner = occupied.reduce((best, cell) =>
+        // Prefer the mount's free cell, whichever end the rider occupied.
+        const corner = freeCell || occupied.reduce((best, cell) =>
           cell.y > best.y || (cell.y === best.y && cell.x < best.x) ? cell : best, occupied[0] || unit.position);
         badge.style.gridColumn = `${placeX + 1 + (corner.x - bounds.minX)}`;
         badge.style.gridRow = `${placeY + 1 + (corner.y - bounds.minY)}`;
@@ -1072,7 +1361,19 @@ export function renderBoard() {
         (piecesLayer || board).append(badge);
       }
     });
+  for (const node of stalePieces) {
+    const host = node.parentElement;
+    node.remove();
+    if (!paintedPieces.has(host.lastElementChild)) host.classList.remove("has-unit");
+  }
   applyBoardCamera();
+  if (move && piecesLayer) {
+    placeMovePanel = showLargeMove(move, board, piecesLayer, cellAt, boardWidth, () => {
+      if (!canInteract() || !movePathSelection(selectedAction())) return;
+      setStagedMovePath(move.chosen.slice(0, -1));
+      render();
+    });
+  }
   if (restoreCell && canInteract()) {
     cellAt[Number(restoreCell.y) * boardWidth + Number(restoreCell.x)]?.focus({preventScroll: true});
   }
@@ -1093,12 +1394,32 @@ export function renderActionPanel() {
     panel.textContent = state.battle.pending_damage_choice.action_name || "选择格子";
     return;
   }
-  const actions = displayActions();
-  const signature = `${canInteract()}|${state.selectedActionCode || ""}|${state.effectSourceChoiceId || ""}|${actions.map((action) => `${action.code}|${action.available}|${action.description || ""}|${JSON.stringify(action.effect_source_options || [])}`).join("\n")}`;
+  const actor = selectedUnit();
+  const actions = displayActions().filter(action => action.kind !== "chain_skip");
+  const entries = actions.map(action => actionPresentation(action, actor));
+  const reference = actions.some(action => action.kind === "skill") && actor?.raw_skill_text;
+  const blockers = new Map();
+  if (actor && !isChainMode() && !isDamageChoiceMode() && !isRespawnMode() && !isReplayMode()) {
+    for (const action of bundleFor(actor.id)?.actions?.actions || []) {
+      if (action.available || !action.disabled_reason || action.is_attack_variant) continue;
+      if (!blockers.has(action.disabled_reason)) blockers.set(action.disabled_reason, []);
+      blockers.get(action.disabled_reason).push(actionTitle(action) || action.name);
+    }
+  }
+  const signature = JSON.stringify([canInteract(), actor?.id, state.selectedActionCode, state.effectSourceChoiceId,
+    entries, reference, [...blockers], actions.map(action => action.effect_source_options)]);
   if (panel.dataset.viewKey === signature && panel.childElementCount) return;
   const scroll = panel.scrollTop;
   panel.dataset.viewKey = signature;
   panel.innerHTML = "";
+  if (blockers.size) {
+    const blocked = document.createElement("button");
+    blocked.type = "button";
+    blocked.className = "action-blocked";
+    blocked.dataset.inspectStatus = actor.id;
+    blocked.textContent = [...blockers].map(([reason, names]) => names.join("、") + "　" + reason).join("\n") + "\n查看状态来源 ›";
+    panel.append(blocked);
+  }
   if (!actions.length) {
     const empty = document.createElement("div");
     empty.className = "queue-item";
@@ -1107,53 +1428,197 @@ export function renderActionPanel() {
     return;
   }
 
-  actions.forEach((action) => {
+  actions.forEach((action, index) => {
     const btn = document.createElement("button");
-    const payer = action.mana_payer_unit_id && action.mana_payer_unit_id !== selectedUnit()?.id
-      ? unitById(action.mana_payer_unit_id) : null;
-    const manaLabel = `${actionManaLabel(action) || "不费魔"}${payer && action.mana_cost > 0 ? `（由${payer.name}支付）` : ""}`;
+    const entry = entries[index];
     const isSelected = state.selectedActionCode === action.code;
-    const disabled = !canInteract() && action.kind !== "chain_skip";
+    const disabled = !canInteract();
+    btn.type = "button";
     btn.className = `action-list-item ${isSelected ? "is-selected" : ""} ${disabled ? "is-disabled" : ""}`;
     btn.disabled = disabled;
     btn.innerHTML = `
       <div class="action-title">
-        <span>${actionLabel(action)}</span>
-        <span>${actionTimingLabel(action)}</span>
+        <span>${escapeStatusMarkup(entry.name)}</span>
+        ${allowanceMarkup(entry)}
+        <span>${escapeStatusMarkup(entry.timing)}</span>
       </div>
-      <div class="action-meta">${actionTierLabel(action)} · ${manaLabel} · ${actionLimitLabel(action)}</div>
-      <div class="action-desc">${action.description || "无额外说明。"}</div>
+      <div class="action-meta">${escapeStatusMarkup(entry.meta)}</div>
+      ${actionExplanationMarkup(entry)}
     `;
-    btn.addEventListener("pointerenter", (event) => {
-      state.hoveredActionCode = action.code;
-      state.hoverPointer = { x: event.clientX, y: event.clientY };
-      renderHoverCard();
-    });
-    btn.addEventListener("pointermove", (event) => {
-      state.hoveredActionCode = action.code;
-      state.hoverPointer = { x: event.clientX, y: event.clientY };
-      renderHoverCard();
-    });
-    btn.addEventListener("pointerleave", () => {
-      state.hoveredActionCode = "";
-      renderHoverCard();
-    });
-    btn.addEventListener("click", () => {
-      onActionClick(action);
-    });
-    panel.append(btn);
+    bindActionButton(btn, action.code);
+    if (entry.original && entry.supplement) {
+      const group = document.createElement("div");
+      group.className = "action-with-note";
+      const note = document.createElement("details");
+      note.innerHTML = `<summary>实战补充</summary><p>${escapeStatusMarkup(entry.supplement)}</p>`;
+      group.append(btn, note);
+      panel.append(group);
+    } else {
+      panel.append(btn);
+    }
     for (const source of action.effect_source_options || []) {
       const sourceBtn = document.createElement("button");
       const sourceSelected = isSelected && state.effectSourceChoiceId === source.unit_id;
       sourceBtn.type = "button";
       sourceBtn.className = `action-list-item ${sourceSelected ? "is-selected" : ""} ${disabled ? "is-disabled" : ""}`;
       sourceBtn.disabled = disabled;
-      sourceBtn.innerHTML = `<div class="action-title"><span>${actionLabel(action)} · ${source.name}来源</span><span>${actionTimingLabel(action)}</span></div><div class="action-meta">法师支付魔费和次数，使用法师位置与数值</div>`;
-      sourceBtn.addEventListener("click", () => onActionClick(action, source.unit_id));
+      sourceBtn.innerHTML = `<div class="action-title"><span>${escapeStatusMarkup(entry.name)} · ${escapeStatusMarkup(source.name)}来源</span><span>${escapeStatusMarkup(entry.timing)}</span></div><div class="action-meta">${escapeStatusMarkup(entry.meta)}</div><div class="action-desc">法师支付魔费和次数，使用法师位置与数值</div>`;
+      bindActionButton(sourceBtn, action.code, source.unit_id);
       panel.append(sourceBtn);
     }
   });
+  if (reference) {
+    const details = document.createElement("details");
+    details.className = "action-reference";
+    details.innerHTML = `<summary>${escapeStatusMarkup(actor.name)} · 完整技能原文</summary><p>${escapeStatusMarkup(reference)}</p>`;
+    panel.append(details);
+  }
   panel.scrollTop = scroll;
+}
+
+function allowanceMarkup(entry) {
+  return entry.allowance ? `<strong class="action-allowance">${escapeStatusMarkup(entry.allowance)}</strong>` : "";
+}
+
+function actionPresentation(action, actor) {
+  const detail = actionWithSkillDetails(action, actor);
+  const choice = action.kind === "damage_choice" && optionDetail(action, state.battle?.pending_damage_choice);
+  if (choice?.kind === "trait") {
+    return {code:action.code, name:action.name || choice.name, timing:"", cost:"", resources:"", meta:"",
+      original:"", supplement:choice.description, allowance:"", wheelCost:"", remaining:"", hoverMeta:"",
+      traitText:choice.description};
+  }
+  const name = actionTitle(detail) || actionLabel(detail);
+  const timing = actionTimingLabel(detail);
+  const { original, supplement } = actionSkillText(detail);
+  let cost = "";
+  let limit = "";
+  if (detail.kind === "skill") {
+    const payments = skillPaymentOptions(detail);
+    const selected = payments?.find(option => option.code === stagedSkillPaymentCode(detail));
+    if (selected?.label) cost = selected.label;
+    else if (payments?.length || detail.mana_cost_text || detail.mana_cost != null) cost = actionManaLabel(detail);
+    const payer = detail.mana_payer_unit_id && detail.mana_payer_unit_id !== actor?.id
+      ? unitById(detail.mana_payer_unit_id) : null;
+    if (payer && cost && detail.mana_cost > 0) cost += `（由${payer.name}支付）`;
+    if (detail.max_uses_per_turn != null || detail.cooldown_turns || detail.window_total_uses != null) {
+      limit = actionLimitLabel(detail);
+    }
+    if (Number.isFinite(detail.max_uses_per_battle)) {
+      const total = detail.max_uses_per_battle + (detail.additional_battle_uses || 0);
+      const left = Math.max(0, total - (detail.uses_this_battle || 0));
+      limit = [limit, `本场剩余 ${left}/${total} 次`].filter(Boolean).join(" · ");
+    }
+  } else if (detail.kind === "attack") {
+    cost = attackCostText(detail, actor);
+  } else if (detail.kind === "move") {
+    const steps = detail.preview?.selection?.max_steps;
+    if (Number.isFinite(steps)) cost = `最多 ${steps} 格`;
+  }
+  const resources = [cost, limit].filter(Boolean).join(" · ");
+  const meta = [actionTierLabel(detail), resources].filter(Boolean).join(" · ");
+  const allowance = detail.preview?.resource_label
+    || actionAllowance(detail, actor, detail.kind === "attack" ? bundleFor(actor?.id)?.actions?.attacks_left : null);
+  const wheelCost = allowance.endsWith("步")
+    ? (actor?.traits?.some(t => t.name === "以魔代步") ? "1 魔/步" : "可分段") : cost;
+  const uses = detail.kind === "skill" ? skillRemaining(detail) : "";
+  const remaining = [uses, detail.duration_text].filter(Boolean).join(" · ");
+  const hoverMeta = uses ? [actionTierLabel(detail), cost].filter(Boolean).join(" · ") : meta;
+  return { code: action.code, name, timing, cost, resources, meta, original, supplement, allowance, wheelCost, remaining, hoverMeta };
+}
+
+function actionExplanationMarkup({ original, supplement }) {
+  if (original) return `<p class="action-desc"><b>技能原文</b>${escapeStatusMarkup(original)}</p>`;
+  return supplement ? `<p class="action-desc">${escapeStatusMarkup(supplement)}</p>` : "";
+}
+
+function placeActionHover(btn) {
+  const card = $("hover-card");
+  const area = card?.offsetParent?.getBoundingClientRect();
+  if (!area) return;
+  const stage = $("board-stage").getBoundingClientRect();
+  const rail = $("battle-right-rail");
+  const viewport = wheelViewport(stage, rail?.classList.contains("is-open") && rail.getBoundingClientRect());
+  const view = {left:stage.left, top:stage.top,
+    right:stage.left + viewport.width, bottom:stage.top + viewport.height};
+  const wheel = $("action-wheel");
+  const anchor = (btn.closest("#action-wheel, #board-alert, #chain-response") || btn).getBoundingClientRect();
+  const obstacles = [btn.getBoundingClientRect()];
+  for (const node of [wheel, $("surrender-battle"), $("bp-focus"), $("board-alert"), $("chain-response"), $("selection-tools")]) {
+    if (node?.offsetWidth) obstacles.push(node.getBoundingClientRect());
+  }
+  const marks = Array.from($("board").querySelectorAll("[data-aim]"), cell => cell.getBoundingClientRect());
+  // With the wheel next to its unit, the closest tooltip slot can be
+  // directly on the actor. Keep it clear even for skills without an aim.
+  for (const piece of $("board-stage").querySelectorAll(".board-piece")) {
+    const boxes = piece.dataset.unitId === state.selectedUnitId ? obstacles : marks;
+    boxes.push(piece.getBoundingClientRect());
+  }
+  card.classList.toggle("aim-summary", Boolean(btn.closest("#battle-right-rail") && !card.querySelector(".choice-info")));
+  // Keep long text scrollable on a phone, including after the finger lifts.
+  card.style.setProperty("--reader-width", Math.max(100, view.right - view.left - 16) + "px");
+  const sideGap = Math.max(anchor.left - view.left, view.right - anchor.right);
+  const height = sideGap >= card.offsetWidth + 16 ? view.bottom - view.top
+    : Math.max(anchor.top - view.top, view.bottom - anchor.bottom);
+  card.style.setProperty("--reader-height", Math.max(90, Math.min(view.bottom - view.top - 16, height - 18)) + "px");
+  const pos = actionHintPosition(view, anchor, obstacles, marks, card.offsetWidth, card.offsetHeight);
+  card.classList.toggle("reader-scroll", card.scrollHeight > card.clientHeight + 1);
+  card.style.setProperty("--action-hint-left", Math.round(pos.left - area.left) + "px");
+  card.style.setProperty("--action-hint-top", Math.round(pos.top - area.top) + "px");
+}
+
+function bindReactionReader(btn, code) {
+  bindChoiceButton(btn, () => {
+    const action = actionByCode(code);
+    if (!action) return null;
+    const entry = actionPresentation(action, selectedUnit());
+    const shield = shieldChoice(action, selectedUnit());
+    return action.choice_detail || {kind:"skill", name:entry.name, description:shield?.effect || entry.original || entry.supplement,
+      cost:entry.cost, remaining:[entry.remaining, shield?.label].filter(Boolean).join(" · ")};
+  });
+}
+
+function bindChoiceButton(btn, read) {
+  bindReader(btn, {
+    detail: read,
+    show: () => {
+      setBoardHover(null);
+      state.hoveredActionCode = "";
+      renderHoverCard();
+      placeActionHover(btn);
+    },
+    hide:renderHoverCard,
+  });
+}
+
+function bindActionButton(btn, code, sourceId = "") {
+  btn.dataset.actionCode = code;
+  bindReader(btn, {
+    show: () => {
+      setBoardHover(null);
+      state.hoveredActionCode = code;
+      renderHoverCard();
+      placeActionHover(btn);
+      scheduleLessonCoach();
+    },
+    hide: () => {
+      if (state.hoveredActionCode !== code) return;
+      state.hoveredActionCode = "";
+      renderHoverCard();
+      scheduleLessonCoach();
+    },
+  });
+  btn.addEventListener("click", () => {
+    const live = actionByCode(code);
+    // Touch can switch actions without a pointerleave on the last target.
+    // Its old forecast must not reopen over the new skill's options.
+    setBoardHover(null);
+    if (closeActionSwitch() && state.selectedActionCode === code && btn.closest("#action-wheel")) {
+      render();
+      return;
+    }
+    if (live) onActionClick(live, sourceId);
+  });
 }
 
 function previewAffectedUnits(action) {
@@ -1194,15 +1659,22 @@ function previewAffectedUnits(action) {
   ];
   const chosen = candidates.filter(unit => staged.includes(unit.id));
   if (chosen.length) return { legal, affected: `已选 ${chosen.length} 个 · ${names(chosen)}`, target: chosen[0] };
-  const target = !multi && candidates.find(unit => unit.id === state.hoveredUnitId &&
+  const aimId = action.kind === "attack" && state.hoveredBoardCell
+    ? aimedAttackTarget(action, hoveredUnit(), state.hoveredBoardCell)?.id : state.hoveredUnitId;
+  const target = !multi && candidates.find(unit => unit.id === aimId &&
     (!cellKeys.size || unitOccupiedCells(unit).some(cell => cellKeys.has(positionKey(cell)))));
   return { legal, affected: target ? `当前指向 · ${target.name}` : "尚未选定", target };
 }
 
 let forecastHoverId = "";
 
+function forecastHoverKey() {
+  return state.hoveredUnitId && state.hoveredBoardCell
+    ? state.hoveredUnitId + "@" + positionKey(state.hoveredBoardCell) : state.hoveredUnitId;
+}
+
 export function renderActionForecast() {
-  forecastHoverId = state.hoveredUnitId;
+  forecastHoverId = forecastHoverKey();
   const panel = $("action-forecast");
   if (!panel) return;
   const action = selectedAction();
@@ -1218,9 +1690,14 @@ export function renderActionForecast() {
   const variant = action.attackVariants?.find(entry => entry.code === stagedAttackVariantCode(action));
   const attack = action.kind === "attack" ? variant || action : null;
   const info = attack && describeAttack(attack, actor, target, state.battle?.damage_rule);
+  if (state.room?.tutorial?.lesson_id) scheduleLessonCoach();
+  const quote = selectionOutcome(action, actor);
+  if (info && quote?.cost) info.cost = quote.cost;
   paintAttackPreview(info, target);
-  const mana = attack ? attackCostText(attack, actor) : actionManaLabel(action) || "不消耗魔力";
-  let effect = action.description || "按行动说明结算";
+  const entry = actionPresentation(variant || action, actor);
+  const resources = quote?.cost || entry.resources || (action.kind === "skill" ? "见技能说明" : "按行动说明结算");
+  let effect = entry.original || entry.supplement || "按行动说明结算";
+  if (quote?.effect) effect = quote.effect + " · " + effect;
   if (info) {
     effect = info.amount ? `${info.name} 约 ${info.amount} 血（面板估算，实际伤害受连锁与特性影响）`
       : `${info.name} · ${info.result} · ${info.note}`;
@@ -1232,13 +1709,19 @@ export function renderActionForecast() {
   const path = stagedMovePath(action);
   const destination = path[path.length - 1];
   const position = actor?.position;
-  const finalPosition = action.kind === "move"
-    ? (destination ? `(${destination.x + 1}, ${destination.y + 1})` : "选择路径后显示")
-    : (Number.isFinite(position?.x) && Number.isFinite(position?.y)
-      ? `保持在 (${position.x + 1}, ${position.y + 1})` : "不改变站位");
+  let finalPosition = Number.isFinite(position?.x) && Number.isFinite(position?.y)
+    ? `保持在 (${position.x + 1}, ${position.y + 1})` : "不改变站位";
+  if (action.kind === "move") {
+    finalPosition = destination ? `(${destination.x + 1}, ${destination.y + 1})` : "选择路径后显示";
+    const move = destination && unitHasLargeFootprint(actor) && currentPreview().largeMove;
+    if (move) {
+      const point = move.aim(move.head);
+      finalPosition = move.canStop ? `定位格 (${point.x + 1}, ${point.y + 1})` : "仅可经过，请继续选路";
+    }
+  }
   panel.innerHTML = `
-    <strong>${actionLabel(action)}</strong>
-    <div class="action-forecast-row"><span>资源消耗</span><span>${mana} · ${actionLimitLabel(action)}</span></div>
+    <strong>${escapeStatusMarkup(entry.name)}</strong>
+    <div class="action-forecast-row"><span>资源消耗</span><span>${escapeStatusMarkup(resources)}</span></div>
     <div class="action-forecast-row"><span>合法目标</span><span>${legal}</span></div>
     <div class="action-forecast-row"><span>预计效果</span><span>${escapeStatusMarkup(effect)}</span></div>
     <div class="action-forecast-row"><span>最终站位</span><span>${finalPosition}</span></div>
@@ -1262,13 +1745,24 @@ function viewerMustCommand(unit) {
   return canInteract();
 }
 
+export { wheelViewport };
+
 function renderActionWheel() {
   const layer = actionWheelLayer();
   if (!layer) return;
-  layer.innerHTML = "";
+  function hideWheel() {
+    layer.innerHTML = "";
+    layer.dataset.viewKey = "";
+  }
   const unit = selectedUnit();
   const actions = displayActions();
-  if (!unit || !actions.length || !viewerMustCommand(unit)) return;
+  const action = selectedAction();
+  const targeting = Boolean(action && actionNeedsTarget(action));
+  const switching = updateActionSwitch(targeting, actions);
+  layer.classList.toggle("is-switching", switching);
+  if (visibleChain()) return hideWheel();
+  if ($("board-alert")?.classList.contains("is-immediate")) return hideWheel();
+  if (!unit || !actions.length || !viewerMustCommand(unit)) return hideWheel();
   const promptedId = isDamageChoiceMode()
     ? state.battle.pending_damage_choice?.unit_id
     : isRespawnMode()
@@ -1276,117 +1770,181 @@ function renderActionWheel() {
       : isChainMode()
         ? state.battle.pending_chain?.current_unit_id
         : "";
-  if (promptedId && unit.id !== promptedId) return;
-  const action = selectedAction();
-  if (action && actionNeedsTarget(action)) return;
+  if (promptedId && unit.id !== promptedId) return hideWheel();
+  if (targeting && !switching) return hideWheel();
   const stageRect = $("board-stage")?.getBoundingClientRect?.();
-  const bounds = unitBoundsRelativeToStage(unit);
-  if (!stageRect || !bounds) return;
+  const pivot = switching && $("switch-action").getBoundingClientRect();
+  const bounds = pivot && stageRect ? {
+    left:pivot.left-stageRect.left, right:pivot.right-stageRect.left,
+    top:pivot.top-stageRect.top, bottom:pivot.bottom-stageRect.top,
+  } : unitBoundsRelativeToStage(unit);
+  if (!stageRect || !bounds || bounds.right < 0 || bounds.bottom < 0
+      || bounds.left > stageRect.width || bounds.top > stageRect.height) return hideWheel();
 
-  const buttonWidth = document.body.classList.contains("battle-mode") ? 74 : 84;
-  const buttonHeight = document.body.classList.contains("battle-mode") ? 40 : 46;
-  const gap = 10;
-  const actionCount = actions.length;
-  const columns = actionCount <= 3 ? 1 : actionCount <= 8 ? 2 : 3;
-  const rows = Math.ceil(actionCount / columns);
-  const clusterWidth = columns * buttonWidth + Math.max(0, columns - 1) * gap;
-  const clusterHeight = rows * buttonHeight + Math.max(0, rows - 1) * gap;
-  const centerX = bounds.left + bounds.width / 2;
-  const centerY = bounds.top + bounds.height / 2;
-  const placements = [
-    {
-      left: bounds.right + 16,
-      top: centerY - clusterHeight / 2,
-      score: stageRect.width - bounds.right,
-      required: clusterWidth + 16,
-    },
-    {
-      left: bounds.left - 16 - clusterWidth,
-      top: centerY - clusterHeight / 2,
-      score: bounds.left,
-      required: clusterWidth + 16,
-    },
-    {
-      left: centerX - clusterWidth / 2,
-      top: bounds.bottom + 16,
-      score: stageRect.height - bounds.bottom,
-      required: clusterHeight + 16,
-    },
-    {
-      left: centerX - clusterWidth / 2,
-      top: bounds.top - 16 - clusterHeight,
-      score: bounds.top,
-      required: clusterHeight + 16,
-    },
-  ];
-  if (bounds.right < 0 || bounds.bottom < 0 || bounds.left > stageRect.width || bounds.top > stageRect.height) {
-    return;
+  // Reserve room for the scrollbar on very short screens. Measure wrapped
+  // button text once per layout, not on every pan or combat animation frame.
+  const entries = actions.map(item => actionPresentation(item, unit));
+  const gap = 6;
+  const margin = 8;
+  const dock = $("battle-right-rail");
+  const drawer = dock?.classList.contains("is-open") && dock.getBoundingClientRect();
+  const footer = $("surrender-battle")?.getBoundingClientRect?.();
+  const view = wheelViewport(stageRect, drawer, footer?.width ? footer : $("bp-focus")?.getBoundingClientRect?.());
+  if (Math.min(view.width, view.height) < margin * 2 + 44) return hideWheel();
+  const available = Math.max(44, Math.floor(view.width) - margin * 2 - 10);
+  const portrait = stageRect.height > stageRect.width;
+  const desired = entries.length <= 3 && view.height >= 300 ? 1 : entries.length <= (portrait ? 5 : 8) ? 2 : 3;
+  const columns = Math.max(1, Math.min(desired, entries.length, Math.floor((available + gap) / 104)));
+  const longest = Math.max(...entries.map(entry => entry.name.length * 14
+    + (entry.allowance ? entry.allowance.length * 9 + 6 : 0)));
+  const buttonWidth = Math.min(entries.some(entry => entry.traitText) ? 220 : Math.max(102, Math.min(146, longest + 22)),
+    Math.floor((available + gap) / columns) - gap);
+  const enabled = canInteract();
+  const signature = JSON.stringify([unit.id, enabled, state.selectedActionCode, columns, buttonWidth,
+    entries.map(({code, name, timing, wheelCost, allowance, traitText}) => [code, name, timing, wheelCost, allowance, traitText])]);
+  if (signature !== layer.dataset.viewKey) {
+    layer.innerHTML = "";
+    layer.dataset.viewKey = signature;
+    layer.scrollTop = 0;
+    const buttons = entries.map((entry, index) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.disabled = !enabled && actions[index].kind !== "chain_skip";
+      btn.className = `action-btn ${state.selectedActionCode === entry.code ? "is-selected" : ""}`;
+      btn.style.width = `${buttonWidth}px`;
+      btn.style.left = `${(index % columns) * (buttonWidth + gap)}px`;
+      const price = entry.wheelCost ? `<span>${escapeStatusMarkup(entry.wheelCost)}</span>` : "";
+      const long = entry.name.length * 14 > buttonWidth - 14;
+      const caption = entry.traitText
+        ? `<small class="trait-option-text">${escapeStatusMarkup(entry.traitText)}</small>`
+        : `<small><span>${escapeStatusMarkup(entry.timing)}</span>${price}</small>`;
+      btn.innerHTML = `<span class="action-btn__heading${long ? " is-long" : ""}"><span class="action-btn__name">${escapeStatusMarkup(entry.name)}</span>${allowanceMarkup(entry)}</span>${caption}`;
+      bindActionButton(btn, entry.code);
+      layer.append(btn);
+      return btn;
+    });
+    const heights = buttons.map(btn => btn.offsetHeight || 48);
+    layer.dataset.rowHeight = String(Math.max(...heights));
+    let top = 0;
+    for (let first = 0; first < buttons.length; first += columns) {
+      const height = Math.max(...heights.slice(first, first + columns));
+      buttons.slice(first, first + columns).forEach(btn => {
+        btn.style.top = `${top}px`;
+        btn.style.height = `${height}px`;
+      });
+      top += height + gap;
+    }
+    layer.dataset.contentHeight = String(top - gap);
+    layer.onwheel = event => {
+      if (layer.scrollHeight > layer.clientHeight) event.stopPropagation();
+    };
+    layer.onpointerdown = event => {
+      // Dragging the gutter between rows must not start a board pan.
+      if (event.target === layer) event.stopPropagation();
+    };
   }
-  const chosen = placements.find((placement) => placement.score >= placement.required)
-    || placements.sort((a, b) => b.score - a.score)[0];
-  const anchorLeft = chosen.left;
-  const anchorTop = chosen.top;
-  if (
-    anchorLeft + clusterWidth < 0
-    || anchorTop + clusterHeight < 0
-    || anchorLeft > stageRect.width
-    || anchorTop > stageRect.height
-  ) {
-    return;
-  }
-
-  actions.forEach((action, index) => {
-    const btn = document.createElement("button");
-    const isSelected = state.selectedActionCode === action.code;
-    const disabled = !canInteract() && action.kind !== "chain_skip";
-    const column = index % columns;
-    const row = Math.floor(index / columns);
-    btn.className = `action-btn ${isSelected ? "is-selected" : ""}`;
-    if (disabled) btn.classList.add("is-disabled");
-    btn.disabled = disabled;
-    btn.style.left = `${anchorLeft + column * (buttonWidth + gap)}px`;
-    btn.style.top = `${anchorTop + row * (buttonHeight + gap)}px`;
-    btn.innerHTML = `${actionLabel(action)}<small>${actionTimingLabel(action)}</small>`;
-    btn.addEventListener("pointerenter", (event) => {
-      state.hoveredActionCode = action.code;
-      state.hoverPointer = { x: event.clientX, y: event.clientY };
-      renderHoverCard();
-    });
-    btn.addEventListener("pointermove", (event) => {
-      state.hoveredActionCode = action.code;
-      state.hoverPointer = { x: event.clientX, y: event.clientY };
-      renderHoverCard();
-    });
-    btn.addEventListener("pointerleave", () => {
-      state.hoveredActionCode = "";
-      renderHoverCard();
-    });
-    btn.addEventListener("click", () => {
-      onActionClick(action);
-    });
-    layer.append(btn);
+  const localBox = node => {
+    const rect = node.getBoundingClientRect();
+    return {left: rect.left - stageRect.left, top: rect.top - stageRect.top,
+      right: rect.right - stageRect.left, bottom: rect.bottom - stageRect.top};
+  };
+  const boardBox = localBox($("board"));
+  // An open bottom drawer leaves little room on portrait phones. Use the
+  // clear strip above the grid if it fits at least one complete row.
+  const naturalHeight = Number(layer.dataset.contentHeight);
+  const rowHeight = Number(layer.dataset.rowHeight);
+  const topSpace = Math.floor(boardBox.top) - margin * 2;
+  const sheet = drawer?.height && drawer.top > stageRect.top && drawer.top < stageRect.bottom;
+  const above = !switching && sheet && topSpace >= rowHeight
+    && topSpace < naturalHeight && boardBox.bottom + naturalHeight + margin * 2 > view.height;
+  const tray = sheet ? Math.max(rowHeight + gap, Math.floor(view.height / 2)) : naturalHeight;
+  // On a short phone prefer scrolling a long list to covering the unit or
+  // dropping the last skill on the surrender/focus buttons.
+  const besideUnit = Math.max(bounds.top, view.height - bounds.bottom) - margin * 2;
+  const maxTray = portrait && !sheet && besideUnit > rowHeight + gap ? besideUnit : view.height - margin * 2;
+  const clusterHeight = Math.min(above ? topSpace : tray, naturalHeight, Math.floor(maxTray));
+  const clusterWidth = columns * (buttonWidth + gap) - gap + (clusterHeight < naturalHeight ? 10 : 0);
+  layer.classList.toggle("is-scrollable", clusterHeight < naturalHeight);
+  const obstacles = Array.from($("board-stage").querySelectorAll(".board-piece"), node => {
+    const box = localBox(node);
+    box.top -= 20; // Status markers are positioned after the board is painted.
+    return box;
   });
+  for (const control of document.querySelectorAll(".battle-surrender:not(.hidden), #bp-focus, .tutorial-guide:not(.hidden)")) {
+    if (control.offsetWidth) obstacles.push(localBox(control));
+  }
+  if (switching) {
+    obstacles.push(localBox($("selection-tools")));
+    const menu = $("board-alert");
+    if (menu?.classList.contains("is-choice-panel")) obstacles.push(localBox(menu));
+  }
+  const stops = wheelAvoidCells(actions, unit);
+  const floor = stops.size ? Array.from($("board").querySelectorAll(".cell"))
+    .filter(cell => stops.has(cell.dataset.x + "," + cell.dataset.y)).map(localBox) : [];
+  // On tall phones the switch button may be above the board. Use the open
+  // strip beneath it instead of covering the very units being targeted.
+  const below = switching && portrait && boardBox.bottom + clusterHeight + 2 * margin <= view.height;
+  const chosen = actionWheelPosition(above ? {...view, height:topSpace + margin * 2} : view,
+    below ? {...bounds, top:boardBox.bottom, bottom:boardBox.bottom} : bounds, boardBox, obstacles,
+    clusterWidth, clusterHeight, margin, floor);
+  layer.style.width = `${clusterWidth}px`;
+  layer.style.height = `${clusterHeight}px`;
+  layer.style.left = `${chosen.left}px`;
+  layer.style.top = `${chosen.top}px`;
 }
 
 export function renderBoardOverlays() {
+  paintEnemyRange();
   renderBattleVfx();
-  renderBoardAlert();
+  const directions = viewerMustCommand(selectedUnit()) && renderDirectionPicker((action, field) => {
+    if (!action) return "";
+    return field === "pattern" && action.kind === "attack" ? attackVariantButtons(action) : paymentChoices(action);
+  }, onActionClick);
+  if (!directions) {
+    const alert = $("board-alert");
+    if (alert?.classList.contains("direction-picker")) {
+      $("board-pieces")?.querySelector(".direction-layer")?.remove();
+      alert.style.removeProperty("left");
+      alert.style.removeProperty("top");
+      delete alert.dataset.pickerKey;
+    }
+    renderBoardAlert();
+    layoutBoardChoices(alert);
+  }
   renderActionWheel();
+  const chain = visibleChain();
+  const reaction = chain && canInteract() ? selectedAction() : null;
+  renderChainBoard(chain, reaction, {targeting:actionNeedsTarget(reaction), target:state.stagedPayload?.chainTarget});
   placeAttackPreview();
+  renderSelectionTools();
+  scheduleLessonCoach();
+  if ($("battle-readouts")?.childElementCount) positionCombatCues("battle-readouts");
 }
 
 export function scheduleBoardOverlayRender() {
+  function refreshOverlays() {
+    renderBoardOverlays();
+    const reader = activeReader();
+    if (reader) {
+      placeActionHover(reader.button);
+      return;
+    }
+    if (turnHoverId() || state.hoveredUnitId) {
+      restoreHoverFromPointer();
+      renderHoverCard();
+    }
+  }
   if (ui.boardOverlayRenderHandle && typeof window.cancelAnimationFrame === "function") {
     window.cancelAnimationFrame(ui.boardOverlayRenderHandle);
   }
   if (typeof window.requestAnimationFrame === "function") {
     ui.boardOverlayRenderHandle = window.requestAnimationFrame(() => {
       ui.boardOverlayRenderHandle = 0;
-      renderBoardOverlays();
+      refreshOverlays();
     });
     return;
   }
-  renderBoardOverlays();
+  refreshOverlays();
 }
 
 function escapeStatusMarkup(value) {
@@ -1395,37 +1953,31 @@ function escapeStatusMarkup(value) {
   })[char]);
 }
 
-function traitDisplayName(trait) {
-  const count = Number(trait.revivals);
-  const remaining = Number(trait.revivals_remaining);
-  if (Number.isInteger(count) && count >= 0 && Number.isInteger(remaining) && remaining >= 0) {
-    return `${trait.name}（复活 ${count}/${count + remaining}）`;
-  }
-  return trait.name;
-}
-
-function renderUnitHoverCard(unit) {
-  const statuses = escapeStatusMarkup(unitStatusSummary(unit).join(" · ") || "无");
-  const traits = escapeStatusMarkup((unit.traits || []).map(traitDisplayName).join(" · ") || "无");
-  const cellHealth = (unit.body_cell_health || []).map((cell) =>
-    `(${cell.x},${cell.y}) ${trimNumber(cell.hp)}/${trimNumber(cell.max_hp)}`).join(" · ");
+function renderActionHoverCard(action, aim) {
+  const entry = actionPresentation(action, selectedUnit());
+  const info = optionDetail(action, state.battle.pending_damage_choice);
+  if (info && action.kind === "damage_choice") return choiceMarkup(info, escapeStatusMarkup);
+  const quote = selectionOutcome(action, selectedUnit());
+  const meta = quote?.cost?.includes("→") && entry.cost
+    ? entry.hoverMeta.replace(entry.cost, () => quote.cost) : entry.hoverMeta;
+  const target = actionNeedsTarget(action) ? "需要选取目标" : "无需额外目标";
+  const risk = aim?.risks?.size ? '<span class="aim-risk">敌方普攻射程</span>' : "";
+  const guide = attackGuide(action);
+  const sources = action.kind === "attack" && entry.allowance && bundleFor(selectedUnit()?.id)?.actions?.attack_sources;
+  const bonus = sources?.length ? sources.map(s => s.name + " " + (s.delta > 0 ? "+" : "") + s.delta).join("、") : "";
+  // A live use count is already shown above the text. Keep the resource
+  // projection in the confirmation strip instead of repeating it here.
+  const effect = entry.remaining && /^本(回合|场) .*→.*次$/.test(quote?.effect) ? "" : quote?.effect;
+  const note = [guide && "射程 " + guide.reach, aim?.hint, effect, bonus].filter(Boolean).join(" · ") || target;
+  const simple = aim && !entry.original && ["普通移动。", "普通攻击。"].includes(entry.supplement);
+  const shortcut = aim?.tone === "move" ? '<small class="aim-more">按住 Shift 看全场射程</small>' : "";
   return `
-    <strong>${unit.name}</strong>
-    <p>${unit.role} · ${unit.attribute} / ${unit.race} · ${battleSeatLabel(unit.player_id, unit)}</p>
-    <p>血 ${trimNumber(unit.hp)} / ${trimNumber(unit.max_hp)} · 魔 ${trimNumber(unit.mana)} / ${unit.unbounded_mana ? "∞" : trimNumber(unit.max_mana || unit.base_stats?.mana || unit.stats?.max_mana || unit.stats?.mana || unit.mana)} · 魔力点 ${trimNumber(unit.mana_points || unit.stats?.mana_points || 0)}</p>
-    ${cellHealth ? `<p>逐格生命：${cellHealth}</p>` : ""}
-    <p>盾 ${unit.total_shields} · 闪 ${unit.dodge_charges} · 攻 ${trimNumber(unit.stats.attack)} / 守 ${trimNumber(unit.stats.defense)}</p>
-    <p>状态:${statuses}</p>
-    <p>特性:${traits}</p>
-  `;
-}
-
-function renderActionHoverCard(action) {
-  return `
-    <strong>${actionTitle(action)}</strong>
-    <p>${action.description}</p>
-    <p>${actionTierLabel(action)} · ${actionTimingLabel(action)} · ${actionManaLabel(action) || "不消耗魔力"}</p>
-    <p>${actionLimitLabel(action)} · ${actionNeedsTarget(action) ? "需要选取目标" : "无需额外目标"}</p>
+    <strong>${escapeStatusMarkup(entry.name)}</strong>
+    <p class="action-meta">${escapeStatusMarkup(meta)} · ${escapeStatusMarkup(entry.timing)}</p>
+    ${entry.remaining ? `<div class="choice-remaining">${escapeStatusMarkup(entry.remaining)}</div>` : ""}
+    ${simple ? "" : actionExplanationMarkup(entry)}
+    ${info ? choiceMarkup(info, escapeStatusMarkup) : ""}
+    <p class="action-target-note">${escapeStatusMarkup(note)}${risk}${shortcut}${entry.original && entry.supplement ? '<span class="aim-supplement"> · 实战补充见「行动」</span>' : ""}</p>
   `;
 }
 
@@ -1434,7 +1986,9 @@ function chainQueuedActionSummary(chain) {
 }
 
 export function chainQueuedActionPrompt(chain) {
-  const summary = chainQueuedActionSummary(chain);
+  if (!chain?.queued_action?.actor_id || !unitById(chain.queued_action.actor_id)) return "来源未公开";
+  // The raw summary can contain a pre-filtered list including invisible units.
+  const summary = chainQueuedActionSummary(chain).split("影响单位：")[0].trim();
   const gravityPayload = chain?.queued_action?.payload;
   const gravityResult = typeof gravityPayload?.chain_prompt_prefix === "string"
     ? gravityPayload.chain_prompt_prefix
@@ -1450,26 +2004,51 @@ function restoreHoverFromPointer() {
   const hit = document.elementFromPoint(pointer.x, pointer.y);
   const cell = hit instanceof Element ? hit.closest(".cell") : null;
   const board = $("board");
-  if (!cell || !board?.contains(cell)) return;
-  state.hoveredUnitId = visibleUnitAt(Number(cell.dataset.x), Number(cell.dataset.y))?.id || "";
+  const piece = hit instanceof Element ? hit.closest(".board-piece[role=button]") : null;
+  setBoardHover(piece || (cell && board?.contains(cell) ? cell : null), pointer);
 }
 
 export function renderHoverCard() {
-  if (state.selectedActionCode && state.hoveredUnitId !== forecastHoverId) renderActionForecast();
+  paintHoverCard();
+  syncAdviceHover();
+}
+
+function paintHoverCard() {
+  if (state.selectedActionCode && forecastHoverKey() !== forecastHoverId) renderActionForecast();
   const card = $("hover-card");
-  const unit = hoveredUnit();
-  const action = !unit ? actionByCode(state.hoveredActionCode) : null;
-  if ((!unit && !action) || !state.battle || state.screen !== "battle") {
+  const reader = activeReader();
+  const choice = state.screen === "battle" && reader?.detail?.();
+  const unit = !choice && (unitById(turnHoverId()) || hoveredUnit());
+  markTurnUnit(unit?.id);
+  const action = !unit && state.screen === "battle" && state.hoveredActionCode
+    ? actionByCode(state.hoveredActionCode) : null;
+  const aim = paintAim(action);
+  if (unit && state.battle && state.screen === "battle") {
+    card.dataset.viewKey = "";
+    // The explicit inspection already has its own dossier and speaker. Keep
+    // the range on the board without opening a duplicate hover dossier.
+    const dossier = !state.rightRailCollapsed && state.battleDockTab === "info" && inspectedUnit()?.id === unit.id;
+    renderTacticalPeek(unit, visibleTurns(), dossier);
+    return;
+  }
+  if (!action && !choice && retainTacticalPeek()) return;
+  clearTacticalPeek();
+  if ((!action && !choice) || !state.battle || state.screen !== "battle") {
     card.classList.add("is-empty");
+    card.classList.remove("aim-summary", "reader-scroll", "reader-touch");
     card.dataset.viewKey = "";
     card.innerHTML = "";
     return;
   }
   card.classList.remove("is-empty");
-  const markup = unit ? renderUnitHoverCard(unit) : renderActionHoverCard(action);
+  if (reader?.touch) card.classList.add("reader-touch");
+  else card.classList.remove("reader-touch");
+  const markup = choice ? choiceMarkup(choice, escapeStatusMarkup) : renderActionHoverCard(action, aim);
   if (card.dataset.viewKey === markup) return;
   card.dataset.viewKey = markup;
   card.innerHTML = markup;
+  if (action) placeTrainingTip(card,actionTip(action,selectedUnit()));
+  card.scrollTop = 0;
 }
 
 function tooltipNode() {
@@ -1512,16 +2091,21 @@ function actionPreviewCells(meta, battleState) {
 
 export function syncAiPreview(previousBattle, nextBattle) {
   const meta = simulationPendingAction();
-  if (!meta || !meta.actor_is_ai) {
+  if (!meta?.actor_is_ai || state.replayMode) {
     state.aiPreview = null;
     return;
   }
   const battleState = nextBattle || previousBattle || state.liveBattle || state.battle;
   const previewCells = actionPreviewCells(meta, battleState);
+  // Unit-only targeting has no server selection frame. These IDs were
+  // filtered for this viewer, and are resolved against the public board.
+  const targetsOnly = !meta.path?.length && !meta.cells?.length && meta.target_unit_ids?.length;
   state.aiPreview = {
     id: Number(meta?.id || 0),
+    type: meta.action_type || "action",
+    name: meta.display_name || "行动",
     cells: previewCells,
-    visibleCount: Math.max(0, Math.min(previewCells.length, Number(meta?.visible_count || 0))),
+    visibleCount: targetsOnly ? previewCells.length : Math.max(0, Math.min(previewCells.length, Number(meta.visible_count || 0))),
   };
 }
 
@@ -1543,6 +2127,8 @@ export function renderSidebarPanels() {
     }
   }
   const open = !state.rightRailCollapsed;
+  const close = $("close-unit-details");
+  if (close) close.textContent = isChainMode() ? "返回连锁" : state.selectedActionCode ? "返回选取" : "收起详情";
   const army = state.battle?.army;
   const hasAnyArmy = Object.values(army?.has_army || {}).some(Boolean);
   const armyTab = dock.querySelector('[data-battle-tab="army"]');
@@ -1571,13 +2157,13 @@ export function renderSidebarPanels() {
   const lobbyBtn = $("return-room-lobby");
   if (lobbyBtn) {
     const campaignBattle = isCampaignBattleLaunch();
-    lobbyBtn.textContent = campaignBattle ? "返回战役" : "房间大厅";
+    lobbyBtn.textContent = state.room?.tutorial || state.room?.practice ? "返回教学" : campaignBattle ? "返回战役" : "房间大厅";
     lobbyBtn.classList.toggle("hidden", !hasRoom());
   }
   const takeoverPanel = $("ai-takeover-panel");
   const takeoverBtn = $("ai-takeover-toggle");
   if (takeoverPanel) {
-    const tutorial = state.room?.experience_kind === "tutorial";
+    const tutorial = state.room?.experience_kind === "tutorial" || state.room?.practice;
     const visible = Boolean(
       hasRoom()
       && hasBattle()
@@ -1605,83 +2191,34 @@ export function renderSidebarPanels() {
   }
 }
 
-function resourceRatio(current, max) {
-  const top = Number(max || 0);
-  if (top <= 0) return 0;
-  return Math.max(0, Math.min(1, Number(current || 0) / top));
-}
-
-function unitMaxMana(unit) {
-  return Number(unit.max_mana || unit.base_stats?.mana || unit.stats?.max_mana || unit.stats?.mana || unit.mana || 0);
-}
-
 export function renderSelectedCard() {
   const panel = $("selected-card");
   const unit = inspectedUnit();
   if (!unit) {
+    delete panel.dataset.unitId;
     panel.className = "selected-card is-empty";
+    renderHeroAdvice(null);
     panel.textContent = isGameOver()
       ? `${battleWinnerLabel(state.battle, state.room)} 已获胜。`
       : "";
     return;
   }
-  const statusEntries = (unit.statuses || []).map(statusEffectLabel);
-  if (unit.banished) {
-    statusEntries.unshift(`消失${unit.banish_turns_remaining > 0 ? `(${unit.banish_turns_remaining})` : ""}`);
-  }
-  const statuses = escapeStatusMarkup(statusEntries.join(" · ") || "无");
-  const traits = escapeStatusMarkup((unit.traits || []).map(traitDisplayName).join(" · ") || "无");
-  const cellHealth = (unit.body_cell_health || []).map((cell) =>
-    `(${cell.x},${cell.y}) ${trimNumber(cell.hp)}/${trimNumber(cell.max_hp)}`).join(" · ");
-  const maxMana = unitMaxMana(unit);
-  const hpPercent = Math.round(resourceRatio(unit.hp, unit.max_hp) * 100);
-  const manaPercent = Math.round(resourceRatio(unit.mana, maxMana) * 100);
-  const viewer = viewerTeamId();
-  const sideLabel = viewer == null ? "" : (unit.player_id === viewer ? "己方 · " : "敌方 · ");
-  panel.className = `${unit.id !== state.selectedUnitId ? "selected-card is-inspecting" : "selected-card"} ${sideTone(unit.player_id)}`;
-  panel.dataset.unitId = unit.id;
-  panel.innerHTML = `
-    <div class="selected-card__head">
-      <div class="selected-card__who">
-        <strong>${unit.name}</strong>
-        <span>${sideLabel}${battleSeatLabel(unit.player_id, unit)} · ${unit.role} / ${unit.attribute} / ${unit.race}</span>
-      </div>
-      <span class="hero-level-tag">Lv ${trimNumber(unit.level || 1)}</span>
-    </div>
-    <div class="selected-card__section">
-      <div class="selected-card__meter">
-        <span>血</span>
-        <div class="selected-card__bar" aria-hidden="true"><i style="width: var(--hp-live, ${hpPercent}%)"></i></div>
-        <b>${trimNumber(unit.hp)} / ${trimNumber(unit.max_hp)}</b>
-      </div>
-      <div class="selected-card__meter is-mana">
-        <span>魔</span>
-        <div class="selected-card__bar" aria-hidden="true"><i style="width: ${manaPercent}%"></i></div>
-        <b>${trimNumber(unit.mana)} / ${unit.unbounded_mana ? "∞" : trimNumber(maxMana)}</b>
-      </div>
-      <div class="selected-card__vitals">
-        固定护盾 ${unit.shields || 0} · 临时护盾 ${unit.temporary_shields || 0} · 闪避 ${unit.dodge_charges || 0}
-      </div>
-      ${cellHealth ? `<div class="selected-card__vitals">逐格生命：${cellHealth}</div>` : ""}
-      <div class="selected-card__vitals"><strong>状态</strong> ${statuses}</div>
-      ${unit.siege_reload_cycle ? `<div class="selected-card__vitals">装填：${siegeReloadLabel(siegeReloadState(unit), unit)}</div>` : ""}
-    </div>
-    <div class="selected-card__section">
-      <div class="selected-card__stats">
-        <span>攻 ${trimNumber(unit.stats.attack)}</span>
-        <span>守 ${trimNumber(unit.stats.defense)}</span>
-        <span>速 ${trimNumber(unit.stats.speed)}</span>
-        <span>范 ${trimNumber(unit.stats.attack_range)}</span>
-        <span>魔力点 ${trimNumber(unit.mana_points || unit.stats?.mana_points || 0)}</span>
-      </div>
-    </div>
-    <div class="selected-card__section">
-      <div class="statline"><strong>特性</strong> ${traits}</div>
-      <div class="statline"><strong>原始技能</strong> ${unit.raw_skill_text || "无"}</div>
-      <div class="statline"><strong>原始特性</strong> ${unit.raw_trait_text || "无"}</div>
-      ${unit.weather_effect_text ? `<div class="statline"><strong>天气效果</strong> ${unit.weather_effect_text}</div>` : ""}
-    </div>
-  `;
+  const inspectRelated = id => {
+    const other = unitById(id);
+    if (!other) return;
+    inspectBoardUnit(other);
+    render();
+  };
+  renderUnitDetails(unit, {...unitDetailOptions(unit), inspectRelated});
+  renderHeroAdvice(unit, inspectRelated);
+}
+
+function unitDetailOptions(unit) {
+  return {
+    tone: sideTone(unit.player_id),
+    reload: unit.siege_reload_cycle ? siegeReloadLabel(siegeReloadState(unit), unit) : "",
+    describe: actionPresentation,
+  };
 }
 
 export function roomStateLabel(room) {
@@ -1717,52 +2254,40 @@ function armyKindCommand(army, teamId, kind) {
   };
 }
 
-function currentTurnPlayerId(battle) {
-  const armyTurn = Boolean(battle?.is_army_turn || battle?.army?.is_army_turn);
-  const unit = unitById(battle?.active_turn_unit_id);
-  const raw = armyTurn
-    ? (battle?.army?.army_turn_player_id ?? battle?.active_player)
-    : (battle?.active_player ?? unit?.player_id);
-  return Number(raw) || 1;
-}
-
-function currentTurnSubject(battle) {
-  if (Boolean(battle?.is_army_turn || battle?.army?.is_army_turn)) {
-    return "军队";
-  }
-  const handoff = unitById(battle?.control_handoff_unit_id);
-  if (handoff) return `${handoff.name}（控制权交接）`;
-  const unit = unitById(battle?.active_turn_unit_id);
-  return unit?.name || battle?.active_turn_unit_name || "武将";
-}
-
 export function renderBattleTurnBanner() {
   const banner = $("battle-turn-banner");
   if (!banner) return;
   const battle = state.battle;
-  const visible = hasBattle() && (!isGameOver() || isReplayMode());
+  const lesson = tutorialState();
+  const visible = hasBattle() && (isReplayMode() || (!isGameOver() && !(lesson?.lesson_id && lesson.completed_at)));
   banner.classList.toggle("hidden", !visible);
   banner.replaceChildren();
   if (!visible) return;
-  const playerId = currentTurnPlayerId(battle);
+  const [turn] = visibleTurns();
   const completed = Number(battle?.completed_turns || 0);
   const turnIndex = Math.max(1, Number(battle?.turn_number || completed + 1 || 1));
   const limit = Number(battle?.turn_timeout_limit || 0);
+  const progress = battleRoundProgress(battle);
+  const turnLabel = limit > 0 ? `第 ${turnIndex}/${limit} 回合` : `第 ${turnIndex} 回合`;
   const round = document.createElement("span");
   round.className = "battle-turn-banner__round";
+  if (progress) round.dataset.roundLimit = String(progress.limit);
   if (isGameOver()) {
-    round.textContent = limit > 0 ? `终局 · 原第 ${turnIndex}/${limit} 回合` : `终局 · 原第 ${turnIndex} 回合`;
+    round.textContent = `终局 · ${progress?.label || turnLabel}`;
     banner.append(round);
     return;
   }
-  round.textContent = limit > 0 ? `第 ${turnIndex}/${limit} 回合` : `第 ${turnIndex} 回合`;
+  round.textContent = progress ? `${progress.label} · ${progress.countdown}` : turnLabel;
+  if (!turn?.teamId) {
+    banner.append(round, "，当前行动者未公开");
+    return;
+  }
   const tag = document.createElement("span");
-  tag.className = `battle-turn-banner__player team-${playerId}`;
-  const unit = unitById(battle.control_handoff_unit_id || battle.active_turn_unit_id);
-  tag.textContent = battleSeatLabel(playerId, unit);
+  tag.className = `battle-turn-banner__player team-${turn.teamId}`;
+  tag.textContent = battleSeatLabel(turn.teamId, unitById(turn.unitId));
   const subject = document.createElement("span");
   subject.className = "battle-turn-banner__subject";
-  subject.textContent = `的${currentTurnSubject(battle)}回合`;
+  subject.textContent = `的${turn.name}${battle.control_handoff_unit_id ? "（控制权交接）" : ""}回合`;
   banner.append(round, "，当前", tag, subject);
 }
 
@@ -1935,12 +2460,16 @@ export function renderUnitStrip() {
     return;
   }
   const bundles = activeBundles();
+  const activeId = state.battle?.control_handoff_unit_id || state.battle?.active_turn_unit_id;
+  // Keep the selector for summons, instant skills and secondary actors.
+  strip.classList.toggle("has-switch", bundles.length > 1 || (bundles.length === 1 && bundles[0].unit_id !== activeId));
   label?.classList.toggle("hidden", !bundles.length);
   bundles.forEach((entry) => {
     const unit = unitById(entry.unit_id);
     if (!unit) return;
     const btn = document.createElement("button");
     btn.className = `unit-chip ${state.selectedUnitId === unit.id ? "is-selected" : ""}`;
+    btn.dataset.unitId = unit.id;
     btn.disabled = !canInteract();
     const stateLabel = unit.banished ? ` · 消失${unit.banish_turns_remaining > 0 ? `(${unit.banish_turns_remaining})` : ""}` : "";
     btn.innerHTML = `
@@ -1949,7 +2478,10 @@ export function renderUnitStrip() {
     `;
     btn.addEventListener("click", () => {
       if (!canInteract()) return;
-      inspectBoardUnit(unit, { adoptIfControllable: true });
+      // Switching between rider and mount should not open a drawer over the
+      // movement controls. An already open dossier follows the switch.
+      inspectBoardUnit(unit, { adoptIfControllable: true,
+        openInfo: !state.rightRailCollapsed && state.battleDockTab === "info" });
       clearActionSelection();
       render();
     });
@@ -1978,7 +2510,7 @@ export function renderChainPanel() {
     const prompt = currentRespawnPrompt();
     const unit = unitById(prompt?.unit_id || "");
     if (caption) caption.textContent = prompt?.kind === "hell_rebirth"
-      ? `${unit?.name || "地狱武将"} 正等待选择地狱再临落点。`
+      ? `${unit?.name || "该武将"} 正等待选择返场落点。`
       : `${unit?.name || "消失单位"} 正等待重新出现。`;
     skipBtn?.classList.add("hidden");
     hideBar();
@@ -2044,10 +2576,11 @@ export function renderChainPanel() {
   if (caption) caption.textContent = summary;
   if (text) text.textContent = summary;
   bar?.classList.remove("hidden");
-  skipBtn?.classList.remove("hidden");
+  skipBtn?.classList.toggle("hidden", !visibleChain() || !viewerMustCommand(currentReactor));
 }
 
 export function renderLogs() {
+  renderActionRecap();
   const logs = $("logs");
   if (!logs) return;
   const lines = (state.battle?.logs || []).slice().reverse();
@@ -2085,7 +2618,11 @@ export function renderPostgameSummary() {
     ? battleWinnerLabel(state.battle, state.room)
     : summary.winner_team_name;
   $("postgame-reason").textContent = `${winnerLabel}获胜：${summary.reason_text}`;
-  $("postgame-meta").textContent = `${Number(summary.completed_turns || 0)} 个武将回合 · ${Number(summary.duration_seconds || 0)} 秒`;
+  const finalRound = battleRoundProgress(summary);
+  if (finalRound) $("postgame-meta").dataset.roundLimit = String(finalRound.limit);
+  else delete $("postgame-meta").dataset.roundLimit;
+  $("postgame-meta").textContent = [finalRound?.label, `${Number(summary.completed_turns || 0)} 个武将回合`,
+    `${Number(summary.duration_seconds || 0)} 秒`].filter(Boolean).join(" · ");
   $("postgame-formula").textContent = `综合贡献：${summary.mvp_formula}`;
 
   const teamStats = $("postgame-team-stats");
@@ -2200,7 +2737,8 @@ export function renderGameOverOverlay() {
   const strategy = $("game-over-strategy");
   const back = $("game-over-back");
   const launch = currentBattleLaunch();
-  if (!state.battle || !isGameOver() || state.screen !== "battle" || isReplayMode() || state.gameOverDismissed) {
+  if (!state.battle || !isGameOver() || state.screen !== "battle" || isReplayMode() || state.gameOverDismissed
+      || tutorialState()?.lesson_id || state.room?.practice) {
     overlay.classList.add("hidden");
     if (!state.gameOverDismissed) state.gameOverShowDetails = false;
     return;
@@ -2251,13 +2789,24 @@ export function renderRoomActionButtons() {
   );
   surrenderBtn.classList.toggle("hidden", !canSurrender);
   surrenderBtn.disabled = !canSurrender || Boolean(state.connectionLostAt || state.battleSubmitting);
+  if (canSurrender) {
+    const canvas = $("board-stage")?.closest?.(".battle-canvas");
+    const settings = $("toggle-battle-speed")?.parentElement;
+    if (canvas && settings) {
+      const area = canvas.getBoundingClientRect();
+      const grid = $("board").getBoundingClientRect();
+      // Never put the destructive control on top of a playable corner.
+      const crowded = grid.left < area.left + 78 && grid.bottom > area.bottom - (area.width < 760 ? 110 : 68);
+      const mount = crowded ? settings : canvas;
+      if (surrenderBtn.parentElement !== mount) mount.append(surrenderBtn);
+    }
+  }
 }
 
 export function renderTargetCancelButton() {
   const btn = $("cancel-targeting");
   const visible = hasCancelableTargetSelection();
   btn.classList.toggle("hidden", !visible);
-  btn.classList.toggle("is-attention", visible);
   btn.disabled = !visible;
 }
 
@@ -2265,16 +2814,14 @@ export function renderTargetCompleteButton() {
   const btn = $("complete-targeting");
   if (!btn) return;
   const action = selectedAction();
-  if (action?.code === "backstep_shot" && isChainMode()) {
-    const retreatCell = stagedBackstepRetreatCell(action);
-    const targetIds = retreatCell ? backstepFollowUpTargetIds(action, retreatCell) : [];
-    const canCounter = targetIds.some((id) => unitIsSelectableTarget(unitById(id)));
-    btn.textContent = retreatCell ? (canCounter ? "不反击并完成" : "完成撤步") : "完成选择";
+  if (movePathSelection(action)) {
+    btn.textContent = "确认移动";
+  } else if (action && isChainMode()) {
+    btn.textContent = "确认响应";
   } else {
     btn.textContent = "完成选择";
   }
   const visible = canCompleteTargetSelection();
   btn.classList.toggle("hidden", !visible);
-  btn.classList.toggle("is-attention", visible);
   btn.disabled = !visible;
 }

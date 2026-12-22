@@ -194,6 +194,13 @@ class MistBugAutoSpawn(Trait):
     requires_damage_choice = True
     ai_optional_choice_owned = True
 
+    def public_choice_references(self, context, options):
+        if context.get("source_unit_id") != self.owner.unit_id:
+            return {}
+        insects = {"bitter": BitterBug, "strange": StrangeBug}
+        return {key: ("summon", None, insects[key.partition(":")[0]])
+                for key in options if key.partition(":")[0] in insects}
+
     def __init__(self) -> None:
         super().__init__("喷霞虫繁殖", "每个本人进攻轮末选一只苦虫或怪虫在周围合法格免费召唤。")
 
@@ -262,6 +269,10 @@ class MistBug(InsectUnit):
 
 
 class InsectSummonSkill(SummonFollowerSkill):
+    @property
+    def public_summon_type(self):
+        return self.insect_cls
+
     target_cells_are_geometry_only = True
     summons_units_on_use = True
     insect_cls: type[InsectUnit]

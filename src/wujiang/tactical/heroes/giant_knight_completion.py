@@ -1,11 +1,12 @@
-"""R236 giant knight's source-specific area attacks, horse and retribution."""
+"""R236 giant knight's area attacks, horse and damage-triggered ultimate reset."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, DamageContext, Position, Skill, Stats, StatusEffect,
+    ActionError, Battle, DamageContext, Position, Skill, Stats,
     direct_scoring,
     Trait, Unit,
 )
@@ -15,6 +16,7 @@ from wujiang.tactical.heroes.common import (
     positions_to_dict,
 )
 from wujiang.tactical.heroes.mechanics.foundation import LargePierceSkill
+from wujiang.tactical.heroes.mechanics.knight_mount import owned_mount, start_mount_cooldown, start_mounted
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS
 from wujiang.tactical.heroes.mechanics.terrain_helpers import _destroy_terrain_in_cells
 
@@ -302,12 +304,6 @@ class MountainAxe(GiantAreaSkill):
                          max_uses_per_turn=1)
 
 
-class GiantHorseCooldown(StatusEffect):
-    def __init__(self, duration: int) -> None:
-        super().__init__("岩石巨马召回冷却", "坐骑被毁后隔一本人回合才能再次召唤。",
-                         duration=duration, tick_scope="owner_turn_end")
-
-
 class GiantHorseRideTrait(Trait):
     def __init__(self) -> None:
         super().__init__("岩石巨马可乘骑", "骑士可后续移动至巨马身上骑乘。")
@@ -317,14 +313,7 @@ class GiantHorseRideTrait(Trait):
                 and rider.unit_id == mount.mount_owner_id)
 
     def on_owner_removed(self, battle: Battle) -> None:
-        horse = self.owner
-        if horse is None:
-            return
-        rider = battle.units.get(str(horse.mount_owner_id or ""))
-        if not _present(rider):
-            return
-        duration = 2 if battle.unit_belongs_to_current_turn(rider) else 1
-        rider.add_status(GiantHorseCooldown(duration))
+        start_mount_cooldown(battle, self.owner, GiantRockHorseSkill.cooldown_name)
 
 
 class GiantRockHorse(AbstractHero):
@@ -339,7 +328,7 @@ class GiantRockHorse(AbstractHero):
     footprint_width = 2
     footprint_height = 3
     raw_skill_text = ""
-    raw_trait_text = "占2×3；飞行；1血；可乘骑；受伤后可能返伤"
+    raw_trait_text = "占2×3；飞行；1血；可乘骑"
 
     def __init__(self, player_id: int) -> None:
         super().__init__(player_id, is_summon=True)
@@ -351,12 +340,14 @@ class GiantRockHorse(AbstractHero):
         return []
 
     def build_traits(self) -> list[Trait]:
-        return [GiantHorseRideTrait(), GiantRetributionTrait()]
+        return [GiantHorseRideTrait()]
 
 
 class GiantRockHorseSkill(Skill):
+    public_summon_type = GiantRockHorse
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
+    cooldown_name = "岩石巨马召回冷却"
 
     def __init__(self) -> None:
         super().__init__("giant_rock_horse", "岩石巨马",
@@ -365,21 +356,26 @@ class GiantRockHorseSkill(Skill):
 
     def on_enter_battle(self, battle: Battle) -> None:
         actor = self.owner
-        if not _present(actor) or actor.role != "骑士":
-            return
-        if any(unit.hero_code == GiantRockHorse.hero_code and unit.summoner_id == actor.unit_id
-               for unit in battle.all_units() if _present(unit)):
-            return
-        horse = GiantRockHorse(actor.player_id)
-        horse.summoner_id = actor.unit_id
-        horse.mount_owner_id = actor.unit_id
-        horse.can_act_on_entry_turn = True
-        horse.turn_ready = True
-        battle.add_unit(horse, actor.position)
-        battle.set_mounted_state(actor, horse)
+        if _present(actor) and actor.role == "骑士" and not actor.has_status(self.cooldown_name):
+            start_mounted(battle, actor, GiantRockHorse(actor.player_id))
+
+    def resummon_block_reason(self, battle: Battle, actor: Unit) -> str:
+        if not _present(actor):
+            return "骑士不在场。"
+        if actor.has_status(self.cooldown_name):
+            return "巨马仍在召回冷却中。"
+        if owned_mount(battle, actor, GiantRockHorse.hero_code) is not None:
+            return "自己的岩石巨马仍在场。"
+        return ""
 
     def destinations(self, battle: Battle, actor: Unit) -> list[Position]:
-        horse = GiantRockHorse(actor.player_id)
+        if self.resummon_block_reason(battle, actor):
+            return []
+        # The giant's horse is recalled beside the rider, not under it.
+        with isolated_ids():
+            horse = GiantRockHorse(actor.player_id)
+        if not battle.unit_entry_allowed(horse)[0]:
+            return []
         result = []
         body = battle.unit_cells(actor)
         for y in range(battle.height - 2):
@@ -387,7 +383,7 @@ class GiantRockHorseSkill(Skill):
                 anchor = Position(x, y)
                 cells = battle.unit_cells_at(horse, anchor)
                 if (any(cell.distance_to(own) == 1 for cell in cells for own in body)
-                        and battle.can_place_unit(horse, anchor)):
+                        and battle.can_place_unit(horse, anchor, summoning=True)):
                     result.append(anchor)
         return result
 
@@ -396,11 +392,8 @@ class GiantRockHorseSkill(Skill):
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if actor.has_status("岩石巨马召回冷却"):
-            return False, "巨马仍在召回冷却中。"
-        if any(unit.hero_code == GiantRockHorse.hero_code and unit.summoner_id == actor.unit_id
-               for unit in battle.all_units() if _present(unit)):
-            return False, "自己的岩石巨马仍在场。"
+        if reason := self.resummon_block_reason(battle, actor):
+            return False, reason
         choices = self.destinations(battle, actor)
         if not choices:
             return False, "骑士周围没有可容纳2×3巨马的落格。"
@@ -440,6 +433,9 @@ class GiantRockHorseSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
+        if reason := self.resummon_block_reason(battle, actor):
+            battle.log_public_event(f"{actor.name} 重召失败，{reason}", source=actor)
+            return
         destination = Position(int(payload["x"]), int(payload["y"]))
         if destination not in self.destinations(battle, actor):
             battle.log_public_event(f"{actor.name} 的巨马落格已失效。", source=actor)
@@ -449,51 +445,29 @@ class GiantRockHorseSkill(Skill):
         battle.summon_unit(horse, destination, summoner=actor)
 
 
-class GiantRetributionTrait(Trait):
+class GiantUltimateResetTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("巨骑士返伤", "本人或所乘巨马实际受普攻/技能伤后公开掷硬币；正面以原威力返伤来源并重置本将已用大招。")
+        super().__init__("受伤重置大招", "本人或当前乘骑的召唤物每次受到技能或普攻伤害后，有一半几率重置本人已用的大招。")
 
-    def on_after_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        target = self.owner
-        source = ctx.source
-        if (target is None or ctx.target is not target or ctx.cancelled or ctx.actual_damage <= 0
-                or source is None or not _present(source) or source is target
-                or "giant_retribution" in ctx.tags or not (ctx.is_skill or "attack" in ctx.tags)):
+    def on_battle_damage(self, battle: Battle, ctx: DamageContext) -> None:
+        knight = self.owner
+        if (knight is None or ctx.cancelled or ctx.actual_damage <= 0
+                or not (ctx.is_skill or "attack" in ctx.tags)):
             return
-        knight = (battle.units.get(str(target.mount_owner_id or ""))
-                  if target.is_summon else target)
-        if knight is None or not knight.alive:
+        # A lethal hit marks a mount dead before this hook, but the riding link
+        # still identifies the summon that was ridden when damage was taken.
+        if ctx.target is not knight and not (
+                ctx.target.is_summon and knight.mounted_on_unit_id == ctx.target.unit_id):
             return
-        power = ctx.attack_power if ctx.attack_power > 0 else float(ctx.raw_damage or 0)
         if direct_scoring() or getattr(battle, "_ai_probe_active", False):
-            if power > 0:
-                reflected = DamageContext(
-                    source=target, target=source, attack_power=power,
-                    is_skill=True, action_name="巨骑士返伤",
-                    tags={"skill", "giant_retribution"},
-                )
-                if direct_scoring():
-                    from wujiang.tactical.direct_expectation import damage_chance
-
-                    damage_chance(reflected, 0.5)
-                else:
-                    reflected.raw_damage = max(0.0, battle.damage_rule.calculate_damage(
-                        power, source.stat("defense"))) / 2
-                battle.resolve_damage(reflected)
             return
-        success = battle.roll_chance(0.5, action_name="巨骑士返伤硬币",
-                                     beneficiary_player_id=target.player_id)
-        battle.log_public_event(f"{target.name} 的返伤硬币：{'正面' if success else '反面'}。",
-                                source=target, target=source)
+        success = battle.roll_chance(0.5, action_name="巨骑士重置大招硬币",
+                                     beneficiary_player_id=knight.player_id)
+        battle.log_public_event(f"{ctx.target.name} 受到伤害，{knight.name} 的重置大招硬币为{'正面' if success else '反面'}。",
+                                source=knight, target=ctx.target)
         if not success:
             return
         for skill in knight.skills:
             if skill.is_ultimate and (skill.uses_this_battle or skill.cooldown_remaining):
                 skill.uses_this_battle = 0
                 skill.cooldown_remaining = 0
-        if power > 0:
-            battle.resolve_damage(DamageContext(
-                source=target, target=source, attack_power=power,
-                is_skill=True, action_name="巨骑士返伤",
-                tags={"skill", "giant_retribution"},
-            ))

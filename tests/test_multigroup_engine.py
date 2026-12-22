@@ -64,6 +64,8 @@ class MultigroupEngineTests(unittest.TestCase):
     def test_ally_can_use_instant_but_not_end_teammates_turn(self):
         room = GameRoom("INSTANT", mode="classic", seat_count=3)
         tokens = [room.create_host("A")[1], room.join("B")[1], room.join("C")[1]]
+        room.set_seat_team(tokens[0], 2, 2)
+        room.set_seat_team(tokens[0], 3, 1)
         for token, code in zip(tokens, ("bard", "ellie", "n")):
             room.set_roster(token, [code])
         room.start_battle(tokens[0])

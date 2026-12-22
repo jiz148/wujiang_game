@@ -348,7 +348,7 @@ class QuakeUltimateResetTrait(Trait):
                 and destroyed_unit.level >= 7 and not destroyed_unit.is_summon
                 and not destroyed_unit.is_clone):
             if _restore_ultimates(owner):
-                battle.log_public_event(f"{owner.name} 因强敌陨落重置大招。", source=owner)
+                battle.log_public_event(f"敌方7级以上武将被击破，{owner.name} 重置大招。", source=owner)
 
 
 class QuakeUnhurtEnemyTurnTrait(Trait):

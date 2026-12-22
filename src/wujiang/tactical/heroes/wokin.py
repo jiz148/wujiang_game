@@ -68,6 +68,9 @@ class WokinStraightPursuit(Trait):
     def _base_distance(self, actor: Unit) -> int:
         return max(0, actor.normal_move_distance() - self.bonus)
 
+    def move_preview_constraints(self, actor: Unit) -> dict[str, int]:
+        return {"turn_budget": self._base_distance(actor), "extension_only": True}
+
     def _within_base(self, battle: Battle, actor: Unit, destination: Position) -> bool:
         try:
             battle.find_path(actor, destination, max_distance=self._base_distance(actor),

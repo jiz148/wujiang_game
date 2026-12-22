@@ -19,9 +19,14 @@ class LavaGeometry(LavaRiderAudit):
         cells = [(x, y) for x in range(4, 7) for y in range(4, 7)
                  if (x, y) not in ((5, 5), (6, 5))]
         extras = [(create_hero('elite_soldier', 1), x, y) for x, y in cells]
-        battle, rider = self.lava_board([(enemy, 9, 5)], extras=extras, initial_count=29)
+        battle, rider = self.lava_board([(enemy, 9, 5)], extras=extras, initial_count=29,
+                                        start=(6, 5), after_mount_loss=True)
+        self.wait_for_recall(battle, rider)
         rider.current_mana = 0
-        hawk = self.summon_hawk(battle, rider)
+        self.cast(battle, rider, 'lava_dragon_eagle')
+        hawk = battle.mounted_unit_for(rider)
+        battle.move_unit(rider, core.Position(5, 5), via_skill=True, forced=True, max_distance=1)
+        self.assertIsNone(battle.mounted_unit_for(rider))
         self.save_board(battle, rider, '骑士被己方阵线围住，东侧可正式骑乘龙鹰进入攻击距离')
         manual = dict(type='move', unit_id=rider.unit_id, x=6, y=5)
 
@@ -93,7 +98,7 @@ class LavaGeometry(LavaRiderAudit):
         battle.perform_action({'type': 'end_turn'})
         self.assertIsNone(battle.pending_damage_choice)
         self.assertEqual(rider.get_status('悲歌召鹰').duration, 4)
-        self.assertEqual(owned_lava_hawks(battle, rider), [old])
+        self.assertEqual(owned_lava_hawks(battle, rider), [battle.mounted_unit_for(rider), old])
         friend, x, y = extras[0]
         battle.move_unit(friend, core.Position(x - 1, y), via_skill=True, forced=True)
         battle.perform_action({'type': 'end_turn'})
@@ -101,7 +106,7 @@ class LavaGeometry(LavaRiderAudit):
         battle.perform_action({'type': 'end_turn'})
         self.assertIn(f'{x},{y}', battle.pending_damage_choice['options'])
         battle.perform_action(dict(type='damage_choice', unit_id=rider.unit_id, target_unit_id=f'{x},{y}'))
-        self.assertEqual(len(owned_lava_hawks(battle, rider)), 2)
+        self.assertEqual(len(owned_lava_hawks(battle, rider)), 3)
         self.assertEqual(rider.get_status('悲歌召鹰').duration, 3)
 
     def marked_targets_keep_normal_skill_defenses(self):

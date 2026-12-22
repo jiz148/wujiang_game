@@ -100,7 +100,7 @@ class BoxerRingContracts(MirrorCommonAudit):
                      caster_mana=boxer.current_mana, ring_uses=uses, repeat_rejected=True)
         self.assertEqual((uses, boxer.current_mana), (1, 0))
         self.assertEqual(reactor.total_shields(), 0)
-        self.assertEqual(settled, [(9, True), (9, True), (10, False), (10, False), (10, False)])
+        self.assertEqual(settled, [(10, True), (10, True), (10, False), (10, False), (10, False)])
         self.assertEqual(frozen, {origin.offset(x, y) for x in (-1, 0, 1) for y in (-1, 0, 1) if x or y})
 
     def taunted_unit_can_end_after_the_opening_attack_or_after_no_legal_attack(self):
@@ -260,21 +260,21 @@ class BoxerRingContracts(MirrorCommonAudit):
         self.outcome(blocked_and_immune_no_lifesteal=True, clipped_pierce_paid=1.5, clipped_pierce_damage=1,
                      real_final_attack_damage=1, real_capped_heal=0.125)
 
-    def ring_damage_uses_effective_attack_against_the_current_defense(self):
+    def ring_taunt_causes_no_damage_even_when_attack_exceeds_defense(self):
+        from wujiang.tactical.skill_damage_catalog import skill_declares_damage
+
         losses = []
         for attack in (3, 4):
             boxer, foe = create_hero('excel_r206', 1), create_hero('excel_r162', 2)
             board = self.arena([(boxer, Position(5, 5)), (foe, Position(6, 5))], (boxer, foe))
-            boxer.base_stats.attack = attack
-            foe.base_stats.defense = 3
-            foe.current_hp = foe.max_health = 10
-            foe.current_mana = 0
-            cloak = foe.total_shields()
-            self.assertEqual(cloak, 0)
+            boxer.base_stats.attack, foe.base_stats.defense = attack, 3
+            foe.current_hp, foe.max_health, foe.current_mana = 10, 10, 0
+            self.assertEqual(foe.total_shields(), 0)
+            self.assertFalse(skill_declares_damage(boxer.get_skill('ring_taunt')))
             self.play(board, self.skill(boxer, 'ring_taunt'))
             losses.append(10 - foe.current_hp)
             self.assertTrue(foe.has_status('擂台嘲讽'))
-        self.assertEqual(losses, [0.5, 1])
+        self.assertEqual(losses, [0, 0])
         self.outcome(base_attack_3_loss=losses[0], effective_attack_4_loss=losses[1])
 
     def pierce_selection_keeps_the_first_cell_highlighted_when_the_second_is_clicked(self):

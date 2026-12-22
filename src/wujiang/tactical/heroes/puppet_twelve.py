@@ -12,6 +12,7 @@ from wujiang.tactical.heroes.common import (
     PassiveProtectionSkill, ShensuSkill, payload_direction, payload_position, positions_to_dict,
 )
 from wujiang.tactical.heroes.kanzaki import SummonFollowerSkill
+from wujiang.tactical.heroes.mechanics.clone_split import link_clone_health
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS, square_around_cells
 
 
@@ -104,6 +105,7 @@ class PuppetCopyUnit(AbstractHero):
 
 class PuppetCreateSkill(SummonFollowerSkill):
     """One extra free cast per owner turn, then ordinary paid 0.5-mana casts."""
+    public_summon_type = PuppetCopyUnit
 
     ai_nonhostile_throttle_exempt = True
 
@@ -347,7 +349,11 @@ class PuppetWallSkill(Skill):
             battle.log_public_event(f"{actor.name} 的傀儡之墙落格已失效。", source=actor)
             return
         for cell in cells:
-            battle.summon_unit(PuppetCopyUnit(actor.player_id, root), cell, summoner=root)
+            copy = PuppetCopyUnit(actor.player_id, root)
+            copy.is_unit_copy = True
+            copy.sync_health_with_source = True
+            battle.summon_unit(copy, cell, summoner=root)
+            link_clone_health(battle, actor, copy)
         battle.log_public_event(f"{actor.name} 在直线五格造出傀儡之墙。", source=actor)
 
 

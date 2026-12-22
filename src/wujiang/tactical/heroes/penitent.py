@@ -55,6 +55,7 @@ class DeclarationStatus(StatusEffect):
 
 
 class GodDeclarationSkill(Skill):
+    public_option_text = "{choice}。影响该种族的所有在场单位，持续 1 轮。"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
@@ -166,6 +167,7 @@ class GodDeclarationSkill(Skill):
 
 
 class MoonDarkSideSkill(Skill):
+    public_option_text = "将命中单位的种族改为「{choice}」。破魔，本场只能使用 1 次。"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
@@ -451,35 +453,37 @@ class PenitentShackleSkill(Skill):
 
 class PenanceDueStatus(StatusEffect):
     def __init__(self, source_player_id: int) -> None:
-        super().__init__("忏悔待决", "下次本人轮不对忏悔者一方造成实际生命伤害，则轮末血-1/2。")
+        super().__init__("忏悔待决", "仅统计下个本人回合。该回合的回合末效果和连锁结算完毕后，若仍未对忏悔者一方造成实际生命伤害，血-1/2。")
         self.penitent_player_id = source_player_id
         self.armed = False
         self.dealt_damage = False
 
-    def on_owner_turn_start(self, battle: Battle) -> None:
+    def on_owner_turn_open(self, battle: Battle) -> None:
         self.armed = True
         self.dealt_damage = False
+        self.description = "本回合内须对忏悔者一方造成实际生命伤害，否则回合末效果与连锁结算完毕后血-1/2。"
 
     def on_battle_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if (self.armed and ctx.source is self.owner and ctx.target.player_id == self.penitent_player_id
                 and ctx.actual_damage > 0 and battle.unit_belongs_to_current_turn(self.owner)):
             self.dealt_damage = True
+            self.description = "本回合已对忏悔者一方造成实际生命伤害，回合结束时不扣血。"
 
-    def on_owner_turn_end(self, battle: Battle) -> None:
+    def on_owner_turn_effects_complete(self, battle: Battle) -> None:
         owner = self.owner
         if owner is None or not self.armed:
             return
         if not self.dealt_damage and owner.alive:
             before = owner.current_hp
             owner.take_damage_fraction(0.5)
-            battle.log_public_event(f"{owner.name} 未在本轮伤害忏悔者一方，忏悔减血 {before - owner.current_hp:g}。",
+            battle.log_public_event(f"{owner.name} 未在本回合伤害忏悔者一方，忏悔减血 {before - owner.current_hp:g}。",
                                     target=owner)
         owner.remove_status(self, battle)
 
 
 class PenanceAttackTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("忏悔普攻", "普攻破魔；命中单位下次本人轮不伤害己方则血-1/2。")
+        super().__init__("忏悔普攻", "普攻破魔。被击中单位在下个本人回合内若未对忏悔者一方造成实际生命伤害，回合结束时血-1/2。")
 
     def basic_attack_payload_metadata(self, battle: Battle, actor: Unit,
                                       payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -497,6 +501,8 @@ class PenanceAttackTrait(Trait):
         if (ctx.source is not self.owner or ctx.is_skill or "attack" not in ctx.tags
                 or ctx.cancelled or not _present(ctx.target)):
             return
-        ctx.target.add_status(PenanceDueStatus(self.owner.player_id), source=self.owner)
-        battle.log_public_event(f"{ctx.target.name} 受到忏悔普攻附效，下次本人轮须伤害忏悔者一方。",
-                                source=self.owner, target=ctx.target)
+        status = PenanceDueStatus(self.owner.player_id)
+        ctx.target.add_status(status, source=self.owner)
+        if status in ctx.target.statuses:
+            battle.log_public_event(f"{ctx.target.name} 受到忏悔普攻附效，下个本人回合内须伤害忏悔者一方。",
+                                    source=self.owner, target=ctx.target)

@@ -50,10 +50,9 @@ class LavaSharedAudit(LavaRiderAudit):
 
     def chain_extended_into_basic_attack(self):
         near, far = (create_hero('elite_soldier', 2) for _ in range(2))
-        battle, rider = self.lava_board([(near, 10, 5), (far, 11, 5)], initial_count=27)
+        battle, rider = self.lava_board([(near, 10, 5), (far, 11, 5)], initial_count=29)
         self.summon_hawk(battle, rider, x=4, y=4, code='lava_sad_song')
-        self.summon_hawk(battle, rider, x=4, y=5)
-        self.summon_hawk(battle, rider, x=4, y=6)
+        self.assertFalse(rider.get_skill('lava_dragon_eagle').can_use(battle, rider)[0])
         near.current_hp = 0.25
         near.base_stats.defense = 1
         rider.current_mana = 0.5
@@ -84,7 +83,8 @@ class LavaSharedAudit(LavaRiderAudit):
 
     def protection_against_genuine_attacks(self):
         first, second = (create_hero('elite_soldier', 2) for _ in range(2))
-        battle, rider = self.lava_board([(first, 5, 4), (second, 6, 5)], enemy_first=True)
+        battle, rider = self.lava_board([(first, 5, 4), (second, 6, 5)], enemy_first=True,
+                                        after_mount_loss=True)
         for attacker in (first, second):
             attacker.base_stats.attack = 7
         rider.current_hp = 0.25

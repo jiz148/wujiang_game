@@ -138,7 +138,7 @@ class DemonContractSkill(Skill):
 
 class ReleasedTraitStatus(StatusEffect):
     def __init__(self, trait: Trait) -> None:
-        super().__init__("契约解除", f"暂时取消{trait.name}至下一本人轮开始。")
+        super().__init__("契约解除", f"以下特性暂停至自己的下个回合开始。{trait.original_text() or trait.description}")
         self.trait = trait
 
     def on_owner_turn_start(self, battle: Battle) -> None:
@@ -225,6 +225,7 @@ class ContractReleaseSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         trait = self.selected(actor, payload)
+        label = trait.display_label()
         actor.traits.remove(trait)
         trait.on_owner_removed(battle)
         if isinstance(trait, FlyingTrait):
@@ -235,7 +236,7 @@ class ContractReleaseSkill(Skill):
                 getattr(item, "grants_pass_through", False) for item in actor.traits))
         actor.add_status(ReleasedTraitStatus(trait), source=actor)
         actor.attacks_used = 0
-        battle.log_public_event(f"{actor.name} 暂时解除{trait.name}，重置本轮普攻次数。", source=actor)
+        battle.log_public_event(f"{actor.name} 暂时解除{label}，重置本轮普攻次数。", source=actor)
 
 
 class ContractBloodArraySkill(Skill):

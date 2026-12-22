@@ -88,9 +88,7 @@ class RemiChaosSkill(Skill):
             raise ActionMiss("【混沌】原定落点已失效，本次位移和环伤落空。")
         battle.move_unit(actor, destination, via_skill=True, max_distance=3, exact_distance=3, path=path or None, tags={"remi_chaos"})
         cells = square_around_cells(battle, battle.unit_cells(actor), radius=1)
-        for target in battle.units_at_cells(cells):
-            if target.unit_id == actor.unit_id:
-                continue
+        for target in battle.effect_units_at_cells(cells, ignore=actor):
             battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -122,10 +120,12 @@ class RemiChaosSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
         cells = self.get_target_cells_for_payload(battle, actor, payload)
-        return [unit for unit in battle.units_at_cells(cells) if unit.unit_id != actor.unit_id]  # type: ignore[list-item]
+        return battle.effect_units_at_cells(cells, ignore=actor)  # type: ignore[return-value]
 
 
 class RemiBatSkill(Skill):
+    public_summon_type = RemiBatSummon
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.r13_bat_score(self)
 
@@ -179,11 +179,11 @@ class RemiUndyingTrait(Trait):
         finally:
             owner._paying_skill_cost = paying
         if spent < 1 or owner.current_mana <= 0:
-            battle.log(f"{owner.name} 的【蕾米不灭】扣除了 {spent} 点魔，魔为 0，仍被破坏。")
+            battle.log(f"{owner.name} 的{self.display_label()}扣除了 {spent} 点魔，魔为 0，仍被破坏。")
             return
         owner.current_hp = 0.25
         owner.alive = True
-        battle.log(f"{owner.name} 的【蕾米不灭】使其保留 1/4 生命，并扣除了 {spent} 点魔。")
+        battle.log(f"{owner.name} 的{self.display_label()}使其保留 1/4 生命，并扣除了 {spent} 点魔。")
 
 
 def _payload_direction(payload: dict[str, Any]) -> tuple[int, int]:

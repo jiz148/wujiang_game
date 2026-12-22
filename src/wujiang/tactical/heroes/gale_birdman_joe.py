@@ -9,14 +9,13 @@ from typing import Any, Iterator
 from wujiang.tactical.engine.core import (
     ActionError, Battle, BattleComponent, DamageContext, Position, Skill, TargetContext, Trait, Unit,
 )
-from wujiang.tactical.heroes.ai_candidate_plan import SkillCandidatePlan
+from wujiang.tactical.heroes.ai_candidate_plan import SkillCandidatePlan, UNIT_DEDUPED_CANDIDATES
 from wujiang.tactical.heroes.ai_policy import AISkillCandidateContext, AISkillScoreContext, HeroAIPolicy
 from wujiang.tactical.heroes.common import match_payload_pattern, pattern_selection_preview, positions_to_dict
 from wujiang.tactical.heroes.mechanics.dragon_breath import RemoteDragonBreathSkill
 from wujiang.tactical.heroes.mechanics.mimic import MimicSkill
-from wujiang.tactical.heroes.mechanics.next_five_effects import (
-    damage_followup_effect_applies, remote_rectangle_patterns,
-)
+from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
+from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
 from wujiang.tactical.skill_damage_catalog import skill_declares_damage
 
 
@@ -27,24 +26,22 @@ def _damage_priority(target: Unit, damage: float) -> float:
 
 
 class JoeAIPolicy(HeroAIPolicy):
-    def _fan_windows(self, battle: Battle, actor: Unit, power: float):
+    def _fan_windows(self, battle: Battle, actor: Unit):
         fan = actor.skill_map().get("joe_feather_fan")
-        if fan is None or not fan.can_use(battle, actor)[0]:
-            return []
+        if not isinstance(fan, JoeFeatherFanSkill) or not fan.can_use(battle, actor)[0]:
+            return [], 0.0
+        self_value = fan.dispel_value(battle, actor, actor)
         targets = []
-        for unit in battle.all_units():
-            if (unit is actor or unit.magic_immunity or not battle.unit_can_be_selected(unit, actor=actor)[0]
+        for unit in battle.effect_units(battle.all_units(), ignore=actor):
+            if (not battle.unit_can_be_selected(unit, actor=actor)[0]
                     or not unit.alive or unit.banished or unit.position is None):
                 continue
-            friendly = unit.player_id == actor.player_id
-            damage = 0 if unit.dodge_charges else battle.damage_rule.calculate_damage(power, unit.stat("defense"))
-            score = _damage_priority(unit, damage) * (-1.3 if friendly else 1)
-            if not unit.dodge_charges and not unit.skill_non_damage_effects_blocked():
-                score += sum(15 * (1 if status.is_negative_for(battle, unit) == friendly else -1)
-                             for status in unit.statuses if status.duration is not None)
+            score = fan.dispel_value(battle, actor, unit)
             if score:
                 targets.append((battle.unit_cells(unit), score))
 
+        if not targets:
+            return [], self_value
         windows = []
         for left in range(1 - 7, battle.width):
             x0, x1 = max(0, left), min(battle.width - 1, left + 6)
@@ -52,9 +49,9 @@ class JoeAIPolicy(HeroAIPolicy):
                 y0, y1 = max(0, top), min(battle.height - 1, top + 6)
                 score = sum(value for body, value in targets
                             if any(x0 <= cell.x <= x1 and y0 <= cell.y <= y1 for cell in body))
-                if score > 0:
+                if score + max(0, self_value) > 12:
                     windows.append((score, x0, x1, y0, y1))
-        return sorted(windows, reverse=True)
+        return sorted(windows, reverse=True), self_value
 
     def normal_move_shortlist(self, battle: Battle, actor: Unit, cells: list[Position]):
         from wujiang.tactical.rooms.ai_move_candidates import NormalMoveShortlist, normal_move_details
@@ -72,9 +69,7 @@ class JoeAIPolicy(HeroAIPolicy):
                 value = _damage_priority(enemy, battle.damage_rule.calculate_damage(power, enemy.stat("defense")))
                 if value:
                     attack_targets.append((battle.unit_cells(enemy), value))
-        windows = self._fan_windows(battle, actor, power)
-        self_harm = (0.0 if actor.magic_immunity or actor.dodge_charges else
-                     1.3 * _damage_priority(actor, battle.damage_rule.calculate_damage(power, actor.stat("defense"))))
+        windows, self_value = self._fan_windows(battle, actor)
         attack_values, fan_values = {}, {}
         for cell in cells:
             attack_values[cell] = max((value for body, value in attack_targets
@@ -83,12 +78,12 @@ class JoeAIPolicy(HeroAIPolicy):
                                       default=0.0)
             best_fan = 0.0
             for value, x0, x1, y0, y1 in windows:
-                if value <= best_fan:
+                if value + max(0, self_value) <= best_fan:
                     break
                 if not (x0 - reach <= cell.x <= x1 + reach and y0 - reach <= cell.y <= y1 + reach):
                     continue
-                penalty = self_harm if x0 <= cell.x <= x1 and y0 <= cell.y <= y1 else 0.0
-                best_fan = max(best_fan, value - penalty)
+                own = self_value if x0 <= cell.x <= x1 and y0 <= cell.y <= y1 else 0.0
+                best_fan = max(best_fan, value + own)
             fan_values[cell] = best_fan
         combined = {cell: max(attack_values[cell], fan_values[cell]) for cell in cells}
         plan = normal_move_details(battle, actor, cells, combined)
@@ -154,13 +149,14 @@ class JoeTouchdownCandidates(SkillCandidatePlan):
 
 
 class JoeFeatherFanSkill(Skill):
+    ai_candidate_plan = UNIT_DEDUPED_CANDIDATES
     ai_enemy_impact_requirement = False
     ai_payload_value_owned = True
     target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
         super().__init__("joe_feather_fan", "羽毛扇",
-                         "本人轮一次；范内选7×7，按当前攻造成破魔伤害，结束命中者全部有限持续状态。",
+                         "本人回合一次，范内选7×7区域。没有伤害，破魔，结束命中单位的全部限时增益与减益。",
                          max_uses_per_turn=1, target_mode="cell")
 
     def patterns(self, battle: Battle, actor: Unit) -> list[list[Position]]:
@@ -191,44 +187,50 @@ class JoeFeatherFanSkill(Skill):
         return [unit for unit in occupants if unit.unit_id in frozen_ids]
 
     def directly_damages_on_use(self) -> bool:
-        return True
+        return False
 
     def ignores_shield_for_payload(self, battle: Battle, actor: Unit,
                                    payload: dict[str, Any]) -> bool:
         return True
 
-    def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        battle, actor = context.battle, context.actor
-        cells = context.effect_cells(self)
-        score = context.area_damage_value(self, cells)
-        if any(cell in cells for cell in battle.unit_cells(actor)) and not actor.magic_immunity:
-            harm = context.estimate_damage(actor, actor.stat("attack"), ignore_shield=True)
-            score -= min(harm, actor.current_hp) * 135.0
-            if harm >= actor.current_hp:
-                score -= 125.0
-        for unit in context.effect_units(self):
-            if unit.magic_immunity or unit.skill_non_damage_effects_blocked() or unit.dodge_charges > 0:
+    @staticmethod
+    def dispel_value(battle: Battle, actor: Unit, unit: Unit) -> float:
+        if unit.magic_immunity or unit.skill_non_damage_effects_blocked():
+            return 0.0
+        friendly = unit.player_id == actor.player_id
+        shield = unit.total_shields() > 0
+        score = (-18.0 if friendly else 18.0) if shield else 0.0
+        if unit.dodge_charges or (shield and any(c.ignores_incoming_piercing for c in unit.iter_components())):
+            return score
+        for status in unit.statuses:
+            if status.duration is None:
                 continue
-            for status in unit.statuses:
-                if status.duration is None:
-                    continue
-                value = 15.0 + 18.0 * sum(abs(status.modify_stat(stat, 4.0) - 4.0)
-                                          for stat in ("attack", "defense", "speed", "attack_range"))
-                good_to_remove = status.is_negative_for(battle, unit) == (unit.player_id == actor.player_id)
-                score += value if good_to_remove else -value
+            value = 15.0 + 18.0 * sum(abs(status.modify_stat(stat, 4.0) - 4.0)
+                                      for stat in ("attack", "defense", "speed", "attack_range"))
+            score += value if status.is_negative_for(battle, unit) == friendly else -value
+        return score
+
+    def ai_priority_score(self, context: AISkillScoreContext) -> float:
+        return self.ai_payload_value(context.battle, context.actor, context.payload)
+
+    def ai_payload_candidates(self, battle: Battle, actor: Unit,
+                              action: dict[str, Any]) -> list[dict[str, Any]]:
+        patterns = ((action.get("preview") or {}).get("selection") or {}).get("patterns", [])
+        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code, "cells": cells}
+                for cells in patterns]
+
+    def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
+        cells = battle.payload_positions(payload, "cells")
+        score = sum(self.dispel_value(battle, actor, unit) for unit in battle.effect_units_at_cells(cells))
         return score - 12.0 if score > 12.0 else -1000.0
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        cells = self.get_target_cells_for_payload(battle, actor, payload)
         for target in self.get_target_units_for_payload(battle, actor, payload):
-            hit = battle.resolve_damage(DamageContext(
-                source=actor, target=target, action_name=self.name, is_skill=True, ignore_shield=True,
-                attack_power=actor.stat("attack"), area_cell_hits=battle.unit_hit_count_for_cells(target, cells),
-                tags={"skill", self.code},
-            ))
-            recipient = hit.target
-            if (not recipient.alive or recipient.banished or recipient.skill_non_damage_effects_blocked()
-                    or not damage_followup_effect_applies(hit)):
+            if not target.alive or target.banished or target.position is None:
+                continue
+            recipient = piercing_nondamage_recipient(battle, actor, target, action_name=self.name,
+                                                     code=self.code, defend_all_targets=True)
+            if recipient is None:
                 continue
             removed = [status for status in list(recipient.statuses) if status.duration is not None]
             for status in removed:

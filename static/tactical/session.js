@@ -27,7 +27,7 @@ export function clearStoredIdentity(roomId) {
 }
 
 export function clearRoomView() {
-  if (state.connectionLostAt || state.battleSubmitting) showConnectionNotice();
+  if (state.connectionLostAt || state.battleSubmitting || state.battleRetry) showConnectionNotice();
   ui.lastLobbyRenderSignature = "";
   ui.lastHomeRenderSignature = "";
   ui.roomRequestEpoch += 1;
@@ -39,6 +39,8 @@ export function clearRoomView() {
   state.connectionLostAt = 0;
   state.reconnectedAt = 0;
   state.battleSubmitting = false;
+  state.battleSubmission = "";
+  state.battleRetry = null;
   state.lobbySubmitting = false;
   state.reconcilingAction = false;
   state.replayMode = false;
@@ -91,7 +93,20 @@ export function ensureDraftSelection() {
   return;
 }
 
-export function syncSelectedUnitAfterStateChange() {
+// Many public prompts have no prompt_id and reuse positional button codes.
+// A new question can therefore have the same actor and "required_option_0".
+export function pendingChoiceKey() {
+  const prompt = state.battle?.pending_damage_choice;
+  if (!prompt) return "";
+  const room = state.room;
+  return JSON.stringify([room?.room_id, room?.match_id, room?.viewer_player_id, room?.input_version,
+    Boolean(room?.viewer_ai_takeover), Boolean(state.replayMode), state.battle.input_player, prompt]);
+}
+
+export function syncSelectedUnitAfterStateChange(previousChoice = "") {
+  // A stationary pointer won't re-enter an unchanged button after a poll.
+  // Drop the old selection on entry, replacement or exit, not on each snapshot.
+  if (previousChoice !== pendingChoiceKey()) clearActionSelection();
   if (!state.battle) {
     state.selectedUnitId = "";
     state.inspectedUnitId = "";
@@ -105,7 +120,6 @@ export function syncSelectedUnitAfterStateChange() {
     return;
   }
   if (isDamageChoiceMode()) {
-    clearActionSelection();
     state.selectedUnitId = state.battle.pending_damage_choice.unit_id;
     return;
   }

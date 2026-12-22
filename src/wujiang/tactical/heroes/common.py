@@ -344,6 +344,15 @@ class StatModifierStatus(StatusEffect):
         self.range_delta = range_delta
         self.mana_delta = mana_delta
 
+    @property
+    def public_status_description(self) -> str:
+        if self.description or self.stat_modifiers_suppressed:
+            return self.description
+        return "，".join(f"{label} {value:+g}" for label, value in (
+            ("攻击", self.attack_delta), ("防御", self.defense_delta), ("速度", self.speed_delta),
+            ("射程", self.range_delta), ("魔力上限", self.mana_delta),
+        ) if value)
+
     @stat_dependencies(
         'attack_delta', 'defense_delta', 'speed_delta', 'range_delta', 'mana_delta', query_only=True)
     def modify_stat(self, stat_name: str, value: float) -> float:
@@ -382,6 +391,8 @@ class SourcedDefenseStatus(StatusEffect):
 
 
 class MagicImmunityStatus(StatusEffect):
+    public_status_flags = ("magic_immunity",)
+
     def __init__(self, *, source_name: str = "洗礼", duration: int = 1) -> None:
         super().__init__(
             f"魔免（来自{source_name}）" if source_name else "魔免",
@@ -711,6 +722,10 @@ class FlyingTrait(Trait):
     def __init__(self) -> None:
         super().__init__("飞行", "移动时无视其他单位。")
 
+    def original_text(self) -> str:
+        # Granted flight (e.g. 飞王魔术) has no row on the owner's card.
+        return super().original_text() or "飞行"
+
     def bind(self, owner: HeroUnit) -> "FlyingTrait":
         super().bind(owner)
         owner.ignore_units_while_moving = True
@@ -797,7 +812,7 @@ class PrecisionTrainingTrait(Trait):
 
     def _apply_slow(self, battle: Battle, target: HeroUnit) -> None:
         amount = min(2, max(0, target.stat("speed") - 1)) / 3 if direct_scoring() else 2
-        target.add_status(SlowStatus(amount, duration=1))
+        target.add_status(SlowStatus(amount, duration=1), source_component=self)
         battle.log(f"{target.name} 被精兵压制，下一回合速度下降。")
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
@@ -918,8 +933,63 @@ class ShensuSkill(SelfBuffSkill):
         existing = actor.get_status("神速")
         if existing is not None:
             actor.remove_status(existing, battle)
-        actor.add_status(NextNormalMoveBoostStatus(3))
+        actor.add_status(NextNormalMoveBoostStatus(3), source_component=self)
         battle.log(f"{actor.name} 获得了神速，本回合下一次普通移动格数 +3。")
+
+
+class InstantMoveReactionMixin:
+    """Instant moves that select the same single landing cell in either window."""
+
+    ai_owned_reaction_only = True
+    ai_reaction_score_phase = "after_hidden_source"
+
+    def reaction_preview(self, battle: Battle, actor: HeroUnit, queued_action: QueuedAction) -> dict[str, Any]:
+        return self.preview(battle, actor)
+
+    def can_react_with_payload(
+        self, battle: Battle, actor: HeroUnit, queued_action: QueuedAction,
+        payload: dict[str, Any] | None = None,
+    ) -> tuple[bool, str]:
+        try:
+            payload_position(payload or {})
+        except (ActionError, TypeError, ValueError):
+            return False, f"请先在棋盘上选择【{self.name}】的落点。"
+        if actor.cannot_move or actor.position is None:
+            return False, "当前无法位移。"
+        return super().can_react_with_payload(battle, actor, queued_action, payload)
+
+    def ai_reaction_score(self, context: AIReactionScoreContext) -> float:
+        # Hero-specific scoring (e.g. storm crossing damage) takes precedence.
+        destination = context.destination()
+        if (destination is None or context.actor.unit_id not in context.queued_action.reaction_target_unit_ids
+                or context.destination_still_targeted(destination)):
+            return -1000.0
+        threat = context.threat(context.actor)
+        if threat <= 0:
+            return -1000.0
+        skill_context = context.skill_context(self.code)
+        return threat + skill_context.move_score(destination, skill_context.hero_style()) / 2.0
+
+    def ai_lightweight_reaction_candidates(
+        self, battle: Battle, actor: HeroUnit, queued_action: QueuedAction,
+    ) -> list[tuple[float, dict[str, Any]]]:
+        window = battle.pending_chain
+        if (window is None or actor.position is None
+                or actor.unit_id not in queued_action.reaction_target_unit_ids):
+            return []
+        option = next((entry for entry in window.options_by_unit.get(actor.unit_id, ())
+                       if entry.action_code == self.code), None)
+        if option is None:
+            return []
+        # Use the offered cells once. A short escape conserves distance-based mana.
+        danger = set(queued_action.target_cells)
+        cells = (payload_position(cell) for cell in option.preview.get("cells", ()))
+        safe = (cell for cell in cells if danger.isdisjoint(battle.unit_cells_at(actor, cell)))
+        destination = min(safe, key=actor.position.distance_to, default=None)
+        if destination is None:
+            return []
+        return [(90.0, {"type": "chain_react", "unit_id": actor.unit_id,
+                        "action_code": self.code, **destination.to_dict()})]
 
 
 class DashMoveSkill(Skill):
@@ -1252,6 +1322,22 @@ class MultiTargetChainShieldSkill(Skill):
     def mana_cost_text(self) -> Optional[str]:
         return f"费 {int(self.mana_cost) if float(self.mana_cost).is_integer() else self.mana_cost} 魔/目标"
 
+    def to_public_dict(self, battle: Battle) -> dict[str, Any]:
+        data = super().to_public_dict(battle)
+        # A custom wall can charge one fixed fee for any number of targets.
+        # Only quote a linear price when the normal one-target rate applies.
+        if type(self).mana_cost_for_payload is MultiTargetChainShieldSkill.mana_cost_for_payload:
+            rate = self.mana_cost
+            if self.is_reaction and battle.pending_chain is not None:
+                payload = battle.pending_chain.queued_action.payload
+                rate *= max(0.0, float(payload.get("reaction_mana_multiplier", 1.0) or 1.0))
+            if data["mana_cost"] == rate or data["extra_turn_uses_available"]:
+                data["mana_cost_per_target"] = data["mana_cost"]
+        if (type(self).react is MultiTargetChainShieldSkill.react
+                and type(self).apply_shields is MultiTargetChainShieldSkill.apply_shields):
+            data["temporary_shield_gain"] = self.shield_amount
+        return data
+
     def can_react_with_payload(
         self,
         battle: Battle,
@@ -1475,8 +1561,12 @@ class DrainManaSkill(Skill):
         battle.log(f"{actor.name} 吸取了 {target.name} 的 {lost} 点魔力。")
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
-        targets = [unit for unit in battle.enemy_units(actor.player_id) if unit.position and actor.position and actor.position.distance_to(unit.position) <= self.direct_unit_target_range(battle, actor)]
-        return {"cells": positions_to_dict([unit.position for unit in targets if unit.position]), "target_unit_ids": [unit.unit_id for unit in targets], "secondary_cells": [], "requires_target": True}
+        reach = self.direct_unit_target_range(battle, actor)
+        targets = [unit for unit in battle.enemy_units(actor.player_id)
+                   if battle.unit_target_in_range_and_line(actor, unit, reach)]
+        return {"cells": [cell.to_dict() for unit in targets for cell in battle.unit_cells(unit)],
+                "target_unit_ids": [unit.unit_id for unit in targets],
+                "secondary_cells": [], "requires_target": True}
 
 
 class HardenSkill(SelfBuffSkill):
@@ -1510,7 +1600,8 @@ class HardenSkill(SelfBuffSkill):
                 duration=2,
                 tick_scope="owner_turn_start",
                 description="守 +1。",
-            )
+            ),
+            source_component=self,
         )
         battle.log(f"{actor.name} 进入变硬状态。")
 
@@ -1726,7 +1817,7 @@ class KnockbackSkill(Skill):
                 if (neighbor.x, neighbor.y) not in actor_cell_keys
             ]
         )
-        neighbors = [unit for unit in battle.units_at_cells(adjacent_cells) if unit.unit_id != center.unit_id]
+        neighbors = battle.effect_units_at_cells(adjacent_cells, ignore=center)
         for unit in neighbors:
             destination = self.outward_destination(battle, center, unit)  # type: ignore[arg-type]
             if destination is None:
@@ -1917,7 +2008,7 @@ class HeadshotSkill(SelfBuffSkill):
         )
 
     def apply_to_self(self, battle: Battle, actor: HeroUnit) -> None:
-        actor.add_status(HeadshotStanceStatus(duration=1))
+        actor.add_status(HeadshotStanceStatus(duration=1), source_component=self)
         actor.add_status(
             NextAttackBuffStatus(
                 "爆头强化",
@@ -1927,7 +2018,8 @@ class HeadshotSkill(SelfBuffSkill):
                 duration=1,
                 consume_on_attack_attempt=True,
                 normal_attack_only=True,
-            )
+            ),
+            source_component=self,
         )
         battle.log(f"{actor.name} 进入爆头准备状态。")
 
@@ -1983,7 +2075,8 @@ class DefendTwiceSkill(Skill):
                 duration=1,
                 tick_scope="owner_turn_start",
                 description="守 +1。",
-            )
+            ),
+            source_component=self,
         )
         battle.log(f"{target.name} 获得了来自 {actor.name} 的守*2加成。")
 
@@ -2054,7 +2147,7 @@ class BaptismSkill(Skill):
         ensure_distance(actor, target, actor.targeting_range())
         if target.race != "人类":
             raise ActionError("洗礼只能对人类使用。")
-        target.add_status(MagicImmunityStatus(source_name="洗礼", duration=1))
+        target.add_status(MagicImmunityStatus(source_name="洗礼", duration=1), source_component=self)
         battle.log(f"{target.name} 获得了魔免（来自洗礼）。")
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
@@ -2159,7 +2252,8 @@ class GreatHolyLightField(BattleFieldEffect):
                             duration=1,
                             tick_scope="owner_turn_start",
                             description="直到下次己方回合开始前守 +1。",
-                        )
+                        ),
+                        source_component=self,
                     )
                     battle.log(f"{unit.name} 获得了大圣光的守备加成。")
         if battle.unit_belongs_to_current_turn(owner) and self.duration is not None:
@@ -2196,6 +2290,13 @@ class GreatHolyLightSkill(SelfBuffSkill):
 
 class PassiveProtectionSkill(MultiTargetChainShieldSkill):
     shield_amount = 2
+
+    def to_public_dict(self, battle: Battle) -> dict[str, Any]:
+        data = super().to_public_dict(battle)
+        if (type(self).react is PassiveProtectionSkill.react
+                and type(self).apply_shields is PassiveProtectionSkill.apply_shields):
+            data["shield_gain"] = self.shield_amount
+        return data
 
     def __init__(self) -> None:
         super().__init__(
@@ -2371,7 +2472,7 @@ class PassiveEvasionSkill(Skill):
             completed = queued_action.payload.setdefault("completed_evasion_unit_ids", [])
             if original_recipient_id not in completed:
                 completed.append(original_recipient_id)
-        battle.log(f"{actor.name} 使用回避{'离开原定目标格' if destination != actor.position else '，但没有位移'}。")
+        battle.log(f"{actor.name} 使用回避{'，已移动' if before != actor.position else '，但没有位移'}。")
 
     def reaction_preview(self, battle: Battle, actor: HeroUnit, queued_action: QueuedAction) -> dict[str, Any]:
         cells = self.evade_cells(battle, actor)
@@ -2593,7 +2694,7 @@ class StealthSkill(SelfBuffSkill):
         existing = actor.get_status("隐身")
         if existing is not None:
             actor.remove_status(existing, battle)
-        actor.add_status(InvincibleUntilActionStatus())
+        actor.add_status(InvincibleUntilActionStatus(), source_component=self)
         glove = actor.skill_map().get("paralyzing_glove")
         if glove is not None:
             glove.cooldown_remaining = 0
@@ -2612,6 +2713,7 @@ class BlockSkill(SelfBuffSkill):
                 "格挡",
                 defense_delta=1,
                 description="下一次结算前守 +1。",
-            )
+            ),
+            source_component=self,
         )
         battle.log(f"{actor.name} 进入格挡姿态。")

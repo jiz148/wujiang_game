@@ -227,6 +227,8 @@ def floating_cannons_for(battle: Battle, owner: HeroUnit) -> list[HeroUnit]:
 
 
 class FloatingCannonsSkill(Skill):
+    public_summon_type = FloatingCannonSummon
+
     def __init__(self) -> None:
         super().__init__("floating_cannons", "浮游炮*4", "大招：召唤 4 个浮游炮到周围合法格。", max_uses_per_battle=1, target_mode="cell")
 

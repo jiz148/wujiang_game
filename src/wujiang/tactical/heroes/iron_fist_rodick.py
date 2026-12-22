@@ -41,18 +41,18 @@ class RodickPressureTrait(Trait):
                and any(cell in area for cell in battle.unit_cells(unit))
                for unit in battle.all_units()):
             self.stacks += 1
-            battle.log_public_event(f"{owner.name} 的铁腕蓄力达到{self.stacks}层。", source=owner)
+            battle.log_public_event(f"{owner.name} 的{self.display_label()}已叠{self.stacks}层，攻守各+{self.stacks}。", source=owner)
 
     def reset(self, battle: Battle) -> None:
         if self.stacks > 0:
             self.stacks = 0
             if self.owner is not None:
-                battle.log_public_event(f"{self.owner.name} 释放铁腕蓄力，攻守恢复。", source=self.owner)
+                battle.log_public_event(f"{self.owner.name} 的{self.display_label()}层数清零，攻守恢复。", source=self.owner)
 
 
 class RodickPressureResetTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("蓄力释放", "普攻或带伤技能完成后清空铁腕蓄力。")
+        super().__init__("蓄力释放", "普攻或带伤技能完成后清空累积的攻守加成。")
 
     def on_basic_attack_finished(self, battle: Battle, actor: Unit,
                                  payload: dict[str, Any], damage_contexts: list[DamageContext],
@@ -184,12 +184,16 @@ class SteelFistSkill(Skill):
 
 
 class DangerAuraStatus(StatusEffect):
+    public_status_flags = ("cannot_evade",)
+    public_duration_text = "本回合结束时到期"
+    public_skill_block_reason = "危险气场中无法回避。"
+
     def __init__(self, turn_number: int) -> None:
         super().__init__("危险气场", "本轮无法回避。")
         self.turn_number = turn_number
 
     def blocks_skill_use(self, battle: Battle, actor: Unit, skill: Skill) -> tuple[bool, str]:
-        return (True, "危险气场中无法回避。") if skill.code == "evasion" else (False, "")
+        return (True, self.public_skill_block_reason) if skill.code == "evasion" else (False, "")
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
         if ctx.target is self.owner:
@@ -247,7 +251,7 @@ class DangerAuraSkill(Skill):
             old = recipient.get_status("危险气场")
             if old is not None:
                 recipient.remove_status(old, battle)
-            recipient.add_status(DangerAuraStatus(battle.turn_number), source=actor)
+            recipient.add_status(DangerAuraStatus(battle.turn_number), source=actor, source_component=self)
             battle.record_skill_effect(recipient)
         battle.log_public_event(f"{actor.name} 展开危险气场。", source=actor)
 

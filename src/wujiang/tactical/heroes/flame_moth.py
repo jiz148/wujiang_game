@@ -208,7 +208,7 @@ class VolcanoGiftSkill(Skill):
         child = FlameSwordsman(actor.player_id, unit_id="flame_swordsman-preview")
         if not battle.unit_entry_allowed(child)[0]:
             return []
-        if not battle.can_place_unit(child, actor.position, ignore=actor, mover=child):
+        if not battle.can_place_unit(child, actor.position, ignore=actor, mover=child, summoning=True):
             return []
         return _samurai_near(battle, actor)
 
@@ -270,7 +270,7 @@ class VolcanoGiftSkill(Skill):
                 body.current_hp = 0.0
                 body.alive = False
             battle.cleanup_dead_units()
-            if not battle.can_place_unit(child, origin):
+            if not battle.can_place_unit(child, origin, summoning=True):
                 raise ActionError("火山的礼物原格无法容纳炎之剑豪。")
             battle.summon_unit(child, origin)
             battle.replace_hero_turn_slot(actor.unit_id, child.unit_id)

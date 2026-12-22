@@ -24,7 +24,6 @@ from wujiang.tactical.heroes.common import pattern_selection_preview
 from wujiang.tactical.heroes.common import pattern_signature
 from wujiang.tactical.heroes.common import payload_position
 from wujiang.tactical.heroes.common import payload_target_unit
-from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS
 
 
@@ -136,14 +135,6 @@ class LargeDrainManaSkill(DrainManaSkill):
         lost = target_ctx.target.drain_mana(1.0)
         actor.gain_mana(lost)
         battle.log(f"{actor.name} 吸取了 {target.name} 的 {lost} 点魔力。")
-
-    def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
-        targets = [
-            unit
-            for unit in battle.enemy_units(actor.player_id)
-            if unit.position and actor.position and actor.position.distance_to(unit.position) <= actor.targeting_range() + 1
-        ]
-        return {"cells": positions_to_dict([unit.position for unit in targets if unit.position]), "target_unit_ids": [unit.unit_id for unit in targets], "secondary_cells": [], "requires_target": True}
 
 
 class UnlimitedManaTemporaryStatus(StatusEffect):

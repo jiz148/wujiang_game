@@ -288,7 +288,7 @@ class MedicalRitualSkill(Skill):
 
     def allies(self, battle: Battle, actor: Unit, cells: list[Position] | None = None) -> list[Unit]:
         area = set(self.cells(battle, actor) if cells is None else cells)
-        return [unit for unit in battle.player_units(actor.player_id)
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id))
                 if _present(unit) and any(cell in area for cell in battle.unit_cells(unit))]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:

@@ -59,6 +59,7 @@ class DeclaredSkillWard(BattleFieldEffect):
 
 
 class BirdPierceDeclaration(Skill):
+    public_option_text = "本轮「{choice}」对自己及己方鸟人无效。"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

@@ -69,7 +69,6 @@ class MoveCandidateBuilderServices(Protocol):
     payload_is_legal: Any
     preview_positions: Any
     score_move_destination: Any
-    wyvern_move_score: Any
     zero_path_effect_score: Any
 
 class MoveCandidateBuilder:

@@ -20,7 +20,7 @@ class YashaLeapChoices(YashaNativeChoices):
         ship.current_hp = 0.5
         shooter.current_mana, shooter.base_stats.attack = 0, 8
         shooter.physical_immunity = shooter.magic_immunity = True
-        victim.current_hp, victim.current_mana, victim.base_stats.defense, victim.magic_immunity = 0.5, 0, 4, True
+        victim.current_hp, victim.current_mana, victim.base_stats.defense, victim.magic_immunity = 0.5, 0, 3, True
         self.advance(board, shooter)
         rider_hp = rider.current_hp
         self.play(board, self.strike(shooter, rider))
@@ -90,9 +90,9 @@ class YashaLeapChoices(YashaNativeChoices):
                                        (rider, opener, final_enemy), total=31)
         board.special_terrain_cells.update((7, y) for y in range(board.height))
         board.blocked_cells.add((5, 8))
-        opener.current_hp, opener.current_mana, opener.base_stats.defense = 0.5, 0, 5
+        opener.current_hp, opener.current_mana, opener.base_stats.defense = 0.5, 0, 4
         final_enemy.current_hp, final_enemy.current_mana = 0.5, 0
-        final_enemy.base_stats.defense, final_enemy.base_stats.attack = 4, 8
+        final_enemy.base_stats.defense, final_enemy.base_stats.attack = 3, 8
         final_enemy.magic_immunity = True
         rider.current_hp, ship.current_hp = 0.25, 0.5
         self.play(board, self.cannon(ship, 3, 1))

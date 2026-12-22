@@ -189,6 +189,7 @@ class BattleMovementMixin:
         ignore_units: bool = False,
         allow_anywhere: bool = False,
         use_movement_cost: bool = False,
+        step_costs: Optional[dict[str, list[int]]] = None,
     ) -> list[Position]:
         from wujiang.tactical.engine.core import (
             Position,
@@ -240,6 +241,20 @@ class BattleMovementMixin:
                         result.append(candidate)
             return result
         if use_movement_cost:
+            if step_costs is None and not ignore_units:
+                from wujiang.tactical.placement_queries import ordinary_move_tree
+                tree = ordinary_move_tree(self, unit, max_distance)
+                if tree is not None:
+                    return [Position(*xy) for xy, (dist, _) in tree.items()
+                            if dist and (exact_distance is None or dist == exact_distance)]
+            # Only the controlling browser requests this. Reuse the existing
+            # search, including pass-through positions and non-shortest edges
+            # needed to extend a player's own waypoints. Slots follow a 3x3
+            # direction pad. Its centre holds the minimum cost to reach this
+            # anchor. Zero in a direction means the step is unavailable.
+            if step_costs is not None:
+                step_filters = [component for component in unit.iter_components()
+                                if getattr(component, "checks_each_move_step", False)]
             distances: dict[Position, int] = {unit.position: 0}
             queue_counter = count()
             heap: list[tuple[int, int, Position]] = [(0, next(queue_counter), unit.position)]
@@ -247,6 +262,11 @@ class BattleMovementMixin:
                 dist, _, pos = heapq.heappop(heap)
                 if dist != distances.get(pos):
                     continue
+                if step_costs is not None:
+                    if dist >= max_distance:
+                        continue
+                    row = step_costs[f"{pos.x},{pos.y}"] = [0] * 9
+                    row[4] = dist
                 for nxt in self.neighbors(pos):
                     if not self.terrain_step_allowed(unit, pos, nxt,
                                                      skill_displacement=not use_movement_cost):
@@ -254,9 +274,13 @@ class BattleMovementMixin:
                     step_ignores_units = ignore_units and nxt != unit.position
                     if not self.can_traverse_position(unit, nxt, ignore_units=step_ignores_units):
                         continue
-                    next_dist = dist + self.normal_movement_step_cost(unit, pos, nxt)
+                    cost = self.normal_movement_step_cost(unit, pos, nxt)
+                    next_dist = dist + cost
                     if next_dist > max_distance:
                         continue
+                    if step_costs is not None and (not step_filters or all(
+                            component.normal_move_path_allowed(self, unit, [pos, nxt]) for component in step_filters)):
+                        row[(nxt.y - pos.y + 1) * 3 + nxt.x - pos.x + 1] = cost
                     if next_dist >= distances.get(nxt, 10**9):
                         continue
                     distances[nxt] = next_dist
@@ -350,6 +374,22 @@ class BattleMovementMixin:
                 raise ActionError(f"必须恰好位移 {exact_distance} 格。")
             return path
         if use_movement_cost:
+            if not ignore_units:
+                from wujiang.tactical.engine.core import Position
+                from wujiang.tactical.placement_queries import ordinary_move_tree
+                tree = ordinary_move_tree(self, unit, max_distance) if type(destination) is Position else None
+                if tree is not None:
+                    cell = destination.x, destination.y
+                    if cell not in tree:
+                        raise ActionError("找不到可行的移动路径。")
+                    if exact_distance is not None and tree[cell][0] != exact_distance:
+                        raise ActionError(f"必须恰好位移 {exact_distance} 格。")
+                    path = [destination]
+                    while (cell := tree[cell][1]) is not None:
+                        path.append(Position(*cell))
+                    path[-1] = unit.position
+                    path.reverse()
+                    return path
             queue_counter = count()
             heap: list[tuple[int, int, Position]] = [(0, next(queue_counter), unit.position)]
             parents: dict[Position, Optional[Position]] = {unit.position: None}
@@ -434,6 +474,7 @@ class BattleMovementMixin:
         triggered_by_reaction: bool = False,
         tags: Optional[set[str]] = None,
         forced: bool = False,
+        ignore_magic_immunity: bool = False,
     ) -> MoveContext:
         from wujiang.tactical.engine.core import (
             ActionError,
@@ -450,7 +491,8 @@ class BattleMovementMixin:
         action = self.resolving_action
         if (via_skill and action is not None and action.actor_id != unit.unit_id
                 and action.action_type in {"skill", "reaction_skill", "skill_effect"}
-                and not action.payload.get("from_field_effect") and unit.magic_immunity):
+                and not action.payload.get("from_field_effect") and unit.magic_immunity
+                and not ignore_magic_immunity):
             reason = f"{unit.name} 的魔免阻挡了技能位移。"
             self.log_public_event(reason, target=unit)
             return MoveContext(unit=unit, start=unit.position, end=unit.position, path=[unit.position],
@@ -469,7 +511,6 @@ class BattleMovementMixin:
                 and not getattr(unit, "allows_terrain_skill_displacement", False)):
             raise ActionError("地形单位不受技能位移效果影响。")
         carried_riders = [(rider, rider.position) for rider in self.riders_for(unit)]
-        mounted_on = self.mounted_unit_for(unit)
         if destination == unit.position and path is None:
             raise ActionError("目标位置不能与当前位置相同。")
         if not self.in_bounds(destination):
@@ -554,6 +595,8 @@ class BattleMovementMixin:
             self.log_public_event(f"{unit.name} 的移动不会被无效化。", source=unit)
         if ctx.cancelled:
             if not via_skill and not forced and not triggered_by_reaction:
+                if "spend_steps_on_cancel" in ctx.tags and unit.allows_split_normal_movement(self):
+                    unit.normal_move_steps_used += max(0, len(path) - 1)
                 unit.normal_move_actions_used += 1
                 unit.move_used = True
             ctx.end, ctx.path = ctx.start, [ctx.start]
@@ -575,22 +618,10 @@ class BattleMovementMixin:
             delta_y = destination.y - ctx.start.y
             for carried_rider, start in carried_riders:
                 carried_rider.position = start.offset(delta_x, delta_y)
+                if hasattr(carried_rider, "_resolution_actual_position"):
+                    carried_rider._resolution_actual_position = carried_rider.position
                 carried_rider.moved_this_turn = True
-        if mounted_on is not None and unit.position not in self.unit_cells(mounted_on):
-            self.clear_mounted_state(unit)
-        if unit.mounted_on_unit_id is None and not unit.is_mount:
-            rider_cells = set(self.unit_cells(unit))
-            for ship in self.units_at_cells(list(rider_cells)):
-                if (ship is not unit and ship.player_id == unit.player_id
-                        and rider_cells.issubset(self.unit_cells(ship))
-                        and (ship.allows_multiple_riders
-                             or (ship.is_mount and ship.mount_owner_id == unit.unit_id)
-                             or any(component.can_mount_unit(self, unit, ship)
-                                    for component in unit.iter_components())
-                             or any(component.can_be_mounted_by(self, ship, unit)
-                                    for component in ship.iter_components()))):
-                    self.set_mounted_state(unit, ship)
-                    break
+        self.sync_mounts_after_landing(unit)
         unit.moved_this_turn = unit.moved_this_turn or len(path) > 1
         if not triggered_by_reaction:
             if not via_skill and not forced:

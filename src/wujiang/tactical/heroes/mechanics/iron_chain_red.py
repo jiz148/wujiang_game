@@ -90,7 +90,7 @@ class IronChainPathSkill(H1LineDamageSkill):
         """
         for cell in cells:
             units = sorted(
-                [unit for unit in battle.units_at(cell) if unit.unit_id != actor.unit_id and unit.alive],
+                battle.effect_units_at_cells([cell], ignore=actor),
                 key=lambda unit: self._stable_unit_key(battle, unit),
             )
             if units:
@@ -135,7 +135,7 @@ class IronChainPathSkill(H1LineDamageSkill):
         return min(adjacent, key=lambda cell: (start.distance_to(cell), cell.y, cell.x))
 
     def affected_units(self, battle: Battle, actor: HeroUnit, cells: list[Position]) -> list[HeroUnit]:
-        return [unit for unit in battle.units_at_cells(cells) if unit.player_id != actor.player_id]  # type: ignore[return-value]
+        return [unit for unit in super().affected_units(battle, actor, cells) if unit.player_id != actor.player_id]
 
     def resolve_hit(self, battle: Battle, actor: HeroUnit, target: HeroUnit, cells: list[Position]) -> DamageContext:
         return battle.resolve_damage(
@@ -247,6 +247,6 @@ class RedRandomPierceTrait(Trait):
         result = "成功，本次动作破魔" if success else "未触发"
         # This result is explicitly public even when the declared area contains
         # a stealthed target and ordinary action logs are suppressed.
-        battle.log_public_event(f"{owner.name} 的【赤之随机破魔】{result}。", source=owner)
+        battle.log_public_event(f"{owner.name} 的{self.display_label()}判定破魔{result}。", source=owner)
 
 

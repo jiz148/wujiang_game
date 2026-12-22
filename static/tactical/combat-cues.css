@@ -19,10 +19,74 @@
   border-radius:9px;
   box-shadow:0 0 9px currentColor,inset 0 0 0 1px #071823;
   scale:1.07;
-  animation:combat-outline 1.25s ease-out both;
+  animation:combat-outline calc(1.25s * var(--combat-tempo,1)) ease-out both;
 }
 .combat-focus.is-hit { color:#ff796b; }
 .combat-focus.is-mana { color:#67caff; scale:1.01; }
+
+/* A single halo on the existing piece or its last cell. Keep labels clear
+   and track the live camera even if the board is rebuilt during the fade. */
+.combat-readouts > .combat-transition {
+  pointer-events:none;
+  color:#ffb87b;
+  animation:none;
+  --ring:combat-fall;
+  --scatter:combat-scatter;
+}
+.combat-transition.is-summon {
+  color:#85ffea;
+  --ring:combat-arrive;
+  --scatter:combat-gather;
+}
+.combat-transition::before,.combat-transition::after,.combat-transition i {
+  content:"";
+  position:absolute;
+  inset:6%;
+  border:2px solid currentColor;
+  border-radius:50%;
+  box-shadow:inset 0 0 9px currentColor,0 0 6px currentColor;
+  animation:var(--ring) var(--life-duration) cubic-bezier(.2,.74,.42,1) var(--life-delay) both;
+}
+.combat-transition::after {
+  inset:20%;
+  border:1px dashed currentColor;
+  rotate:18deg;
+  box-shadow:none;
+}
+.combat-transition.is-summon::after { inset:-10%; }
+.combat-transition i {
+  inset:44% 47%;
+  border:0;
+  border-radius:0;
+  background:currentColor;
+  box-shadow:none;
+  clip-path:polygon(50% 0,100% 70%,45% 100%,0 70%);
+  animation-name:var(--scatter);
+}
+.combat-transition i:nth-child(even) { inset:46% 48%; }
+@keyframes combat-fall {
+  0% { scale:1; opacity:0; }
+  12% { opacity:.96; }
+  38% { scale:.9; opacity:.82; }
+  100% { scale:.16; opacity:0; rotate:-42deg; }
+}
+@keyframes combat-scatter {
+  0%,18% { transform:translateY(-230%) scale(.4); opacity:0; }
+  34% { opacity:1; }
+  100% { transform:translateY(-620%) rotate(60deg); opacity:0; }
+}
+@keyframes combat-arrive {
+  0% { scale:.25; opacity:0; }
+  20% { opacity:1; }
+  48% { scale:1.12; opacity:.72; }
+  100% { scale:1.26; rotate:55deg; opacity:0; }
+}
+@keyframes combat-gather {
+  0% { transform:translateY(-610%) scale(.8); opacity:0; }
+  30% { opacity:1; }
+  100% { transform:translateY(-210%) scale(0); opacity:0; }
+}
+body.reduce-motion .combat-transition { display:none; }
 
 /* One scale for the live edge, delayed damage and empty part of the ring. */
 .board-piece[data-unit-id] .piece-ring::before {
@@ -44,13 +108,16 @@
 }
 
 /* Travel and contact share the same clock as the ring and the loss readout. */
+.battle-vfx .battle-vfx-muzzle { animation-duration:calc(220ms * var(--combat-tempo,1)); }
+.battle-vfx :is(.battle-vfx-bolt-mark,.battle-vfx-explosion) { animation-duration:calc(520ms * var(--combat-tempo,1)); }
+.battle-vfx .battle-vfx-splash { animation-duration:calc(420ms * var(--combat-tempo,1)); }
 .battle-vfx .battle-vfx-projectile,
 #chess-battle-vfx .chess-vfx-trail.is-attack {
   height:4px;
   background:linear-gradient(90deg,transparent 0%,#ffab51 57%,#fff6ce 93%,#fff);
   box-shadow:0 0 7px #ffad5277;
   animation:strike-travel var(--flight) cubic-bezier(.55,0,.85,.55) both,
-    strike-dissolve 155ms ease-out var(--flight) forwards;
+    strike-dissolve calc(155ms * var(--combat-tempo,1)) ease-out var(--flight) forwards;
 }
 @keyframes strike-travel {
   from { scale:.02 1; opacity:0; }
@@ -61,6 +128,155 @@
   from { opacity:1; }
   to { opacity:0; clip-path:inset(0 0 0 96%); }
 }
+
+/* Transient, board-relative marks. One em is the current rendered tile. */
+.combat-motion {
+  position:absolute;
+  pointer-events:none;
+  width:1em;
+  height:1em;
+  translate:-50% -50%;
+}
+.combat-motion::before,.combat-motion::after,.combat-motion > i {
+  content:"";
+  position:absolute;
+  box-sizing:border-box;
+}
+.motion-ranged::before {
+  top:50%;
+  right:50%;
+  width:1.15em;
+  height:max(5px,.115em);
+  transform-origin:100% 50%;
+  rotate:var(--heading);
+  background:linear-gradient(90deg,transparent,#f4a144 48%,#ffdc92 72%,#fff 92%);
+  clip-path:polygon(0 50%,74% 26%,72% 0,100% 50%,72% 100%,74% 74%);
+  animation:combat-flight var(--flight) cubic-bezier(.3,.1,.7,.65) both;
+}
+@keyframes combat-flight {
+  from { translate:var(--from-x) calc(var(--from-y) - 50%); opacity:0; scale:.12 1; }
+  25%,89% { opacity:1; scale:1 1; }
+  to { translate:0 -50%; opacity:0; scale:.3 1; }
+}
+.motion-melee::before {
+  inset:44% -8%;
+  rotate:calc(var(--heading) - 50deg);
+  clip-path:polygon(0 65%,33% 35%,74% 4%,100% 0,75% 50%,38% 90%,0 100%);
+  background:linear-gradient(90deg,#ff9037,#fffbee,#ffd27a);
+  animation:combat-cut var(--motion-time) ease-out var(--flight) both;
+}
+@keyframes combat-cut {
+  from { scale:.2 1; opacity:0; }
+  16% { scale:1.1 1; opacity:1; }
+  65%,to { scale:1.25 0; opacity:0; }
+}
+.motion-ranged::after,.motion-melee::after,.motion-dodge::after {
+  inset:4%;
+  border:max(1px,.036em) solid #ffe1a4;
+  box-shadow:0 0 .1em #ffbd6080;
+  border-radius:50%;
+  animation:combat-ring var(--motion-time) ease-out var(--flight) both;
+}
+@keyframes combat-ring {
+  from { opacity:0; scale:.38; }
+  12% { opacity:1; }
+  to { opacity:0; scale:1.25; }
+}
+.motion-area { inset:0; width:100%; height:100%; translate:none; }
+.motion-area svg { display:block; height:100%; width:100%; overflow:visible; pointer-events:none; }
+.motion-area path {
+  stroke:var(--vfx-main);
+  fill:var(--vfx-main);
+  fill-opacity:.2;
+  animation:combat-spread var(--motion-time) ease-out both;
+}
+@keyframes combat-spread {
+  from { stroke-width:.015em; opacity:.2; }
+  19% { stroke-width:.055em; opacity:.8; }
+  85%,to { stroke-width:.35em; opacity:0; }
+}
+.motion-guard::before,.motion-shatter::before {
+  inset:4% 10% 0;
+  background:linear-gradient(125deg,#fff 0%,#79e6ffad 35%,#90d5ff42 45%,#49cafa77 90%);
+  clip-path:polygon(50% 0,98% 16%,95% 53%,85% 72%,50% 100%,15% 72%,5% 53%,2% 16%,50% 0,
+    50% 6%,9% 20%,12% 51%,22% 68%,50% 91%,78% 68%,88% 51%,91% 20%,50% 6%);
+  animation:combat-aegis var(--motion-time) both;
+}
+@keyframes combat-aegis {
+  from { opacity:0; scale:.8; }
+  10%,48% { opacity:1; scale:1.1; }
+  to { opacity:0; scale:1.02; }
+}
+.motion-guard::after {
+  inset:1%;
+  border:max(1px,.025em) solid #adf5ff;
+  box-shadow:inset 0 0 .2em #80eaffbc,0 0 .18em #3288ffc9;
+  border-radius:50%;
+  animation:combat-ring var(--motion-time) ease-out both;
+}
+.motion-shatter::before { animation-duration:calc(var(--motion-time) * .46); }
+.motion-shatter > i {
+  left:43%;
+  top:36%;
+  height:28%;
+  width:14%;
+  rotate:calc(var(--step) * 51.43deg);
+  clip-path:polygon(10% 0,100% 34%,64% 100%,0 43%);
+  background:linear-gradient(145deg,#fff 15%,#a6f7ff 50%,#39a8e9 51%,#81d7ff);
+  animation:combat-fracture var(--motion-time) ease-out both;
+}
+.motion-shatter > i:nth-child(even) { height:19%; width:10%; }
+@keyframes combat-fracture {
+  0%,10% { transform:translateY(-.2em) scale(.4); opacity:0; }
+  28% { transform:translateY(-.54em) rotate(17deg) scale(1.1); opacity:1; }
+  93%,to { transform:translateY(-.9em) rotate(86deg) scale(.6); opacity:0; }
+}
+.motion-heal::before {
+  inset:0;
+  border-radius:50%;
+  box-shadow:inset 0 -.18em .23em #6cf9b1bb,0 0 .15em #58e39c87;
+  animation:combat-rise var(--motion-time) ease-out both;
+}
+.motion-heal > i {
+  left:calc(8% + var(--step) * 34%);
+  bottom:8%;
+  width:16%;
+  height:16%;
+  background:#8affc1;
+  clip-path:polygon(35% 0,65% 0,65% 35%,100% 35%,100% 65%,65% 65%,65% 100%,35% 100%,35% 65%,0 65%,0 35%,35% 35%);
+  animation:combat-rise calc(var(--motion-time) * .8) ease-out calc(var(--motion-time) * .1 * var(--step)) both;
+}
+@keyframes combat-rise {
+  from { translate:0 .12em; opacity:0; }
+  25%,50% { opacity:1; }
+  to { translate:0 -.95em; opacity:0; }
+}
+.motion-evade > i {
+  inset:5%;
+  border-radius:50%;
+  border:max(1px,.025em) solid #a1f4ff;
+  background:radial-gradient(circle,#70dcff3d 45%,#a3fbff80 70%);
+  translate:calc(var(--from-x) * (1 - var(--step) * .33)) calc(var(--from-y) * (1 - var(--step) * .33));
+  animation:combat-echo calc(var(--motion-time) * .52) ease-out calc(var(--motion-time) * .075 * var(--step)) both;
+}
+@keyframes combat-echo {
+  from { opacity:0; scale:.8; }
+  14% { opacity:.72; }
+  to { opacity:0; scale:1.08; }
+}
+.motion-chain::before {
+  inset:-3%;
+  border-radius:50%;
+  border:max(1px,.035em) dashed #ffe2a3;
+  box-shadow:0 0 .16em #ffca60ab;
+  animation:combat-turn var(--motion-time) ease-out both;
+}
+@keyframes combat-turn {
+  from { scale:1.38; opacity:0; rotate:-15deg; }
+  25%,64% { scale:1; opacity:1; }
+  to { scale:.94; opacity:0; rotate:16deg; }
+}
+body.reduce-motion .combat-motion { display:none; }
 .battle-vfx .battle-vfx-impact {
   animation-delay:var(--flight,0ms);
   animation-fill-mode:both;
@@ -92,16 +308,16 @@
   height:5px;
   translate:-50% -50%;
   rotate:-34deg;
-  animation:impact-cut 175ms ease-out both;
+  animation:impact-cut calc(175ms * var(--combat-tempo,1)) ease-out both;
 }
 .impact-sparks::after { width:62%; height:3px; rotate:65deg; }
 .impact-sparks i {
   width:15px;
   height:3px;
   transform-origin:0 50%;
-  animation:impact-fleck 295ms cubic-bezier(.1,.65,.4,1) both;
+  animation:impact-fleck calc(295ms * var(--combat-tempo,1)) cubic-bezier(.1,.65,.4,1) both;
 }
-.impact-sparks i:nth-child(even) { width:10px; height:2px; animation-duration:235ms; }
+.impact-sparks i:nth-child(even) { width:10px; height:2px; animation-duration:calc(235ms * var(--combat-tempo,1)); }
 @keyframes impact-cut {
   from { scale:.24 .7; }
   30% { scale:1 1.3; opacity:1; }
@@ -137,6 +353,7 @@
   gap:3px 6px;
 }
 .battle-action-cue.is-defense { --ink:#a3d8ff; --edge:#77b6ee; }
+.battle-action-cue.is-prior { filter:brightness(.8); box-shadow:none; }
 .battle-action-cue.is-move { --ink:#8fefd1; --edge:#56b99e; }
 .battle-action-cue.is-attack { --ink:#ffb68b; --edge:#ef9961; }
 .battle-action-cue__actor {
@@ -171,6 +388,17 @@
 .battle-loss:has(.battle-loss__hp) { --edge:#e17e75; }
 .battle-loss__hp { color:#ff9385; }
 .battle-loss__mana { color:#72caff; }
+.battle-loss__change {
+  max-width:min(13em,48vw);
+  white-space:normal;
+  overflow-wrap:anywhere;
+  color:#9aefda;
+  font-size:13px;
+  font-weight:600;
+}
+.battle-loss:has(.battle-loss__change):not(:has(.battle-loss__hp,.battle-loss__mana)) { --edge:#589e99; }
+.battle-loss__change[data-trend="loss"] { color:#ffc795; }
+.battle-loss__change[data-trend="action"] { color:#ffdf87; }
 .battle-loss__hp + .battle-loss__mana { border-top:1px solid #ffffff28; padding-top:2px; }
 .colorblind-mode .battle-loss__hp { color:#ffc775; }
 .colorblind-mode .battle-loss__mana { color:#84e8ff; }
@@ -233,6 +461,7 @@ body.hide-combat-feedback .battle-canvas .combat-feedback-feed { display:none; }
   overflow-wrap:anywhere;
 }
 .battle-canvas .combat-feedback-item:not(:first-child) { display:none; }
+.battle-canvas:has(#chain-response:not([hidden])) .combat-feedback-feed { visibility:hidden; }
 .is-move .combat-feedback-icon::before { content:"➜"; }
 .chess-shell .chess-live-action { width:max-content; max-width:95%; font-size:14px; border-radius:4px; }
 .chess-shell:has(.chess-live-action) .chess-toast { bottom:114px; }

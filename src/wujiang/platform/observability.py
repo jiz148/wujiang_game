@@ -33,7 +33,7 @@ ROOM_ROUTE_TEMPLATES = {
     "/api/rooms/set-seat-team",
     "/api/rooms/simulation-control", "/api/rooms/start", "/api/rooms/state",
     "/api/rooms/surrender", "/api/rooms/tutorial-retry", "/api/rooms/tutorial-select-unit",
-    "/api/rooms/tutorial-start",
+    "/api/rooms/tutorial-start", "/api/rooms/practice",
 }
 
 STRATEGY_ROUTE_TEMPLATES = {

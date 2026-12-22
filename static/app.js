@@ -2,12 +2,16 @@
 import { bindEvents, ensureDynamicUiScaffolding } from './core/events.js';
 import { recordProductEvent, roomQueryId } from './core/net.js';
 import { refreshState, render } from './core/render.js';
+import { retryBattleSubmission } from './tactical/room-api.js';
 import { markConnectionLost, showConnectionNotice } from './core/connection.js';
 import { state, ui } from './core/state.js';
 import { initializeProfileState } from './platform/auth.js';
-import { initializeAuthState, refreshAuthSession, refreshRecentMatches } from './platform/home.js';
+import { initializeAuthState, refreshAuthSession } from './platform/home.js';
 import { hydrateStaticLabels, syncIdentityFromUrl } from './tactical/session.js';
 import { roomPollDelay } from './tactical/spectator-timing.js';
+import { bindSelectionTools } from './tactical/selection-tools.js';
+import { bindBattleControls } from './tactical/battle-controls.js';
+import { bindActionRecap } from './tactical/action-recap.js';
 
 // 界面整个由 JS 渲染，因此一次未捕获的异常就等于一块空白或一个卡住不动的按钮，
 // 玩家无从判断是网络问题还是程序缺陷。render() 又几乎被所有交互调用，它抛出的
@@ -61,7 +65,6 @@ async function connectSession() {
       return;
     }
     syncIdentityFromUrl();
-    void refreshRecentMatches();
     await refreshState({ preserveScreen: false });
   } catch (error) {
     if (error instanceof Error || sessionReady) throw error;
@@ -78,15 +81,45 @@ function reconnect() {
   else if (state.authUser) void refreshState();
 }
 
-window.addEventListener("DOMContentLoaded", () => {
+// A failed stylesheet does not stop DOMContentLoaded. Retry only those requests,
+// preserving link order. Never wait indefinitely or reload a running match.
+function retryMissingStyles() {
+  const root = getComputedStyle(document.documentElement);
+  const missing = Array.from(document.querySelectorAll('link[rel="stylesheet"]')).filter(link => {
+    if (link.disabled || new URL(link.href).origin !== location.origin) return false;
+    // The last rule in each critical sheet also detects a stale or partial response.
+    if (link.dataset.layout && !root.getPropertyValue(link.dataset.layout)) return true;
+    // A failed same-origin request may still have an empty or unreadable sheet.
+    try { return !link.sheet?.cssRules.length; } catch { return true; }
+  });
+  if (!missing.length) return;
+  const requests = missing.map(link => new Promise(resolve => {
+    const url = new URL(link.href);
+    url.searchParams.set("retry", "1");
+    link.addEventListener("load", resolve, {once:true});
+    link.addEventListener("error", resolve, {once:true});
+    link.href = url.href;
+  }));
+  return Promise.race([Promise.all(requests), new Promise(resolve => setTimeout(resolve, 1200))]);
+}
+
+window.addEventListener("DOMContentLoaded", async () => {
   try {
+    const retry = retryMissingStyles();
+    if (retry) await retry;
     hydrateStaticLabels();
     initializeAuthState();
     initializeProfileState();
     ensureDynamicUiScaffolding();
     globalThis.WujiangBattleFeedback?.initialize();
     bindEvents();
-    document.getElementById("connection-retry").addEventListener("click", reconnect);
+    bindSelectionTools(render);
+    bindBattleControls(render);
+    bindActionRecap();
+    document.getElementById("connection-retry").addEventListener("click", () => {
+      if (document.getElementById("connection-notice").dataset.tone === "resubmit") retryBattleSubmission();
+      else reconnect();
+    });
     void connectSession().catch(reportFailure);
   } catch (error) {
     reportFailure(error);
@@ -94,7 +127,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   // 这不是 WebSocket。大厅和对局里别人的变化靠短轮询拉 /api/rooms/state。
-  // 自走棋观战读已提交帧，高倍速时最多每秒取五帧；普通对局保持原周期。
+  // 自走棋观战与 AI 移动预览最多每秒取五帧，玩家选招时保持原周期。
   // 上一次还没回来就不发下一次，断线会逐步退避，避免把页面堵死。
   ui.pollHandle = window.setInterval(() => {
     if (checkingSession || ui.refreshInFlight) return;

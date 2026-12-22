@@ -1,4 +1,4 @@
-"""R236 answered attack, mount, area and reflected-damage behavior."""
+"""R236 attack, mount, area and damage-triggered ultimate reset behavior."""
 
 import sys
 import unittest
@@ -18,9 +18,9 @@ from wujiang.tactical.rooms.tendency.decide import _skill_payload as tendency_sk
 
 class R236AnsweredRules(unittest.TestCase):
     @staticmethod
-    def board():
+    def board(enemy_code="elite_soldier"):
         with mock.patch("wujiang.tactical.heroes.registry.opening_player_for_units", return_value=1):
-            battle = create_battle("excel_r236", "elite_soldier")
+            battle = create_battle("excel_r236", enemy_code)
         actor = next(iter(battle.player_units(1)))
         enemy = next(iter(battle.player_units(2)))
         actor.position, enemy.position = Position(3, 3), Position(7, 3)
@@ -151,6 +151,9 @@ class R236AnsweredRules(unittest.TestCase):
 
     def test_axe_ai_counts_each_intersecting_terrain_field_once(self):
         battle, actor, enemy = self.board()
+        # Leave four cells to the right of the mounted knight on this board.
+        battle.move_unit(battle.mounted_unit_for(actor), Position(2, 3))
+        self.assertEqual(actor.position, Position(2, 3))
         axe = actor.get_skill("mountain_axe")
         cells = next(line for line in axe.patterns(battle, actor)
                      if enemy.position in line and len(line) == 4)
@@ -173,7 +176,7 @@ class R236AnsweredRules(unittest.TestCase):
         self.assertIn(wall, battle.field_effects)
         self.assertIn(outside, battle.field_effects)
 
-    def test_reflection_uses_original_power_and_resets_ultimate(self):
+    def test_knight_skill_damage_can_reset_ultimate_without_hurting_attacker(self):
         battle, actor, enemy = self.board()
         battle.clear_mounted_state(actor)
         actor.position, enemy.position = Position(3, 3), Position(5, 3)
@@ -185,26 +188,65 @@ class R236AnsweredRules(unittest.TestCase):
             battle.resolve_damage(DamageContext(
                 source=enemy, target=actor, attack_power=6, is_skill=True,
                 action_name="来袭技能", tags={"skill"}))
-        self.assertEqual(sum(call.kwargs.get("action_name") == "巨骑士返伤硬币"
-                             for call in coin.call_args_list), 1)
+        coin.assert_called_once_with(0.5, action_name="巨骑士重置大招硬币",
+                                     beneficiary_player_id=actor.player_id)
         self.assertLess(actor.current_hp, 20)
-        self.assertLess(enemy.current_hp, 30)
+        self.assertEqual(enemy.current_hp, 30)
         self.assertEqual(ultimate.uses_this_battle, 0)
-        self.assertTrue(any("返伤硬币" in line for line in battle.logs))
+        self.assertTrue(any("重置大招硬币为正面" in line for line in battle.logs))
 
-    def test_horse_reflection_uses_owner_ultimate_and_no_recursive_coin(self):
-        battle, actor, enemy = self.board()
+    def test_lethal_basic_hit_on_ridden_horse_can_reset_owner_ultimate(self):
+        # Use an attacker without the elite soldier's own suppression roll.
+        battle, actor, enemy = self.board("bard")
         horse = battle.mounted_unit_for(actor)
         ultimate = actor.get_skill("ancient_magnitude")
         ultimate.uses_this_battle = 1
         with mock.patch.object(battle, "roll_chance", return_value=True) as coin:
             battle.resolve_damage(DamageContext(
-                source=enemy, target=horse, attack_power=8, is_skill=False,
+                source=enemy, target=horse, attack_power=8, raw_damage=1, is_skill=False,
                 action_name="来袭普攻", tags={"attack"}))
-        self.assertEqual(sum(call.kwargs.get("action_name") == "巨骑士返伤硬币"
-                             for call in coin.call_args_list), 1)
+        coin.assert_called_once_with(0.5, action_name="巨骑士重置大招硬币",
+                                     beneficiary_player_id=actor.player_id)
+        self.assertFalse(horse.alive)
         self.assertEqual(ultimate.uses_this_battle, 0)
-        self.assertLess(enemy.current_hp, 30)
+        self.assertEqual(enemy.current_hp, 30)
+
+    def test_reset_only_follows_current_summoned_mount_and_rolls_per_hit(self):
+        from wujiang.tactical.heroes.yasha_ship import YashaFourLegShip
+
+        battle, actor, enemy = self.board()
+        horse = battle.mounted_unit_for(actor)
+        battle.clear_mounted_state(actor)
+        horse.position = Position(0, 0)
+        ship = YashaFourLegShip(actor.player_id)
+        ship.mount_owner_id = actor.unit_id
+        battle.add_unit(ship, actor.position)
+        battle.set_mounted_state(actor, ship)
+        ultimate = actor.get_skill("ancient_magnitude")
+        ultimate.uses_this_battle = 1
+        with mock.patch.object(battle, "roll_chance", side_effect=[False, True]) as coin:
+            for target, uses in ((horse, 1), (ship, 1), (ship, 0)):
+                battle.resolve_damage(DamageContext(
+                    source=enemy, target=target, attack_power=0, raw_damage=0.25,
+                    is_skill=True, action_name="连续来袭技能", tags={"skill"}))
+                self.assertEqual(ultimate.uses_this_battle, uses)
+        self.assertEqual(coin.call_count, 2)
+        self.assertEqual(enemy.current_hp, 30)
+
+    def test_reset_ignores_non_attack_damage_zero_loss_and_ai_probes(self):
+        battle, actor, enemy = self.board()
+        horse = battle.mounted_unit_for(actor)
+        ultimate = actor.get_skill("ancient_magnitude")
+        ultimate.uses_this_battle = 1
+        with mock.patch.object(battle, "roll_chance") as coin:
+            for skill, loss, probe in ((False, 0.25, False), (True, 0, False), (True, 0.25, True)):
+                with mock.patch.object(battle, "_ai_probe_active", probe, create=True):
+                    battle.resolve_damage(DamageContext(
+                        source=enemy, target=horse, attack_power=1, raw_damage=loss,
+                        is_skill=skill, action_name="重置条件检查"))
+            coin.assert_not_called()
+        self.assertEqual(ultimate.uses_this_battle, 1)
+        self.assertEqual(enemy.current_hp, 30)
 
 
 if __name__ == "__main__":

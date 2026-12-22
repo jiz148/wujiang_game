@@ -127,13 +127,85 @@ class RoomLobbyMixin:
         return sum(seat.random_quota for seat in self._team_seats(team_id))
 
 
-    def _reset_random_quotas_to_defaults(self, team_ids: tuple[int, ...] | None = None) -> None:
+    def _standard_seat_teams(self, count: int, *, remove: int | None = None) -> list[int]:
+        """Plan a classic/random lobby edit without moving the people attached to seats."""
+        from wujiang.tactical.rooms.multiplayer import default_team_for_seat
+
+        current = [self.seats[i].team_id for i in sorted(self.seats)]
+        grouped = len(current) if self.mode in ("classic", "random") else None
+        if all(team == default_team_for_seat(i, grouped_count=grouped)
+               for i, team in enumerate(current, 1)):
+            return [default_team_for_seat(i, grouped_count=count) for i in range(1, count + 1)]
+
+        # Retain custom sides, even when their numbers aren't consecutive.
+        teams = [team for i, team in enumerate(current, 1) if i != remove][:count]
+        sides = sorted(set(current))
+        if len(sides) == 1:
+            sides.append(2 if sides[0] == 1 else 1)
+        while len(teams) < count:
+            teams.append(min(sides, key=teams.count))
+        if count < len(current) and len(set(teams)) == 1:
+            teams[-1] = next(team for team in sides if team != teams[0])
+        return teams
+
+
+    def _default_random_size(self, teams: list[int]) -> int:
+        return max(self.random_roster_preference, max(teams.count(team) for team in set(teams)))
+
+
+    def _shared_quotas(self, size: int, team_ids: tuple[int, ...] | None = None) -> dict[int, int]:
+        """Open seats have a share too, so joining or reconnecting leaves teammates alone."""
+        quotas = {}
         for team_id in self._team_ids() if team_ids is None else team_ids:
-            for index, seat in enumerate(self._team_seats(team_id)):
-                seat.random_quota = self.random_roster_size if index == 0 else 0
+            seats = self._team_seats(team_id)
+            if not seats:  # The last player may have just switched sides.
+                continue
+            base, extra = divmod(size, len(seats))
+            for index, seat in enumerate(seats):
+                quotas[seat.player_id] = base + int(index < extra)
+        return quotas
 
 
-    def _sync_lobby_teams(self) -> None:
+    def _classic_allocation(self) -> tuple[int | None, dict[int, int]]:
+        """Compute from the current seats; edits and renumbering never rewrite rosters."""
+        if self.mode != "classic":
+            return None, {}
+        if self.hero_limit:
+            return None, dict.fromkeys(self.seats, self.hero_limit)
+        size = max(self.classic_team_size, max(len(self._team_seats(team)) for team in self._team_ids()))
+        return size, self._shared_quotas(size)
+
+
+    def _hero_limit_for_seat(self, seat: PlayerSeat) -> int:
+        if self.mode == "classic" and self.classic_team_size:
+            return self._classic_allocation()[1][seat.player_id]
+        return self.hero_limit
+
+
+    def _check_hero_limit(self, seat: PlayerSeat, total: int) -> None:
+        from wujiang.tactical.rooms.multiplayer import RoomError
+        limit = self._hero_limit_for_seat(seat)
+        if limit and total > limit:
+            raise RoomError(f"席位 {seat.player_id} 最多选择 {limit} 名武将。")
+
+
+    def _reset_random_quotas_to_defaults(self, team_ids: tuple[int, ...] | None = None,
+                                         *, explicit_size: int | None = None) -> None:
+        if self.mode != "random":
+            return
+        if explicit_size is not None:
+            self.random_roster_preference = explicit_size
+            size = explicit_size
+        else:
+            size = self._default_random_size([seat.team_id for seat in self.seats.values()])
+        if size != self.random_roster_size:
+            self.random_roster_size = size
+            team_ids = None  # All teams must total the same number.
+        for seat_id, quota in self._shared_quotas(size, team_ids).items():
+            self.seats[seat_id].random_quota = quota
+
+
+    def _sync_lobby_teams(self, *, random_size: int | None = None) -> None:
         if self.mode == "bp":
             self._bp_legal_cache = None
             for team in self._team_ids():
@@ -142,7 +214,7 @@ class RoomLobbyMixin:
             self.bp_captains = {}
             self._sync_default_captains()
         elif self.mode == "random":
-            self._reset_random_quotas_to_defaults()
+            self._reset_random_quotas_to_defaults(explicit_size=random_size)
 
 
     def _seat_has_owned_hero_presence(self, seat: PlayerSeat) -> bool:
@@ -199,6 +271,8 @@ class RoomLobbyMixin:
             if existing_account is not None:
                 existing_account.mark_seen()
                 return existing_account.player_id, existing_account.token
+            if self.experience_kind in ("tutorial", "practice"):
+                raise RoomError("个人练习不开放加入。")
             if self.status != "lobby":
                 existing = self.seat_for_name(player_name)
                 if existing is not None:
@@ -220,12 +294,13 @@ class RoomLobbyMixin:
             return seat.player_id, token
 
 
-    def set_seat_count(self, token: str, seat_count: Any) -> None:
+    def set_seat_count(self, token: str, seat_count: Any, *, random_roster_size: Any = None) -> None:
         from wujiang.tactical.rooms.multiplayer import (
             PlayerSeat,
             RoomError,
             default_team_for_seat,
             normalize_room_seat_count,
+            validate_random_roster_size_for_catalog,
         )
         with self._lock:
             self.require_host(token)
@@ -236,7 +311,16 @@ class RoomLobbyMixin:
             next_count = normalize_room_seat_count(seat_count)
             current_count = len(self.seats)
             if next_count == current_count:
+                if random_roster_size is not None:
+                    self.set_random_roster_size(token, random_roster_size)
                 return
+            teams = self._standard_seat_teams(next_count) if self.mode in ("classic", "random") else None
+            # Validate both edits before changing any seats. Friends see one committed layout.
+            size = None
+            if random_roster_size is not None:
+                if self.mode != "random":
+                    raise RoomError("只有随机模式才能设置人数 n。")
+                size = validate_random_roster_size_for_catalog(random_roster_size, len(set(teams)))
             if next_count < current_count:
                 for player_id in range(next_count + 1, current_count + 1):
                     if self.seats[player_id].occupied:
@@ -249,7 +333,10 @@ class RoomLobbyMixin:
                         player_id=player_id,
                         team_id=default_team_for_seat(player_id),
                     )
-            self._sync_lobby_teams()
+            if teams:
+                for player_id, team in enumerate(teams, 1):
+                    self.seats[player_id].team_id = team
+            self._sync_lobby_teams(random_size=size)
             self.invalidate_readiness()
             self.touch()
 
@@ -270,6 +357,8 @@ class RoomLobbyMixin:
             seat = self._seat(seat_id)
             if seat.player_id == self.host_player_id:
                 raise RoomError("不能删除自己的席位。")
+            teams = (self._standard_seat_teams(len(self.seats) - 1, remove=seat.player_id)
+                     if self.mode in ("classic", "random") else None)
             if seat.is_human:
                 seat.release()
             host_seat = self.seats.get(self.host_player_id)
@@ -277,6 +366,8 @@ class RoomLobbyMixin:
             rebuilt: dict[int, PlayerSeat] = {}
             for index, item in enumerate(ordered, start=1):
                 item.player_id = index
+                if teams:
+                    item.team_id = teams[index - 1]
                 rebuilt[index] = item
             self.seats = rebuilt
             if host_seat is not None:
@@ -460,6 +551,9 @@ class RoomLobbyMixin:
                 for seat in extras:
                     del self.seats[seat.player_id]
             previous_mode = self.mode
+            if previous_mode in ("bp", "autochess") and next_mode in ("classic", "random"):
+                for player_id, team in enumerate(self._standard_seat_teams(len(self.seats)), 1):
+                    self.seats[player_id].team_id = team
             self.mode = next_mode
             previous_default = ((BP_DEFAULT_BOARD_WIDTH, BP_DEFAULT_BOARD_HEIGHT)
                                 if previous_mode == "bp" else (DEFAULT_BOARD_WIDTH, DEFAULT_BOARD_HEIGHT))
@@ -508,8 +602,7 @@ class RoomLobbyMixin:
             next_size = validate_random_roster_size_for_catalog(roster_size, len(self._team_ids()))
             if next_size == self.random_roster_size:
                 return
-            self.random_roster_size = next_size
-            self._reset_random_quotas_to_defaults()
+            self._reset_random_quotas_to_defaults(explicit_size=next_size)
             self.invalidate_readiness()
             self.touch()
 
@@ -591,6 +684,36 @@ class RoomLobbyMixin:
             self.touch()
 
 
+    def _fill_classic_quotas(self, *, allow_duplicates: bool) -> None:
+        from wujiang.tactical.rooms.multiplayer import (
+            RoomError, auto_configure_hero_choices, pick_roster_by_count,
+        )
+        if self.mode != "classic":
+            raise RoomError("只有标准选将模式可以按名额补齐。")
+        _, quotas = self._classic_allocation()
+        choices = auto_configure_hero_choices()
+        additions = {}
+        # Plan before changing controllers or rosters. A short catalog must not
+        # leave part of a multiplayer room configured on a failed request.
+        for seat in self.seats.values():
+            missing = quotas[seat.player_id] - seat.hero_total_count
+            if missing <= 0:
+                continue
+            pool = choices if allow_duplicates else [row for row in choices if row[0] not in seat.hero_counts]
+            if not allow_duplicates and len(pool) < missing:
+                raise RoomError(f"席位 {seat.player_id} 没有足够的不重复武将，请减少名额或允许重复。")
+            additions[seat.player_id] = pick_roster_by_count(pool, missing, allow_duplicates=allow_duplicates)
+        if not additions and all(seat.occupied for seat in self.seats.values()):
+            return
+        for seat in self.seats.values():
+            if seat.can_join:
+                seat.set_ai()
+            for code in additions.get(seat.player_id, ()):
+                seat.adjust_hero_count(code, 1)
+        self.invalidate_readiness()
+        self.touch()
+
+
     def auto_configure(
         self,
         token: str,
@@ -603,6 +726,7 @@ class RoomLobbyMixin:
         from wujiang.tactical.rooms.multiplayer import (
             AUTO_CONFIGURE_COUNT_DEFAULT,
             AUTO_CONFIGURE_POINTS_DEFAULT,
+            AUTO_CONFIGURE_ROSTER_CAP,
             RoomError,
             normalize_auto_configure_count,
             normalize_auto_configure_method,
@@ -614,15 +738,21 @@ class RoomLobbyMixin:
         normalized_points = AUTO_CONFIGURE_POINTS_DEFAULT
         if normalized_method == "count":
             normalized_count = normalize_auto_configure_count(count)
-        else:
+        elif normalized_method == "points":
             normalized_points = normalize_auto_configure_points(points)
         allow_repeat = bool(allow_duplicates)
         with self._lock:
             self.require_host(token)
             if self.status != "lobby":
                 raise RoomError("只有在大厅中才能自动配置。")
+            if normalized_method == "team":
+                self._fill_classic_quotas(allow_duplicates=allow_repeat)
+                return
             if self.mode == "bp":
                 raise RoomError("BP 模式需要完成禁选，不能自动配置阵容。")
+            if self.mode == "classic" and normalized_method == "count":
+                for seat in self.seats.values():
+                    self._check_hero_limit(seat, normalized_count)
             for seat in self.seats.values():
                 if not seat.is_human and seat.controller_type != "ai":
                     seat.set_ai()
@@ -633,8 +763,10 @@ class RoomLobbyMixin:
                         count=normalized_count,
                         points=normalized_points,
                         allow_duplicates=allow_repeat,
+                        roster_cap=(self._hero_limit_for_seat(seat) or AUTO_CONFIGURE_ROSTER_CAP)
+                        if self.mode == "classic" else AUTO_CONFIGURE_ROSTER_CAP,
                     )
-                    for _ in self.seats
+                    for seat in self.seats.values()
                 ]
                 needed = max((len(roster) for roster in rosters), default=0)
                 if self.hero_limit > 0 and needed > self.hero_limit:
@@ -663,8 +795,9 @@ class RoomLobbyMixin:
             self.touch()
 
 
-    def set_hero_limit(self, token: str, hero_limit: Any) -> None:
+    def set_hero_limit(self, token: str, hero_limit: Any = 0, *, classic_team_size: Any = None) -> None:
         from wujiang.tactical.rooms.multiplayer import (
+            MAX_ROOM_HERO_LIMIT,
             RoomError,
             normalize_room_hero_limit,
         )
@@ -673,8 +806,19 @@ class RoomLobbyMixin:
             if self.status != "lobby":
                 raise RoomError("只有在大厅中才能设置武将数量上限。")
             next_limit = normalize_room_hero_limit(hero_limit)
-            if next_limit == self.hero_limit:
+            next_size = 0
+            if classic_team_size is not None:
+                if self.mode != "classic":
+                    raise RoomError("只有标准选将模式可以按队分配武将名额。")
+                size = str(classic_team_size).strip()
+                if not size.isdecimal() or len(size) > 2 or int(size) > MAX_ROOM_HERO_LIMIT:
+                    raise RoomError(f"每队武将数须为 1 到 {MAX_ROOM_HERO_LIMIT} 的整数，0 表示自动分配。")
+                next_size = int(size)
+                if next_limit and next_size:
+                    raise RoomError("每队武将数与每席上限请只设置一项。")
+            if next_limit == self.hero_limit and next_size == self.classic_team_size:
                 return
+            self.classic_team_size = next_size
             self.hero_limit = next_limit
             if next_limit > 0:
                 for seat in self.seats.values():
@@ -727,8 +871,8 @@ class RoomLobbyMixin:
             if hero_code not in hero_lookup():
                 raise RoomError("所选武将不存在。")
             next_delta = normalize_hero_delta(delta)
-            if next_delta > 0 and self.hero_limit > 0 and seat.hero_total_count + next_delta > self.hero_limit:
-                raise RoomError(f"每个席位最多选择 {self.hero_limit} 名武将。")
+            if next_delta > 0:
+                self._check_hero_limit(seat, seat.hero_total_count + next_delta)
             seat.adjust_hero_count(hero_code, next_delta)
             self.invalidate_readiness()
             self.touch()
@@ -751,8 +895,7 @@ class RoomLobbyMixin:
             normalized = [str(code or "").strip() for code in hero_codes]
             if not normalized or any(code not in known for code in normalized):
                 raise RoomError("推荐阵容包含不存在的武将。")
-            if self.hero_limit > 0 and len(normalized) > self.hero_limit:
-                raise RoomError(f"每个席位最多选择 {self.hero_limit} 名武将。")
+            self._check_hero_limit(seat, len(normalized))
             seat.hero_counts.clear()
             for code in normalized:
                 seat.hero_counts[code] = seat.hero_counts.get(code, 0) + 1

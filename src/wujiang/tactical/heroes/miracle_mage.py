@@ -15,7 +15,7 @@ from wujiang.tactical.heroes.common import (
 )
 from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle_patterns
 from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
-from wujiang.tactical.skill_damage_catalog import skill_declares_damage
+from wujiang.tactical.skill_damage_catalog import DAMAGE_SEGMENTS, skill_declares_damage
 
 
 STAT_LABELS = {"attack": "攻", "defense": "守", "speed": "速", "attack_range": "范"}
@@ -90,6 +90,7 @@ class WavelengthExchangeStatus(StatusEffect):
 
 
 class WavelengthConversionSkill(MiracleTargetSkill):
+    public_option_text = "{choice}。破魔，交换命中时目标的这两项有效数值，不造成伤害。"
     def __init__(self) -> None:
         super().__init__("wavelength_conversion", "波长转化",
                          "每本人轮一次；没有伤害；破魔；选择命中单位攻、守、速、范中两项，交换命中时的当前有效数值。",
@@ -226,7 +227,7 @@ class PurificationSkill(MiracleTargetSkill):
         recipient.traits.clear()
         recipient.traits.append(FlyingTrait().bind(recipient))
         battle.log_public_event(
-            f"{actor.name} 净化 {recipient.name}，其特性由{'、'.join(t.name for t in old) or '无'}变为飞行。",
+            f"{actor.name} 净化 {recipient.name}，其特性只保留飞行。",
             source=actor, target=recipient)
 
 
@@ -324,30 +325,62 @@ class MiracleFocusTrait(Trait):
     """One formal damaging declaration per source and global turn may affect this unit."""
 
     def __init__(self) -> None:
-        super().__init__("奇迹防线", "每名施术者每个当前回合只能以一次普攻或伤害技能影响此单位。")
-        self._seen_turn_by_actor: dict[str, int] = {}
+        super().__init__("奇迹防线", "同一单位当回合只能对本将宣言一次普攻或伤害技能。即使被连锁挡住或未命中也算。")
+        self._first_declaration: dict[str, str] = {}
+
+    def reset_use_state_for_copy(self) -> None:
+        self._first_declaration = {}
 
     def _seen(self, battle: Battle, actor: Unit) -> bool:
-        return self._seen_turn_by_actor.get(actor.unit_id) == battle.turn_number
+        return self in battle.turn_target_rules(actor)
 
-    def _damaging(self, actor: Unit, action_type: str, payload: dict[str, Any]) -> bool:
+    @staticmethod
+    def _damaging_skill(battle: Battle, actor: Unit, skill: Skill, payload: dict[str, Any]) -> bool:
+        try:
+            effective = skill.effective_skill_for_payload(battle, actor, payload)
+        except (ActionError, KeyError, ValueError, TypeError):
+            # A copied skill can still be awaiting the player's choice in the preview.
+            return False
+        return skill_declares_damage(effective)
+
+    def skill_target_exclusion(self, battle: Battle, actor: Unit, skill: Skill, payload: dict[str, Any]) -> str:
+        if self._damaging_skill(battle, actor, skill, payload):
+            return f"受目标{self.display_label()}限制，本回合已经对该单位宣言过普攻或伤害技能。"
+        return ""
+
+    def _damaging(self, battle: Battle, actor: Unit, action_type: str, payload: dict[str, Any]) -> bool:
         if action_type == "attack":
             return True
-        if action_type != "skill":
+        if action_type not in {"skill", "reaction_skill"}:
             return False
-        skill = actor.skill_map().get(str(payload.get("skill_code") or ""))
-        return skill is not None and skill_declares_damage(skill)
+        skill = actor.skill_map().get(str(payload.get("skill_code") or payload.get("action_code") or ""))
+        return skill is not None and self._damaging_skill(battle, actor, skill, payload)
 
     def on_target_action_declared(self, battle: Battle, actor: Unit,
                                   action_type: str, payload: dict[str, Any]) -> None:
-        if self.owner is None or not self._damaging(actor, action_type, payload):
+        if self.owner is None or not self._damaging(battle, actor, action_type, payload):
             return
+        self._record(battle, actor, payload)
+
+    def on_target_reaction_declared(self, battle: Battle, actor: Unit, skill: Skill,
+                                    payload: dict[str, Any]) -> None:
+        if self._damaging_skill(battle, actor, skill, payload):
+            self._record(battle, actor, payload)
+
+    def on_target_skill_segment_declared(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
+        if payload.get("effect_code") in DAMAGE_SEGMENTS:
+            self._record(battle, actor, payload)
+
+    def _record(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         if self._seen(battle, actor):
+            if payload.get("declaration_id") and payload["declaration_id"] == self._first_declaration.get(actor.unit_id):
+                return
             blocked = payload.setdefault(REPEAT_BLOCK_KEY, [])
             if self.owner.unit_id not in blocked:
                 blocked.append(self.owner.unit_id)
             return
-        self._seen_turn_by_actor[actor.unit_id] = battle.turn_number
+        battle.register_turn_target_rule(actor, self)
+        self._first_declaration[actor.unit_id] = str(payload.get("declaration_id") or "")
 
     def can_be_attack_target(self, battle: Battle, actor: Unit) -> tuple[bool, str]:
         if self._seen(battle, actor):
@@ -360,9 +393,18 @@ class MiracleFocusTrait(Trait):
         if queued is None:
             return bool(damage_probe and getattr(battle, "_ai_probe_active", False)
                         and self.owner is target and self._seen(battle, actor))
-        return bool(self.owner is target and queued is not None
-                    and queued.actor_id == actor.unit_id
-                    and target.unit_id in queued.payload.get(REPEAT_BLOCK_KEY, ()))
+        if self.owner is not target or queued.actor_id != actor.unit_id:
+            return False
+        if target.unit_id in queued.payload.get(REPEAT_BLOCK_KEY, ()):
+            return True
+        # A child effect keeps its parent's declaration ID. All segments of
+        # the first skill remain valid, including those after a response.
+        if (queued.action_type == "skill_effect" and self._seen(battle, actor)
+                and queued.payload.get("declaration_id")
+                and queued.payload["declaration_id"] != self._first_declaration.get(actor.unit_id)):
+            code = queued.payload.get("origin_skill_code")
+            return self._damaging(battle, actor, "skill", {"skill_code": code})
+        return False
 
     def on_targeted(self, battle: Battle, ctx: TargetContext) -> None:
         if self._blocked_resolution(battle, ctx.actor, ctx.target,

@@ -108,18 +108,19 @@ class AIAttackScoring:
     def attack_effect_units(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Unit]:
         resolved_payload = battle.resolved_basic_attack_payload(actor, payload)
         if "attack_cells" in resolved_payload:
-            return [unit for unit in battle.effect_units_at_cells(battle.payload_positions(resolved_payload, "attack_cells"))
+            cells = battle.payload_positions(resolved_payload, "attack_cells")
+            return [unit for unit in battle.basic_attack_units_at_cells(actor, cells, resolved_payload)
                     if unit.player_id != actor.player_id or all(component.basic_attack_area_affects_allies(
                         battle, actor, resolved_payload) for component in actor.iter_components())]
         target_id = str(payload.get("target_unit_id") or "")
         if target_id:
             target = battle.units.get(target_id)
-            return [target] if target is not None else []
+            return [target] if target is not None and not battle.is_prohibited_self_attack(actor, target, payload) else []
         resolved_payload = battle.resolved_basic_attack_payload(actor, payload)
         cells = battle.payload_positions(resolved_payload, "attack_cells")
         if not cells:
             cells = self.services.preview_positions(payload.get("cells"))
-        return battle.effect_units_at_cells(cells)
+        return battle.basic_attack_units_at_cells(actor, cells, resolved_payload)
 
 
     def has_cat_retaliation(self, unit: Unit) -> bool:
@@ -172,6 +173,8 @@ class AIAttackScoring:
                                                  mana_cost=0.0) - 9.0
         attack_policy = getattr(actor, "ai_policy", None)
         target = battle.units.get(str(payload.get("target_unit_id") or ""))
+        if target is not None and battle.is_prohibited_self_attack(actor, target, payload):
+            return -1000.0
         if attack_policy is not None:
             early = attack_policy.early_attack_score(battle, actor, target, payload, profile, self.services)
             if early is not None:
@@ -210,7 +213,7 @@ class AIAttackScoring:
             drain_room = max(0.0, actor.max_mana() - actor.current_mana)
             area_state = (attack_policy.begin_area_attack_score(battle, actor, payload, drain_room)
                           if attack_policy is not None else None)
-            for target in battle.effect_units_at_cells(cells):
+            for target in battle.basic_attack_units_at_cells(actor, cells, resolved_payload):
                 if target.player_id == actor.player_id:
                     if all(component.basic_attack_area_affects_allies(battle, actor, resolved_payload)
                            for component in actor.iter_components()):

@@ -30,7 +30,7 @@ class MirrorReactionSkill(MimicSkill):
 
     def __init__(self) -> None:
         Skill.__init__(self, "mirror_reaction", "镜面反应",
-                       "敌方声明伤害技能时连锁；每本人轮最多三次，重新选择目标并支付该技能原费用。",
+                       "敌方发动伤害技能时可连锁，每本人回合最多3次。重选目标并支付原技能费用，复制的技能以速度2先于原技能结算，只有速度3可以再连锁。",
                        timing="passive", max_uses_per_turn=3, target_mode="none")
         self.requires_direct_unit_target_line = False
         self.target_unit_is_anchor = True
@@ -120,7 +120,8 @@ class MirrorReactionSkill(MimicSkill):
         with self.copying(actor, copied, for_declaration=True):
             self.validate_inner_selection(battle, actor, copied, inner)
             declared = battle.build_queued_action(inner)
-        declared.speed = definition.chain_speed
+        # The copied skill supplies the effect and cost. The reaction sets its speed.
+        declared.speed = self.reaction_chain_speed
         return source, copied, declared
 
     def can_react_to(self, battle: Battle, actor: Unit,
@@ -198,7 +199,7 @@ class MirrorReactionSkill(MimicSkill):
                               resources_prepaid=True, queued_resolution=True)
         return QueuedAction(
             action_type="skill", actor_id=actor.unit_id,
-            display_name=f"镜面反应·{copied.name}", speed=int(payload["mirror_copy_speed"]),
+            display_name=f"镜面反应·{copied.name}", speed=self.reaction_chain_speed,
             payload=copied_payload,
             target_unit_ids=list(payload["mirror_copy_target_ids"]),
             target_cells=[Position(int(cell["x"]), int(cell["y"]))
@@ -214,7 +215,7 @@ class MirrorReactionSkill(MimicSkill):
             str(payload["mirror_skill_code"]))
         declared = self._copied_followup(battle, actor, copied, payload)
         battle.queue_before_reaction_source(declared)
-        battle.log_public_event(f"{actor.name} 镜反【{copied.name}】，先开放新的连锁。", source=actor)
+        battle.log_public_event(f"{actor.name} 镜反【{copied.name}】，以速度{declared.speed}先于原技能结算。", source=actor)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         code = str(payload["mirror_skill_code"])
@@ -246,7 +247,8 @@ class MirrorReactionSkill(MimicSkill):
                 and copied.target_mode in {"ally", "enemy", "unit"},
                 line_target_range=copied.direct_unit_target_range(battle, actor, {}),
             )
-        action.update(kind="skill", available=available, reason=reason, preview=preview)
+        action.update(kind="skill", available=available, reason=reason, preview=preview,
+                      timing=self.reaction_timing, chain_speed=self.reaction_chain_speed)
         return {"cells": [], "target_unit_ids": [], "requires_target": True,
                 "selection": {"mode": "mimic_skill", "wrapper_code": self.code,
                               "targets": [{"unit_id": source.unit_id, "name": "被反射技能",

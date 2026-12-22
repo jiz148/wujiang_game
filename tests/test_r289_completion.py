@@ -58,6 +58,30 @@ class R289Completion(unittest.TestCase):
         self.assertEqual((actor.current_hp, enemy.current_hp), (5, 4))
         self.assertGreater(skill.cooldown_remaining, 0)
 
+    def test_contract_board_option_against_fire_bamboo(self):
+        for percent in (0, 29, 50, 100):
+            with self.subTest(percent=percent):
+                battle, actor, enemy = self.board("excel_r334")
+                actor.current_hp, enemy.current_hp = 10, 8
+                skill = actor.get_skill("meteor_contract")
+                selection = skill.preview(battle, actor)["selection"]
+                self.assertEqual((selection["mode"], selection["requires_unit"]), ("option", True))
+                code = next(o["code"] for o in selection["options"] if o["label"] == f"{percent}%")
+                battle.perform_action({"type": "skill", "unit_id": actor.unit_id, "skill_code": skill.code,
+                                       "option_code": code, "target_unit_id": enemy.unit_id})
+                self.settle(battle)
+                self.assertEqual((actor.current_hp, enemy.current_hp), (10 * percent / 100, 8 * percent / 100))
+                self.assertTrue(any(f"契约{percent}%" in line for line in battle.logs))
+
+    def test_contract_invalid_board_options_and_missing_target_are_rejected(self):
+        battle, actor, enemy = self.board()
+        skill = actor.get_skill("meteor_contract")
+        for invalid in ("", "-1", "50.5", "101", "50%%"):
+            self.assertFalse(skill.can_use(battle, actor, {"target_unit_id": enemy.unit_id,
+                                                          "option_code": invalid})[0])
+        self.assertFalse(skill.can_use(battle, actor, {"option_code": "50"})[0])
+        self.assertEqual(skill.percentage({"percentage": 0}), 0)
+
     def test_contract_scales_independent_body_pools_without_breaking_total(self):
         battle, actor, enemy = self.board("excel_r171")
         self.suppress_target_magic_immunity(actor, enemy)
@@ -89,6 +113,20 @@ class R289Completion(unittest.TestCase):
         battle.perform_action(payload)
         self.settle(battle)
         self.assertEqual((actor.current_mana, actor.attacks_used, enemy.current_hp), (1, 1, 12 - 2 * damage))
+
+    def test_swallow_board_options_spend_only_the_selected_resource(self):
+        for code, mana, remaining, attacks in (("free", 0, 0, 1), ("free", 2, 2, 1), ("paid", 2, 1, 0)):
+            with self.subTest(code=code, mana=mana):
+                battle, actor, enemy = self.board()
+                actor.current_mana = mana
+                skill = actor.get_skill("meteor_swallow")
+                selection = skill.preview(battle, actor)["selection"]
+                self.assertIn(code, [entry["code"] for entry in selection["options"]])
+                battle.perform_action({"type": "skill", "unit_id": actor.unit_id, "skill_code": skill.code,
+                                       "option_code": code, "target_unit_id": enemy.unit_id})
+                self.settle(battle)
+                self.assertEqual((actor.current_mana, actor.attacks_used), (remaining, attacks))
+                self.assertLess(enemy.current_hp, 12)
 
     def test_swallow_cannot_evade_and_does_not_expand_arc_to_second_enemy(self):
         with mock.patch("wujiang.tactical.heroes.registry.opening_player_for_units", return_value=1):

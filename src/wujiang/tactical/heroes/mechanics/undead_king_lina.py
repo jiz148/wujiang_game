@@ -101,7 +101,7 @@ class NoEnemyHealAuraTrait(Trait):
             return
         if battle.distance_between_units(owner, ctx.target) <= 3:
             ctx.cancelled = True
-            ctx.reason = f"{ctx.target.name} 处于 {owner.name} 的压制回复范围内，不能回复。"
+            ctx.reason = f"{ctx.target.name} 处于 {owner.name} 的{self.display_label()}范围内，不能回复。"
 
 
 class LinaSandstormRecoveryTrait(Trait):

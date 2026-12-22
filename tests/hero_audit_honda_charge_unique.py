@@ -7,6 +7,8 @@ class HondaChargeUnique(HondaChoices):
     def standard_charge_prefers_two_distinct_kills_to_one_recurring_body(self):
         owner = create_hero('excel_r212', 1)
         east, north_first, north_last, reserve, starter = [create_hero('bard', 2) for _ in range(5)]
+        # Keep the recorded targets independent of units created before this scenario.
+        east.unit_id, north_first.unit_id, north_last.unit_id = 'east', 'north-first', 'north-last'
         board = self.board([(owner, 3, 9), (east, 6, 8), (north_first, 2, 10), (north_last, 2, 4),
                             (reserve, 14, 10), (starter, 2, 9)],
                            (owner, east, north_first, north_last, reserve), total=31)

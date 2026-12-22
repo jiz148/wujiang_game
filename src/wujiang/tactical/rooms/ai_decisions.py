@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from contextvars import copy_context
 from copy import deepcopy
+from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, Any, Iterable, Optional, Protocol
 from wujiang.tactical.engine.core import ActionError, Battle, BattleComponent, Position, Unit, battle_state_rollback
+from wujiang.tactical.heroes.ai_policy import action_success_probability
 from wujiang.tactical.prediction import direct_scoring, expected_local, record_candidates
 from wujiang.tactical.rooms.ai_probe import ai_probe_rollback
 from wujiang.tactical.rooms.ai_late_scoring import uesugi_damage_score, uesugi_damage_state
@@ -17,6 +19,18 @@ if TYPE_CHECKING:
 
 
 PositionReach = dict[str, tuple[int, tuple[Position, ...], int]]
+
+
+def _weight_status_checks(unit: Unit, candidates: list[AICandidate]) -> list[AICandidate]:
+    """Apply independent action checks once, after scoring the successful outcome."""
+    if not candidates or not unit.statuses:
+        return candidates
+    chance = action_success_probability(unit)
+    if chance <= 0:
+        return []
+    if chance == 1.0:
+        return candidates
+    return [replace(candidate, score=candidate.score * chance) for candidate in candidates]
 
 
 def _position_reach(battle: Battle, units: Iterable[Unit], *, include_movement: bool = True) -> PositionReach:
@@ -231,6 +245,8 @@ class AIDecisionCoordinator:
                 move, score = preparation
                 candidates.append(self.services.AICandidate(move.payload, score, move.summary))
                 move_candidates = [candidate for candidate in move_candidates if candidate is not move]
+        candidates = _weight_status_checks(actor, candidates)
+        move_candidates = _weight_status_checks(actor, move_candidates)
         record_candidates(actor, candidates, move_candidates)
         return candidates, move_candidates
 
@@ -246,7 +262,8 @@ class AIDecisionCoordinator:
                     continue
                 if str(action.get("timing") or "") != "instant":
                     continue
-                candidates.extend(self.services.build_skill_candidates(battle, unit, action, profile, instant_only=True))
+                options = self.services.build_skill_candidates(battle, unit, action, profile, instant_only=True)
+                candidates.extend(_weight_status_checks(unit, options))
         chosen = self.services.best_candidate(candidates)
         if chosen is None or chosen.score < profile.instant_threshold:
             return None
@@ -266,7 +283,7 @@ class AIDecisionCoordinator:
         candidates: list[self.services.AICandidate] = []
         for option in options:
             candidates.extend(self.services.build_reaction_candidates(battle, reactor, queued_action, option, profile))
-        chosen = self.services.best_candidate(candidates)
+        chosen = self.services.best_candidate(_weight_status_checks(reactor, candidates))
         if chosen is None or chosen.score < profile.reaction_threshold:
             return None
         return chosen.payload

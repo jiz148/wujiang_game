@@ -85,6 +85,8 @@ def _pull_toward_guardian(battle: Battle, actor: Unit, target: Unit) -> None:
 
 
 class DiyiGuardian(AbstractHero):
+    public_trait_text = GuardianTetherTrait.public_summary
+    public_skill_text = "禽凤剑、牛皮锦囊、占星术。圆"
     hero_code = "guardian_diyi"
     hero_name = "守护灵。地异"
     role = "召唤物"
@@ -251,8 +253,8 @@ class LeatherBagSkill(Skill):
                          max_uses_per_turn=1, target_mode="self")
 
     def recipients(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.all_units() if present(unit)
-                and unit.player_id == actor.player_id and _true_hero(unit)]
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id))
+                if present(unit) and _true_hero(unit)]
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:

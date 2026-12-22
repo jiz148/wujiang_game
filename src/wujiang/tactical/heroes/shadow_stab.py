@@ -1,4 +1,4 @@
-"""R053 Dark Stab: source-scoped shadow clones and stealth harvest."""
+"""R053 Dark Stab: acting shadow copies and stealth harvest."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ from typing import Any
 from wujiang.tactical.engine.core import ActionError, Battle, Position, Skill, Trait, Unit
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.common import InvincibleUntilActionStatus, StealthSkill
-from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill, StandardCloneSummon, maybe_swap_new_clones
+from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill, link_clone_health
+from wujiang.tactical.heroes.mechanics.unit_copy import SharedManaCopy
 
 
 def _living(battle: Battle, unit: Unit) -> bool:
@@ -22,7 +23,7 @@ def _lightweight_clone_payloads(skill: SplitSkill, battle: Battle, actor: Unit) 
                           key=lambda cell: min(battle.unit_distance_to_cell(enemy, cell) for enemy in enemies))
     selected: list[Position] = []
     occupied: set[tuple[int, int]] = set()
-    probe = skill._clone_probe(actor)
+    probe = skill._placement_probe(actor)
     for cell in destinations:
         footprint = {(part.x, part.y) for part in battle.unit_cells_at(probe, cell)}
         if occupied & footprint:
@@ -37,26 +38,28 @@ def _lightweight_clone_payloads(skill: SplitSkill, battle: Battle, actor: Unit) 
              "cells": [cell.to_dict() for cell in selected]}]
 
 
-class ShadowTrickClone(StandardCloneSummon):
-    """A normal decoy except for the explicit same-turn movement/attack grant."""
+def _shadow_root_id(unit: Unit) -> str:
+    return getattr(unit, "_shared_mana_source_id", unit.unit_id)
+
+
+class ShadowCopy(SharedManaCopy):
+    hero_code = "shadow_copy"
 
     def __init__(self, player_id: int, source: Unit) -> None:
         super().__init__(player_id, source)
-        self.cannot_attack = False
+        tribe = source.skill_map().get("shadow_tribe")
+        copied_tribe = self.skill_map().get("shadow_tribe")
+        if tribe is not None and copied_tribe is not None:
+            copied_tribe.uses_this_battle = tribe.uses_this_battle
 
 
-class ShadowTribeSkill(SplitSkill):
+class ShadowCopySkill(SplitSkill):
+    placement_name = "复制体"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.code = "shadow_tribe"
-        self.name = "暗影部落"
-        self.description = "本场一次；在范内选择三个合法空格，复制三个同名普通分身。暗刺本体击破武将后，清除这些分身并重置本技能。"
-        self.mana_cost = 0.0
-        self.max_uses_per_turn = None
-        self.max_uses_per_battle = 1
+    def _clone_probe(self, actor: Unit) -> ShadowCopy:
+        return ShadowCopy(actor.player_id, actor)
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -64,6 +67,33 @@ class ShadowTribeSkill(SplitSkill):
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         return _lightweight_clone_payloads(self, battle, actor)
+
+
+class ShadowTribeSkill(ShadowCopySkill):
+    def __init__(self) -> None:
+        super().__init__()
+        self.code = "shadow_tribe"
+        self.name = "暗影部落"
+        self.description = "范内选三格复制自己，共用魔。本体与复制体共用一次大招，任一击破武将后清除本组部落复制体并重置。"
+        self.mana_cost = 0.0
+        self.max_uses_per_turn = None
+        self.max_uses_per_battle = 1
+
+    def prepay_resources(self, battle: Battle, actor: Unit,
+                         payload: dict[str, Any] | None = None) -> None:
+        super().prepay_resources(battle, actor, payload)
+        self.set_family_uses(battle, actor, self.uses_this_battle)
+
+    @staticmethod
+    def set_family_uses(battle: Battle, actor: Unit, uses: int) -> None:
+        root_id = _shadow_root_id(actor)
+        for member in battle.units.values():
+            if _shadow_root_id(member) == root_id:
+                tribe = member.skill_map().get("shadow_tribe")
+                if tribe is not None:
+                    tribe.uses_this_battle = uses
+                    if not uses:
+                        tribe.cooldown_remaining = 0
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         try:
@@ -78,38 +108,30 @@ class ShadowTribeSkill(SplitSkill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         destinations = battle.payload_positions(payload, "declared_clone_cells") or self.selected_destinations(battle, actor, payload)
-        probe = self._clone_probe(actor)
+        probe = self._placement_probe(actor)
         if any(not battle.can_place_unit(probe, cell) for cell in destinations):
             battle.log_public_event(f"{actor.name} 的【暗影部落】因落格被占用而落空。", source=actor)
             return
-        clones = []
         for cell in destinations:
-            clone = StandardCloneSummon(actor.player_id, actor)
-            clone.shadow_tribe_source_id = actor.unit_id
-            battle.summon_unit(clone, cell, summoner=actor)
-            clones.append(clone)
-        swapped = maybe_swap_new_clones(battle, actor, clones)
-        battle.log_public_event(f"{actor.name} 以【暗影部落】制造三个同名分身"
-                                + ("，并与一名己方同名分身换位。" if swapped else "。"), source=actor)
+            replica = self._clone_probe(actor)
+            replica.shadow_tribe_source_id = _shadow_root_id(actor)
+            battle.summon_unit(replica, cell, summoner=actor)
+            link_clone_health(battle, actor, replica)
+        battle.log_public_event(f"{actor.name} 以【暗影部落】生成三个共用魔的复制体。", source=actor)
 
 
-class ShadowTrickSkill(SplitSkill):
+class ShadowTrickSkill(ShadowCopySkill):
     clone_count = 1
-    ai_payload_value_owned = True
-    ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
         super().__init__()
         self.code = "shadow_trick"
         self.name = "暗影特技"
-        self.description = "每本人轮一次；仅场上没有其他己方同名单位时，范5选格复制一个当轮可移动或普攻的分身。"
+        self.description = "每本人轮一次，场上没有其他己方同名单位时，范5选格复制自己。复制体共用魔，当回合可行动。"
         self.mana_cost = 0.0
 
-    def _clone_probe(self, actor: Unit) -> ShadowTrickClone:
-        return ShadowTrickClone(actor.player_id, actor)
-
     def legal_destinations(self, battle: Battle, actor: Unit) -> list[Position]:
-        probe = self._clone_probe(actor)
+        probe = self._placement_probe(actor)
         return [Position(x, y) for y in range(battle.height) for x in range(battle.width)
                 if battle.unit_distance_to_cell(actor, Position(x, y)) <= 5
                 and battle.can_place_unit(probe, Position(x, y))]
@@ -128,13 +150,6 @@ class ShadowTrickSkill(SplitSkill):
             return False, "场上已有己方同名单位。"
         return True, ""
 
-    def ai_priority_score(self, context: AISkillScoreContext) -> float:
-        return self.ai_payload_value(context.battle, context.actor, context.payload)
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        return _lightweight_clone_payloads(self, battle, actor)
-
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         try:
             cells = self.selected_destinations(battle, actor, payload)
@@ -149,16 +164,15 @@ class ShadowTrickSkill(SplitSkill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         destinations = battle.payload_positions(payload, "declared_clone_cells") or self.selected_destinations(battle, actor, payload)
         cell = destinations[0]
-        clone = self._clone_probe(actor)
-        if not battle.can_place_unit(clone, cell):
+        replica = self._clone_probe(actor)
+        if not battle.can_place_unit(replica, cell):
             battle.log_public_event(f"{actor.name} 的【暗影特技】因落格被占用而落空。", source=actor)
             return
-        battle.summon_unit(clone, cell, summoner=actor)
-        clone.turn_ready = True
-        swapped = maybe_swap_new_clones(battle, actor, [clone])
-        battle.log_public_event(f"{actor.name} 以【暗影特技】制造可在本轮行动的同名分身"
-                                + ("，并与其换位。" if swapped else "。"), source=actor,
-                                target=clone)
+        battle.summon_unit(replica, cell, summoner=actor)
+        replica.turn_ready = True
+        link_clone_health(battle, actor, replica)
+        battle.log_public_event(f"{actor.name} 以【暗影特技】生成可当回合行动的复制体。",
+                                source=actor, target=replica)
 
 
 class ShadowGroupStealthSkill(StealthSkill):
@@ -194,7 +208,7 @@ class ShadowStealthBondTrait(Trait):
 
 class ShadowKillHarvestTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("暗刺收割", "本体击破单位后取得其剩余魔；击破武将时清除暗影部落分身并重置大招。")
+        super().__init__("暗刺收割", "击破单位后取得其剩余魔。击破武将时清除本组暗影部落复制体并重置共用的大招。")
 
     def on_unit_destroyed(self, battle: Battle, destroyed_unit: Unit) -> None:
         owner = self.owner
@@ -207,13 +221,12 @@ class ShadowKillHarvestTrait(Trait):
                                     source=owner, target=destroyed_unit)
         if destroyed_unit.is_summon or destroyed_unit.is_clone:
             return
-        skill = owner.skill_map().get("shadow_tribe")
-        if skill is None:
+        if "shadow_tribe" not in owner.skill_map():
             return
+        root_id = _shadow_root_id(owner)
+        ShadowTribeSkill.set_family_uses(battle, owner, 0)
         for unit in list(battle.all_units()):
-            if _living(battle, unit) and getattr(unit, "shadow_tribe_source_id", None) == owner.unit_id:
+            if unit.alive and getattr(unit, "shadow_tribe_source_id", None) == root_id:
                 unit.current_hp = 0.0
                 unit.alive = False
-        skill.uses_this_battle = 0
-        skill.cooldown_remaining = 0
-        battle.log_public_event(f"{owner.name} 击破武将，暗影部落分身消散且大招重置。", source=owner)
+        battle.log_public_event(f"{owner.name} 击破武将，清除本组暗影部落复制体，大招重置。", source=owner)

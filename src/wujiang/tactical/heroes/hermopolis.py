@@ -317,6 +317,7 @@ class HermopolisSpecimen(Unit):
         for trait in self._source_traits:
             replicated = copy(trait)
             BattleComponent.__init__(replicated, replicated.name, replicated.description)
+            replicated.inherit_source_text(trait)
             inherited.append(replicated)
         inherited.append(HermopolisSpecimenLifeTrait(self._birth_round))
         return inherited
@@ -331,7 +332,7 @@ class HermopolisExperimentSkill(Skill):
                          cooldown_turns=2, target_mode="cell")
 
     def legal_cells(self, battle: Battle, actor: Unit, target: Unit) -> list[Position]:
-        if not _on_board(target):
+        if not _on_board(target) or not battle.skill_can_select_rider(actor, self, target):
             return []
         specimen = copy(target)
         specimen.unit_id = "hermopolis-specimen-placement-probe"

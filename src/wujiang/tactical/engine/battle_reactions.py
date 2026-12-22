@@ -58,7 +58,15 @@ class BattleReactionMixin:
             ok, _ = skill.can_react_to(self, unit, queued_action)
             if not ok:
                 continue
-            preview = skill.reaction_preview(self, unit, queued_action)
+            raw_preview = skill.reaction_preview(self, unit, queued_action)
+            preview = self.mounted_skill_preview(unit, skill, raw_preview)
+            if (preview is not raw_preview and preview.get("requires_target")
+                    and not preview.get("target_unit_ids") and not preview.get("cells")
+                    and not preview.get("selection")):
+                continue
+            if (skill.is_displacement_skill and preview.get("requires_target") and not preview.get("cells")
+                    and not preview.get("target_unit_ids") and not preview.get("selection")):
+                continue
             ship = self.mounted_unit_for(unit) if skill.reaction_timing == "passive" else None
             if (ship is not None and ship.allows_multiple_riders
                     and getattr(ship, "ship_passive_claim_turn", -1) == self.turn_number

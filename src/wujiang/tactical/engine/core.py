@@ -18,6 +18,7 @@ from typing import Any, Callable, Iterable, Literal, Optional
 from wujiang.platform.id_sequence import IdSequence
 from wujiang.platform.ai_native import load_checkpoint, load_copy, load_flat_copy, load_component_scan
 from wujiang.tactical.engine.geometry import body_coordinates, neighbor_coordinates, range_coordinates
+from wujiang.tactical.engine.status_presentation import public_unit_status_effects, remember_status_origin
 
 from wujiang.tactical.engine.army import (
     army_public_state,
@@ -244,6 +245,7 @@ def battle_state_rollback(battle: "Battle", *, ai_probe: bool = True,
 
 DEFAULT_HERO_TURN_LIMIT = 200
 SKIRMISH_HERO_TURN_LIMIT = 50
+SKIRMISH_ROUND_LIMIT = 30
 SIEGE_HERO_TURN_LIMIT = 200
 ENCOUNTER_HERO_TURN_LIMIT = 50
 
@@ -879,6 +881,12 @@ class BattleComponent(ABC):
         """Narrow a player's skill preview under this component's restrictions."""
         return None
 
+    def allows_self_basic_attack(
+        self, battle: "Battle", actor: "Unit", payload: Optional[dict[str, Any]],
+    ) -> bool:
+        """Only an explicit rule may make the attacker its own basic-attack target."""
+        return False
+
     def can_attack_target(
         self,
         battle: "Battle",
@@ -1004,16 +1012,70 @@ class BattleComponent(ABC):
         return True
 
     def to_public_dict(self, battle: "Battle") -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "id": self.component_id,
             "name": self.name,
             "description": self.description,
             "kind": self.kind,
         }
+        # The UI must never sample payment rolls. Keep this hint on the
+        # component itself so a filtered status cannot leak via its owner.
+        if (type(self).modify_committed_skill_mana_cost is not BattleComponent.modify_committed_skill_mana_cost
+                or getattr(self, "prevents_mana_loss", False)):
+            data["variable_skill_payment"] = True
+        # A plain attack/defense calculation is only a reference when a
+        # public component can still change the damage or replace HP loss.
+        if (type(self).on_before_damage is not BattleComponent.on_before_damage
+                or type(self).on_final_damage is not BattleComponent.on_final_damage
+                or type(self).on_before_hp_loss is not BattleComponent.on_before_hp_loss
+                or type(self).on_final_hp_loss is not BattleComponent.on_final_hp_loss):
+            data["variable_damage"] = True
+        return data
 
 
 class Trait(BattleComponent):
     kind = "trait"
+    source_fragment: str = ""
+
+    def original_text(self) -> str:
+        if text := getattr(self, "_inherited_source_text", ""):
+            return text
+        resolve = getattr(self.owner, "original_trait_text", None)
+        return resolve(self) if resolve else self.source_fragment
+
+    def inherit_source_text(self, donor: "Trait") -> None:
+        """A copy can move to a card that doesn't own its source clauses."""
+        text = donor.original_text()
+        if text and text != self.source_fragment:
+            self._inherited_source_text = text
+
+    def display_numbers(self) -> tuple[int, ...]:
+        if self.owner is not None:
+            for trait, numbers in self.owner.numbered_traits():
+                if trait is self:
+                    return numbers
+        return ()
+
+    def display_number(self) -> int | None:
+        numbers = self.display_numbers()
+        return numbers[0] if numbers else None
+
+    def display_label(self) -> str:
+        return "特性" + "、".join(map(str, self.display_numbers()))
+
+    def to_public_dict(self, battle: "Battle") -> dict[str, Any]:
+        data = super().to_public_dict(battle)
+        if numbers := self.display_numbers():
+            data["trait_number"] = numbers[0]
+            if len(numbers) > 1:
+                data["trait_numbers"] = list(numbers)
+                data["trait_label"] = self.display_label()
+        if self.source_fragment:
+            data["source_fragment"] = self.source_fragment
+        text = self.original_text()
+        if text and text != self.source_fragment:
+            data["source_text"] = text
+        return data
 
     def reset_use_state_for_copy(self) -> None:
         """Start the copied trait with the new owner's own usage state."""
@@ -1234,6 +1296,8 @@ class BattleFieldEffect(BattleComponent):
         data["duration"] = self.duration
         data["cells"] = [cell.to_dict() for cell in self.affected_cells(battle)]
         data["board_marker"] = self.board_marker(battle)
+        if type(self).modify_skill_mana_cost is not BattleComponent.modify_skill_mana_cost:
+            data["modifies_skill_cost"] = True
         weather_name = getattr(self, "weather_name", None)
         if weather_name is not None:
             data["weather_name"] = weather_name
@@ -1268,9 +1332,13 @@ class TemporaryDefenseStatus(StatusEffect):
 
 
 class Skill(BattleComponent, ABC):
+    # Preserve the matching roster entry separately from the runtime description.
+    source_fragment: str = ""
     is_ultimate = False
     excludes_caster_from_effect = False
     excludes_allies_from_effect = False
+    # Permission to aim at a rider does not include pulling them out of the saddle.
+    pulls_mount = False
     ai_enemy_impact_requirement: Optional[bool] = None
     ai_probe_hostile_effect = False
     ai_always_hostile_effect = False
@@ -1962,6 +2030,16 @@ class Skill(BattleComponent, ABC):
         if owner is not None:
             effective_mana_cost = self.mana_cost_for_payload(battle, owner, {})
         data = super().to_public_dict(battle)
+        if self.source_fragment:
+            data["source_fragment"] = self.source_fragment
+        reaction_timing = self.reaction_timing
+        if reaction_timing != self.timing:
+            data["reaction_timing"] = reaction_timing
+        # mana_cost above quotes an empty payload. Custom prices can depend
+        # on the chosen cells, victim, payment tier or another resource.
+        if (type(self).mana_cost_for_payload is not Skill.mana_cost_for_payload
+                or type(self).base_mana_cost_for_payload is not Skill.base_mana_cost_for_payload):
+            data["variable_mana_cost"] = True
         data.update(
             {
                 "code": self.code,
@@ -2071,6 +2149,19 @@ class DamageContext:
     field_hp_loss_multiplier: float = 1.0
     hit_power_resolver: Optional[Callable[["Battle", "DamageContext"], None]] = None
 
+    def is_melee_damage(self, battle: "Battle") -> bool:
+        """Classify the hit independently of targeting, movement and actual adjacency."""
+        if self.source is None or self.source.position is None or self.target.position is None:
+            return False
+        if "melee_damage" in self.tags:
+            return True
+        if not self.target.alive:
+            # Post-hit traits still need the struck footprint before the body is removed.
+            return any(a.distance_to(b) <= 1
+                       for a in self.source.footprint_cells_at(self.source.position)
+                       for b in self.target.footprint_cells_at(self.target.position))
+        return battle.distance_between_units(self.source, self.target) <= 1
+
     def adjust_damage_power(self, change: float, *, minimum: float = 0.0) -> None:
         """Apply a numeric modifier before defense, never to an HP amount."""
         if self.raw_damage is not None:
@@ -2146,7 +2237,7 @@ class VisualEvent:
             "target_cells": [cell.to_dict() for cell in self.target_cells],
             "source_cell": self.source_cell.to_dict() if self.source_cell is not None else None,
             "defense_reason": self.defense_reason,
-            "metadata": dict(self.metadata),
+            "metadata": {key: value for key, value in self.metadata.items() if key != "_resolution_token"},
         }
 
 
@@ -2242,9 +2333,13 @@ class ReactionWindow:
         return self.pending_reactor_ids[0] if self.pending_reactor_ids else None
 
     def to_public_dict(self, battle: "Battle") -> dict[str, Any]:
+        queued = self.queued_action.to_public_dict()
+        # The declaration can span multiple hits. Only this window has the
+        # checked recipients for the current hit, including an empty result.
+        queued["reaction_target_unit_ids"] = list(self.queued_action.reaction_target_unit_ids)
         return {
             "reactive_player_id": self.reactive_player_id,
-            "queued_action": self.queued_action.to_public_dict(),
+            "queued_action": queued,
             "queued_action_effect_summary": battle.queued_action_effect_summary(self.queued_action),
             "pending_reactor_ids": self.pending_reactor_ids,
             "current_unit_id": self.current_unit_id(),
@@ -2426,6 +2521,34 @@ class Unit(ABC):
     def build_traits(self) -> list[Trait]:
         raise NotImplementedError
 
+    _printed_traits: tuple[tuple[str, str], ...] = ()
+
+    def numbered_traits(self) -> Iterable[tuple[Trait, tuple[int, ...]]]:
+        """Printed positions survive removal, reordering and restoration."""
+        card = self._printed_traits
+        extra = len(card)
+        assigned = set()
+        for trait in self.traits:
+            numbers = tuple(i for i, (_, key) in enumerate(card, 1) if key and key == trait.name)
+            if numbers and trait.name not in assigned:
+                assigned.add(trait.name)
+                yield trait, numbers
+            else:
+                extra += 1
+                yield trait, (extra,)
+
+    def public_trait_sources(self) -> list[str]:
+        # Leave gaps where a printed component was removed. An unbound row
+        # (e.g. size) is still part of the card, even if no trait is active.
+        rows = [text if not key else "" for text, key in self._printed_traits]
+        for trait, numbers in self.numbered_traits():
+            if numbers[0] > len(self._printed_traits):
+                rows.append(trait.original_text() or trait.description)
+            else:
+                for number in numbers:
+                    rows[number - 1] = self._printed_traits[number - 1][0]
+        return rows
+
     def projected_traits(self) -> Iterable[Trait]:
         battle_ref = getattr(self, "_battle_ref", None)
         battle = battle_ref() if battle_ref is not None else None
@@ -2518,7 +2641,8 @@ class Unit(ABC):
             status.blocks_declared_action_effect(battle, action) for status in self.statuses
         )
 
-    def add_status(self, status: StatusEffect, *, source: Optional["Unit"] = None) -> None:
+    def add_status(self, status: StatusEffect, *, source: Optional["Unit"] = None,
+                   source_component: Optional[BattleComponent] = None) -> None:
         battle_ref = getattr(self, "_battle_ref", None)
         battle = battle_ref() if battle_ref is not None else None
         if battle is not None and self._declared_action_effect_blocked(battle):
@@ -2527,9 +2651,11 @@ class Unit(ABC):
             return
         if source is None and battle is not None:
             source = battle.units.get(getattr(status, "source_unit_id", ""))
-            action = battle.resolving_action
-            if source is None and action is not None:
-                source = battle.units.get(action.actor_id)
+        # The current actor is a rule fallback, not proof of authorship. A
+        # passive on a different unit may fire while this action is resolving.
+        declared_source = source
+        if source is None and battle is not None and battle.resolving_action is not None:
+            source = battle.units.get(battle.resolving_action.actor_id)
         if battle is not None and source is not None:
             source = battle.selected_skill_effect_source(source)
         action = battle.resolving_action if battle is not None else None
@@ -2565,6 +2691,7 @@ class Unit(ABC):
         if (battle is not None and self.is_clone and getattr(status, "is_skill_effect", False)
                 and source is not None and battle.destroy_clone_for_skill_effect(self, source=source, action_name=status.name)):
             return
+        remember_status_origin(status, self, battle, declared_source, source_component)
         self.statuses.append(status.bind(self))
 
     def remove_status(self, status: StatusEffect, battle: Optional["Battle"] = None) -> None:
@@ -2688,10 +2815,13 @@ class Unit(ABC):
             if getattr(status, "consume_on_attack_attempt", False):
                 self.remove_status(status, battle)
 
-    def attack_actions_per_turn(self) -> int:
+    def attack_actions_per_turn(self, *, sources: Optional[list[dict[str, Any]]] = None) -> int:
         value = self.base_attack_actions_per_turn
         for component in self.iter_components():
+            previous = value
             value = component.modify_attack_actions_per_turn(value)
+            if sources is not None and value != previous:
+                sources.append({"name": getattr(component, "name", "") or "特性", "delta": value - previous})
         return max(1, value)
 
     def normal_move_distance(self) -> int:
@@ -3118,7 +3248,7 @@ class Unit(ABC):
             component.on_owner_turn_end(battle)
 
     def to_public_dict(self, battle: "Battle") -> dict[str, Any]:
-        return {
+        data = {
             "id": self.unit_id,
             "player_id": self.player_id,
             "owner_seat_id": battle.owner_seat_for(self),
@@ -3221,8 +3351,18 @@ class Unit(ABC):
             "weather_effect_text": hero_weather_effect_text(self),
             "skills": [skill.to_public_dict(battle) for skill in self.action_skills()],
             "traits": [trait.to_public_dict(battle) for trait in [*self.traits, *self.projected_traits()]],
-            "statuses": [status.to_public_dict(battle) for status in self.statuses],
+            "statuses": [status.to_public_dict(battle) for status in self.statuses
+                         if not getattr(status, "hidden", False)],
         }
+        if self._printed_traits:
+            rows = self.public_trait_sources()
+            for projected in data["traits"][len(self.traits):]:
+                rows.append(projected.get("source_text") or projected.get("source_fragment")
+                            or projected.get("description", ""))
+                projected["trait_number"] = len(rows)
+            data["trait_sources"] = rows
+        data["status_effects"] = public_unit_status_effects(self, battle, public_flags=data)
+        return data
 
     def allows_destination_overlap_with(self, battle: "Battle", occupant: "Unit") -> bool:
         if self.allow_enemy_destination_overlap and occupant.player_id != self.player_id:
@@ -3643,6 +3783,33 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
     def attack_ignores_stealth(self, actor: Unit, target: Unit) -> bool:
         return False
 
+    def is_prohibited_self_attack(
+        self, actor: Unit, target: Unit, payload: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        if actor.unit_id != target.unit_id:
+            # A mounted rider can redirect a declared attack onto the attacker.
+            if (target.mounted_on_unit_id != actor.unit_id
+                    or self.basic_attack_recipient(actor, target, payload).unit_id != actor.unit_id):
+                return False
+        return not (
+            any(component.allows_self_basic_attack(self, actor, payload) for component in actor.iter_components())
+            or any(effect.allows_self_basic_attack(self, actor, payload) for effect in self.field_effects)
+        )
+
+    def _attack_origins(self, actor: Unit, payload: Optional[dict[str, Any]]) -> list[Position]:
+        origins = self.unit_cells(actor)
+        for component in actor.iter_components():
+            override = component.basic_attack_origins(self, actor, payload)
+            if override is not None:
+                origins = override
+        return origins
+
+    def _ignores_attack_line(self, actor: Unit) -> bool:
+        return (any(component.ignores_direct_unit_target_line(self, actor)
+                    or component.ignores_basic_attack_target_line(self, actor)
+                    for component in actor.iter_components())
+                or any(effect.ignores_direct_unit_target_line(self, actor) for effect in self.field_effects))
+
     def attack_target_allowed(
         self,
         actor: Unit,
@@ -3658,6 +3825,8 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
             return False, f"{actor.name} 当前不能攻击。"
         if not actor.alive or actor.banished or actor.position is None or target.position is None:
             return False, "攻击对象不在战场上。"
+        if self.is_prohibited_self_attack(actor, target, payload):
+            return False, "不能普攻自己。"
         ok, reason = self.unit_can_be_selected(target, actor=actor, ignore_stealth=ignore_stealth)
         if not ok:
             return False, reason
@@ -3665,11 +3834,7 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
             ok, reason = effect.can_attack_target(self, actor, target)
             if not ok:
                 return False, reason
-        origins = self.unit_cells(actor)
-        for component in actor.iter_components():
-            override = component.basic_attack_origins(self, actor, payload)
-            if override is not None:
-                origins = override
+        origins = self._attack_origins(actor, payload)
         declared_resolution = self.is_declared_resolution(actor, payload or {}, {"attack"})
         target_cells = self.unit_cells(target)
         remote_target = any(component.allows_remote_basic_attack_target(self, actor, target)
@@ -3685,10 +3850,7 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
             ok, reason = effect.can_attack_target_with_payload(self, actor, target, resolved_payload)
             if not ok:
                 return False, reason
-        ignore_line = (any(component.ignores_direct_unit_target_line(self, actor)
-                           or component.ignores_basic_attack_target_line(self, actor)
-                           for component in actor.iter_components())
-                       or any(effect.ignores_direct_unit_target_line(self, actor) for effect in self.field_effects))
+        ignore_line = self._ignores_attack_line(actor)
         if not declared_resolution and not area_attack and not ignore_line and not remote_target:
             reach = actor.targeting_range()
             if not any(origin.distance_to(cell) <= reach and self.cells_are_straight_aligned(origin, cell)
@@ -3726,7 +3888,7 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         return True, ""
 
     def allied_basic_heal_amount(self, actor: Unit, target: Unit) -> float:
-        if actor.player_id != target.player_id:
+        if actor.player_id != target.player_id or self.is_prohibited_self_attack(actor, target):
             return 0.0
         return max((component.allied_basic_heal_amount(self, actor, target) for component in actor.iter_components()), default=0.0)
 
@@ -3819,9 +3981,12 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
                            and self.resolving_action.action_type == "attack"
                            and self.resolving_action.actor_id == actor.unit_id)
 
-        def recipient(unit: Unit) -> Unit:
-            return (self.basic_attack_recipient(actor, unit, payload) if is_basic_attack
-                    else self.effect_recipient(unit))
+        def recipient(unit: Unit) -> Optional[Unit]:
+            if not is_basic_attack:
+                return self.effect_recipient(unit)
+            # A reaction can move the attacker onto the original target cell.
+            actual = self.basic_attack_recipient(actor, unit, payload)
+            return None if self.is_prohibited_self_attack(actor, actual, payload) else actual
 
         if declared is not None:
             for unit_id in preferred_ids:
@@ -3935,10 +4100,11 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
                 "attack_payload": {"attack_variant": "default"},
             }
         ]
-        if self.allied_basic_heal_amount(unit, unit) > 0:
+        # Discover the granted variant independently of the legal recipients.
+        if any(component.allied_basic_heal_amount(self, unit, unit) > 0 for component in unit.iter_components()):
             actions.append({
                 "code": "allied_heal_attack", "name": "普攻治疗",
-                "description": "消耗一次普攻，治疗一个己方单位1/4（可选自身）。",
+                "description": "消耗一次普攻，为其他己方单位回复1/4血量。",
                 "attack_payload": {"attack_variant": "allied_heal"},
             })
         seen_codes = {entry["code"] for entry in actions}
@@ -3956,6 +4122,7 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         actor: Unit,
         payload: Optional[dict[str, Any]] = None,
         *, _target_ids_only: bool = False,
+        player_visible_ids: Optional[set[str]] = None,
     ) -> dict[str, Any]:
         resolved_payload = self.resolved_basic_attack_payload(actor, payload)
         if not self.basic_attack_resource_allowed(actor, resolved_payload)[0]:
@@ -3963,21 +4130,29 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         healing_only = resolved_payload.get("attack_variant") == "allied_heal"
         if not healing_only:
             override = next((component for component in actor.iter_components() if getattr(component, "overrides_basic_attack_shape", False)), None)
-            if override is not None:
-                return override.basic_attack_preview(self, actor, resolved_payload)
-            for component in actor.iter_components():
+            for component in ([override] if override is not None else actor.iter_components()):
                 preview = component.basic_attack_preview(self, actor, resolved_payload)
                 if preview is not None:
+                    # Custom templates keep their shape, but may not offer the
+                    # attacker as a selectable unit.
+                    ids = preview.get("target_unit_ids", [])
+                    if actor.unit_id in ids and self.is_prohibited_self_attack(actor, actor, resolved_payload):
+                        return {**preview, "target_unit_ids": [uid for uid in ids if uid != actor.unit_id]}
                     return preview
         attack_targets: list[str] = []
         attack_cells: list[dict[str, int]] = []
+        rejected = {}
         candidates = list(self.player_units(actor.player_id)) if healing_only else list(self.all_units())
         forced_target = self.forced_basic_attack_target(actor)
         if not healing_only and forced_target is not None and all(unit.unit_id != forced_target.unit_id for unit in candidates):
             candidates.append(forced_target)
         for target in candidates:
             ignore_stealth = self.attack_ignores_stealth(actor, target)
-            if self.attack_target_allowed(actor, target, ignore_stealth=ignore_stealth, payload=resolved_payload)[0]:
+            allowed, reason = self.attack_target_allowed(actor, target, ignore_stealth=ignore_stealth, payload=resolved_payload)
+            if not allowed and player_visible_ids is not None and target.unit_id in player_visible_ids and reason:
+                # Taunts/locks can name a different unit outside this seat's vision.
+                rejected[target.unit_id] = "当前必须先攻击指定目标。" if "必须先攻击" in reason else reason
+            if allowed:
                 attack_targets.append(target.unit_id)
                 valid_cells = []
                 for cell in self.unit_cells(target):
@@ -4009,7 +4184,19 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
                 for cell in component.basic_attack_secondary_preview_cells(
                         self, actor, resolved_payload, attack_targets):
                     secondary[(cell.x, cell.y)] = cell.to_dict()
-        return {"cells": attack_cells, "target_unit_ids": attack_targets, "requires_target": True,
+        guidance = {}
+        if player_visible_ids is not None:
+            # Only standard unit targeting reaches this branch. Templates keep
+            # their own selection shapes. Geometry never grants a legal target.
+            origins = self._attack_origins(actor, resolved_payload)
+            ignore_line = (self._ignores_attack_line(actor)
+                           or (not healing_only and self.basic_attack_area_cells_for_payload(actor, resolved_payload) is not None))
+            from wujiang.tactical.engine.siege import siege_min_attack_range
+            guidance["attack_guide"] = {
+                "origins": [cell.to_dict() for cell in origins], "reach": actor.targeting_range(),
+                "minimum": siege_min_attack_range(actor), "straight": not ignore_line, "rejected": rejected,
+            }
+        return {**guidance, "cells": attack_cells, "target_unit_ids": attack_targets, "requires_target": True,
                 "allied_heal_target_ids": allied_heal_targets,
                 "secondary_cells": list(secondary.values())}
 
@@ -4058,6 +4245,9 @@ class Battle(BattleDeclarationMixin, BattleReactionMixin, BattleChainMixin, Batt
         if actor is None:
             return True
         payload = action.payload if isinstance(action, QueuedAction) else action
+        target = self.units.get(str(payload.get("target_unit_id") or ""))
+        if target is not None and self.is_prohibited_self_attack(actor, target, payload):
+            return False
         if self.basic_attack_preview_power(actor, payload) > 0:
             return True
         from wujiang.platform.id_sequence import isolated_ids
@@ -4229,10 +4419,30 @@ _DIRECT_PLACEMENT_QUERIES = (Battle, Unit, Position, body_coordinates, tuple(
     for owner, name, function in (
         *((Battle, name, getattr(Battle, name)) for name in (
             "can_place_unit", "unit_cells_at", "in_bounds", "is_occupied", "units_at",
-            "unit_occupies", "blocks_position_for", "units_can_overlap")),
+            "unit_occupies", "blocks_position_for", "units_can_overlap", "units_at_cells",
+            "can_board_mount", "riders_for", "rider_for", "unit_has_board_presence")),
         (Unit, "footprint_cells_at", Unit.footprint_cells_at),
         (Unit, "allows_destination_overlap_with", Unit.allows_destination_overlap_with),
         (Position, "__init__", Position.__init__),
         (body_coordinates, "__wrapped__", body_coordinates.__wrapped__),
     )
 ))
+
+# An AI movement query can use the placement mask only when these additional
+# per-edge operations still have their ordinary, side-effect-free semantics.
+_DIRECT_MOVE_NEIGHBORS = neighbor_coordinates
+_DIRECT_MOVE_BINDINGS = tuple(
+    (owner, name, getattr(owner, name), getattr(owner, name).__code__)
+    for owner, names in (
+        (Battle, ("neighbors", "all_units", "unit_cells", "terrain_step_allowed",
+                  "can_traverse_position", "normal_movement_step_cost")),
+        (BattleComponent, ("allows_normal_terrain_traversal", "normal_movement_step_cost")),
+        (BattleFieldEffect, ("allows_movement_step", "blocks_normal_terrain_step", "allows_unit_position",
+                             "suppresses_unit_traits", "normal_movement_step_cost")),
+        (StatusEffect, ("allows_unit_position",)),
+        (Position, ("__eq__", "__hash__")),
+        (neighbor_coordinates, ("__wrapped__",)),
+    ) for name in names
+)
+_DIRECT_DESTINATION_METHOD = (BattleComponent.normal_move_destination_allowed,
+                              BattleComponent.normal_move_destination_allowed.__code__)

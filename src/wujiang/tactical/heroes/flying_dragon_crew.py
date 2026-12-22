@@ -23,7 +23,7 @@ def _crew_units(battle: Battle, actor: Unit) -> list[Unit]:
             and unit.position is not None and not unit.is_summon and not unit.is_clone
             and not getattr(unit, "attached_to_unit_id", None) and not unit.direct_effects_blocked()
             and not unit.skill_non_damage_effects_blocked()
-            and CREW_NAME in unit.name]
+            and battle.mounted_unit_for(unit) is None and CREW_NAME in unit.name]
 
 
 def _moment_memo(battle: Battle) -> dict[int, Any]:

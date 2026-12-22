@@ -11,6 +11,7 @@ from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_c
 
 
 class FollowerUnit(AbstractHero):
+    public_base_stats = dict(attack="1–6", defense="1–6", speed="1–6", attack_range="1–6", mana=0)
     hero_code = "kanzaki_follower"
     hero_name = "追随者"
     role = "召唤物"
@@ -34,6 +35,7 @@ class FollowerUnit(AbstractHero):
 
 
 class SummonFollowerSkill(Skill):
+    public_summon_type = FollowerUnit
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

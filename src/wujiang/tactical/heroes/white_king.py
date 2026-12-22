@@ -174,6 +174,7 @@ class WhiteDreamReceipt(StatusEffect):
 
 
 class PropheticDream(Skill):
+    public_grant_note = "暂持 3 个本人轮"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     requires_direct_unit_target_line = False
@@ -321,8 +322,8 @@ class WhiteWindField(Skill):
     def affected(self, battle: Battle, actor: Unit) -> list[Unit]:
         if actor.position is None:
             return []
-        return [unit for unit in battle.all_units()
-                if unit.unit_id != actor.unit_id and _present(unit)
+        return [unit for unit in battle.effect_units(battle.all_units(), ignore=actor)
+                if _present(unit)
                 and battle.distance_between_units(actor, unit) == 1]
 
     def ignores_shield_for_payload(self, battle: Battle, actor: Unit,
@@ -347,13 +348,14 @@ class WhiteWindField(Skill):
                 for cell in battle.unit_cells(unit)]
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        for index, target in enumerate(self.affected(battle, actor), start=1):
+        targets = self.affected(battle, actor)
+        for index, target in enumerate(targets, start=1):
             battle.queue_skill_effect_action(
                 actor=actor, display_name=f"白风立场命中{target.name}",
                 effect_code="white_wind_push", effect_resolver=self._resolve_push,
                 target_units=[target], target_cells=battle.unit_cells(target),
                 include_cell_units=False, payload={"ignore_shield": True},
-                segment_index=index, segment_count=len(self.affected(battle, actor)),
+                segment_index=index, segment_count=len(targets),
             )
 
     def _resolve_push(self, battle: Battle, actor: Unit, queued: Any) -> None:

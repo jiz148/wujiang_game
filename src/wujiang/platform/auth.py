@@ -219,6 +219,19 @@ class UserStore:
                     CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
                     CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
+                    CREATE TABLE IF NOT EXISTS friendships (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                      recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                      requested_at REAL NOT NULL,
+                      accepted_at REAL,
+                      CHECK (requester_id <> recipient_id)
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_friend_pair
+                      ON friendships(min(requester_id, recipient_id), max(requester_id, recipient_id));
+                    CREATE INDEX IF NOT EXISTS idx_friend_sender ON friendships(requester_id);
+                    CREATE INDEX IF NOT EXISTS idx_friend_receiver ON friendships(recipient_id);
+
                     CREATE TABLE IF NOT EXISTS user_room_settings (
                       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                       ai_mode TEXT,
@@ -247,6 +260,17 @@ class UserStore:
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash)"
                 )
             self._schema_ready = True
+
+    def friends(self, user_id: int, *, command: dict | None = None) -> dict:
+        """Read the signed-in player's relationships, optionally applying one change first."""
+        from wujiang.platform.social import change_friendship, list_friends
+
+        self._ensure_schema()
+        with self._connection() as connection:
+            if command is not None:
+                connection.execute("BEGIN IMMEDIATE")
+                change_friendship(connection, user_id, command, self._clock())
+            return list_friends(connection, user_id)
 
     def room_settings(self, user_id: int, *, patch: dict | None = None) -> RoomSettings:
         """Save only requested fields. Unset preferences inherit operator defaults."""

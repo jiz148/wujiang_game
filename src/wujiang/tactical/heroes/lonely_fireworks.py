@@ -209,6 +209,12 @@ class LonelyFirework(AbstractHero):
 
 
 class FireworkSummonSkill(Skill):
+    public_summon_type = LonelyFirework
+
+    def public_summon_overrides(self, actor):
+        name = FIREWORKS[self.firework_kind][0]
+        return {"name": name, "trait_text": f"{name}特性，全场敌方对应行动触发破魔反噬；毁后给孤花火计数点。"}
+
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     is_ultimate = True

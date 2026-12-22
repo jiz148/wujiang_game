@@ -478,44 +478,6 @@ class AISelfAndGenericScoring:
             self.services.difficulty_profile("standard")))
 
 
-    def wyvern_move_score(self, battle: Battle, mount: Unit, path: list[Position]) -> float:
-        rider = battle.rider_for(mount)
-        if rider is None or len(path) < 2:
-            return 0.0
-        combat = next((trait for trait in rider.traits if trait.name == "翼龙骑手追击"), None)
-        locked = set(getattr(combat, "attacked_ids", ()))
-        party = rider.has_status("夜空派对")
-        seen: set[str] = set()
-        rider_start = rider.position
-        score = 0.0
-        growth = 0
-        for step in path[1:]:
-            rider_step = rider_start.offset(step.x - path[0].x, step.y - path[0].y)
-            for enemy in battle.enemy_units(rider.player_id):
-                target = battle.effect_recipient(enemy)
-                if (not target.alive or target.position is None or target.banished or target.unit_id in seen
-                        or (target.unit_id in locked and not party)):
-                    continue
-                if min((body.distance_to(rider_step) for body in battle.unit_cells(target)), default=99) > 1:
-                    continue
-                seen.add(target.unit_id)
-                damage = 0.0 if target.total_shields() > 0 else self.services.estimate_damage(
-                    battle, target, rider.stat("attack") + growth)
-                score += min(target.current_hp, damage) * 116.0
-                score += 75.0 if damage >= target.current_hp > 0 else 0.0
-                score += 10.0 if damage > 0 and target.current_mana > 0 and rider.current_mana < rider.max_mana() else 0.0
-                score += 8.0 if target.total_shields() > 0 else 0.0
-                growth += 1
-        crossed_ids: set[str] = set()
-        for target, _ in battle.path_crossing_events(mount, path):
-            if target.unit_id in crossed_ids:
-                continue
-            crossed_ids.add(target.unit_id)
-            speed_value = 12.0 if target.stat("speed") > 1 else 0.0
-            score += speed_value if target.player_id != mount.player_id else -speed_value * 1.4
-        return score
-
-
     def wyvern_resummon_score(self, battle: Battle, rider: Unit, profile: DifficultyProfile) -> float:
         if rider.position is None or battle.mounted_unit_for(rider) is not None:
             return -1000.0
@@ -787,11 +749,6 @@ def flame_chimera_position_score(battle: Battle, actor: Unit, payload: dict[str,
 @expected_numeric(independent=True)
 def flame_password_score(battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
     return _require_service().flame_password_score(battle, actor, payload)
-
-
-@expected_numeric(independent=True)
-def wyvern_move_score(battle: Battle, mount: Unit, path: list[Position]) -> float:
-    return _require_service().wyvern_move_score(battle, mount, path)
 
 
 @expected_numeric(independent=True)

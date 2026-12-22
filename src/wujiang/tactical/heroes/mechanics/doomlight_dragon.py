@@ -137,7 +137,7 @@ class DoomLightSkill(ResourceEffectScoring, Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = battle.payload_positions(payload, "declared_area_cells") if "declared_area_cells" in payload else self.chosen_cells(battle, actor, payload)
-        for unit in battle.units_at_cells(cells):
+        for unit in battle.effect_units_at_cells(cells):
             apply_piercing_status_effect(
                 battle,
                 actor,
@@ -158,7 +158,7 @@ class DoomLightSkill(ResourceEffectScoring, Skill):
         cell_keys = {(cell["x"], cell["y"]) for cell in preview["cells"]}
         targets = [
             unit.unit_id
-            for unit in battle.all_units()
+            for unit in battle.effect_units(battle.all_units())
             if any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
         ]
         preview.update({"target_unit_ids": targets, "secondary_cells": [], "requires_target": True})
@@ -168,7 +168,7 @@ class DoomLightSkill(ResourceEffectScoring, Skill):
         return self.chosen_cells(battle, actor, payload)
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
-        return [unit for unit in battle.units_at_cells(self.chosen_cells(battle, actor, payload))]  # type: ignore[list-item]
+        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))  # type: ignore[return-value]
 
     def ignores_shield_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
         return True
@@ -288,7 +288,7 @@ class ApocalypseSkill(ResourceEffectScoring, Skill):
             cells = battle.payload_positions(payload, "declared_area_cells")
         else:
             n, cells = self.chosen_cells(battle, actor, payload)
-        for unit in battle.units_at_cells(cells):
+        for unit in battle.effect_units_at_cells(cells):
             battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -326,7 +326,7 @@ class ApocalypseSkill(ResourceEffectScoring, Skill):
                     if key not in seen_cells:
                         seen_cells.add(key)
                         preview_cells.append(cell)
-            for unit in battle.units_at_cells([cell for pattern in choice["patterns"] for cell in pattern]):
+            for unit in battle.effect_units_at_cells([cell for pattern in choice["patterns"] for cell in pattern]):
                 all_targets.add(unit.unit_id)
         return {
             "cells": positions_to_dict(preview_cells),
@@ -346,7 +346,7 @@ class ApocalypseSkill(ResourceEffectScoring, Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
         _, cells = self.chosen_cells(battle, actor, payload)
-        return [unit for unit in battle.units_at_cells(cells)]  # type: ignore[list-item]
+        return battle.effect_units_at_cells(cells)  # type: ignore[return-value]
 
     def ignores_shield_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
         return True

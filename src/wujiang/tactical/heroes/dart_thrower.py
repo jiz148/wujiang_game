@@ -235,6 +235,8 @@ class FlyingDart(AbstractHero):
 
 
 class SummonDartSkill(SummonFollowerSkill):
+    public_summon_type = FlyingDart
+
     def __init__(self) -> None:
         super().__init__()
         self.code = "summon_dart"

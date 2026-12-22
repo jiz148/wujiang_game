@@ -25,7 +25,7 @@ class DizhengSupplyTrait(Trait):
 
     def beneficiaries(self, battle: Battle) -> list[Unit]:
         owner = self.owner
-        return ([unit for unit in battle.all_units() if present(unit)
+        return ([unit for unit in battle.effect_units(battle.all_units()) if present(unit)
                  and battle.distance_between_units(owner, unit) <= 2]
                 if present(owner) else [])
 
@@ -39,10 +39,10 @@ class DizhengSupplyTrait(Trait):
                 continue
             gained = unit.gain_mana(1)
             if gained:
-                battle.log(f"{unit.name} 因地正补给回复 {gained} 点魔力。")
+                battle.log(f"{unit.name} 因周围单位的特性回复 {gained} 点魔力。")
             if unit.alive and (unit.current_hp < unit.max_health - 1e-9 or unit.allow_overheal):
                 battle.heal(HealContext(source=owner, target=unit, amount=0.25,
-                                        action_name="地正补给"))
+                                        action_name="周围单位的特性回血"))
 
 
 class ActiveSealStatus(StatusEffect):
@@ -57,6 +57,8 @@ class ActiveSealStatus(StatusEffect):
 
 
 class DizhengGuardian(AbstractHero):
+    public_skill_text = "论赏罚、魔封拳、占星术。进"
+    public_trait_text = GuardianTetherTrait.public_summary + "周围 5×5 内的单位各在自己的回合开始时魔加 1、血加 1/4。"
     hero_code = "guardian_dizheng"
     hero_name = "守护灵。地正"
     role = "召唤物"
@@ -124,7 +126,7 @@ class RewardPunishmentSkill(Skill):
                          max_uses_per_turn=1, target_mode="self")
 
     def recipients(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.all_units() if present(unit) and unit.player_id == actor.player_id
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id)) if present(unit)
                 and _true_hero(unit)]
 
     def ledger(self, battle: Battle, actor: Unit) -> SummonDizhengSkill | None:
@@ -244,7 +246,7 @@ class StarAdvanceSkill(Skill):
                          max_uses_per_battle=1, target_mode="unit")
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.all_units() if present(unit) and unit.player_id == actor.player_id
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id)) if present(unit)
                 and unit is not actor and ("守护灵" in unit.name or unit.unit_id == actor.summoner_id)]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:

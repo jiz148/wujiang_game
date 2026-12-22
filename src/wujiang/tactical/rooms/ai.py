@@ -767,7 +767,7 @@ from wujiang.tactical.rooms.ai_self_generic_scoring import (
     judgment_stone_collision_move_score, judgment_stone_score, world_seed_score, feiwang_attack_value,
     feiwang_attack_plan_value, feiwang_stance_score, feiwang_shensu_score, kings_insight_score,
     gale_score, great_fire_funeral_score, great_fire_funeral_alignment_score_at, generic_skill_score,
-    summon_position_score, flame_chimera_position_score, flame_password_score, wyvern_move_score,
+    summon_position_score, flame_chimera_position_score, flame_password_score,
     wyvern_resummon_score, nova_quantum_separation_score, nova_electromagnetic_weather_score, hell_dog_summon_score,
     stone_summon_score, stone_attack_spawn_penalty,
 )

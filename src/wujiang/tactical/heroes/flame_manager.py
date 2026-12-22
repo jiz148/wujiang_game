@@ -105,6 +105,8 @@ def own_chimeras(battle: Battle, actor: Unit) -> list[Unit]:
 
 
 class ChimeraSkill(Skill):
+    public_summon_type = ChimeraSummon
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         battle, actor, payload = context.battle, context.actor, context.payload
         cell = context.destination()
@@ -187,7 +189,7 @@ class FlameManagerAttackCountTrait(Trait):
                          if unit.unit_id != owner.unit_id and unit.alive and unit.position is not None
                          and not unit.banished and battle.distance_between_units(owner, unit) <= 3
                          and elemental_hero_family(battle, unit, "炎"))
-        battle.log_public_event(f"{owner.name} 火阵连击：本轮额外普攻 {self.bonus} 次。", source=owner, target=owner)
+        battle.log_public_event(f"{owner.name} 的{self.display_label()}使本轮额外普攻 {self.bonus} 次。", source=owner, target=owner)
 
     def modify_attack_actions_per_turn(self, value: int) -> int:
         return value + self.bonus
@@ -229,17 +231,20 @@ class FlamePasswordPierce(StatusEffect):
 class FlamePasswordSkill(Skill):
     requires_direct_unit_target_line = False
 
+    def beneficiaries(self, battle: Battle, actor: Unit) -> list[Unit]:
+        return [unit for unit in battle.player_units(actor.player_id)
+                if unit.position is not None and not unit.banished
+                and (unit is actor or (actor.position is not None and battle.effect_recipient(unit) is unit
+                                       and battle.distance_between_units(actor, unit) <= 3
+                                       and elemental_hero_family(battle, unit, "炎")))]
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         battle, actor, payload = context.battle, context.actor, context.payload
         sacrificed = battle.units.get(str(payload.get("target_unit_id") or ""))
         if sacrificed is None or sacrificed not in own_chimeras(battle, actor) or actor.position is None:
             return -1000.0
-        beneficiaries = [unit for unit in battle.player_units(actor.player_id)
-                         if unit.alive and unit.position is not None and not unit.banished
-                         and (unit is actor or (battle.distance_between_units(actor, unit) <= 3
-                                                and elemental_hero_family(battle, unit, "炎")))]
         value = 0.0
-        for ally in beneficiaries:
+        for ally in self.beneficiaries(battle, actor):
             if ally.attacks_used >= ally.attack_actions_per_turn() or not ally.can_take_turn_actions(battle):
                 continue
             if ally.has_status("火焰密码·普攻破魔"):
@@ -285,15 +290,11 @@ class FlamePasswordSkill(Skill):
         battle.cleanup_dead_units()
         if target.alive:
             return
-        for unit in list(battle.player_units(actor.player_id)):
-            if (unit.alive and unit.position is not None and not unit.banished
-                    and (unit is actor or (actor.position is not None
-                                           and battle.distance_between_units(actor, unit) <= 3
-                                           and elemental_hero_family(battle, unit, "炎")))):
-                for old in list(unit.statuses):
-                    if isinstance(old, FlamePasswordPierce):
-                        unit.remove_status(old, battle)
-                unit.add_status(FlamePasswordPierce(battle.turn_number), source=actor)
+        for unit in self.beneficiaries(battle, actor):
+            for old in list(unit.statuses):
+                if isinstance(old, FlamePasswordPierce):
+                    unit.remove_status(old, battle)
+            unit.add_status(FlamePasswordPierce(battle.turn_number), source=actor)
         battle.log_public_event(f"{actor.name} 牺牲奇美拉，炎属性队伍本轮普攻破魔。", source=actor, target=actor)
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:

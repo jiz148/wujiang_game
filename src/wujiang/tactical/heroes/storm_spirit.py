@@ -15,7 +15,7 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.hero_kit import HeroKit, register_hero_kit
 from wujiang.tactical.heroes.common import (
-    match_payload_pattern, pattern_selection_preview, payload_position,
+    InstantMoveReactionMixin, match_payload_pattern, pattern_selection_preview, payload_position,
     payload_target_unit, positions_to_dict,
 )
 from wujiang.tactical.heroes.mechanics.next_five_effects import (
@@ -258,7 +258,11 @@ def _resolve_storm_crossing(battle: Battle, actor: Unit, action: Any) -> None:
     battle.check_win_condition()
 
 
-class ElectronicStormSkill(Skill):
+class ElectronicStormSkill(InstantMoveReactionMixin, Skill):
+    @staticmethod
+    def public_discounted_mana(discount):
+        return f"费（直线移动格数 − {discount}）魔，最低 0 魔"
+
     is_displacement_skill = True
     ai_nonhostile_throttle_exempt = True
 
@@ -514,6 +518,7 @@ class LightningChainLockStatus(StatusEffect):
 
 
 class LightningChainSkill(Skill):
+    pulls_mount = True
     is_displacement_skill = True
 
     def moves_owner_on_use(self, battle: Battle, actor: Unit,

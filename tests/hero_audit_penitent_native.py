@@ -79,7 +79,7 @@ class PenitentNativeOptions(unittest.TestCase):
             # Use the real render and event callbacks, with a stub for unrelated DOM.
             'tactical/battle-ui.js': (
                 ('function hideBoardHint()', 'export function renderBattleEffects()'),
-                ('function escapeStatusMarkup(', 'function traitDisplayName('),
+                ('function escapeStatusMarkup(', 'function renderActionHoverCard('),
             ),
             'core/events.js': (
                 ('  document.addEventListener("click",', '  document.addEventListener("pointerover",'),

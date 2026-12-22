@@ -146,6 +146,7 @@ class R267CompletionRules(unittest.TestCase):
         battle, actor, _, _ = self.board()
         actor.owner_seat_id = 3
         room = GameRoom("B0NE01", seat_count=4)
+        room.seats[2].team_id, room.seats[3].team_id = 2, 1
         room.battle = battle
         room.status = "battle"
         room.seats[3].set_ai()

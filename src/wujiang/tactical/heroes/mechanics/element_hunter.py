@@ -299,6 +299,8 @@ class ThunderGodSummon(AbstractHero):
 
 
 class ThunderGodSkill(Skill):
+    public_summon_type = ThunderGodSummon
+
     def __init__(self) -> None:
         super().__init__("thunder_god", "雷神", "大招：在范内召唤雷神，持续 5轮；若被敌方普攻或技能伤害破坏则重置此技能。", max_uses_per_battle=1, target_mode="cell")
 
@@ -475,7 +477,7 @@ class RendingSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cell = battle.payload_positions(payload, "declared_area_cells")[0] if "declared_area_cells" in payload else self._target_cell(battle, actor, payload)
-        targets = [unit for unit in battle.units_at(cell) if unit.unit_id != actor.unit_id]
+        targets = battle.effect_units_at_cells([cell], ignore=actor)
         if not targets:
             battle.log("【撕裂】没有命中有效目标。")
             return
@@ -503,7 +505,7 @@ class RendingSkill(Skill):
             for y in range(battle.height)
             if battle.unit_distance_to_cell(actor, Position(x, y)) <= actor.targeting_range()
         ]
-        targets = [unit.unit_id for unit in battle.units_at_cells(cells) if unit.unit_id != actor.unit_id]
+        targets = [unit.unit_id for unit in battle.effect_units_at_cells(cells, ignore=actor)]
         return {"cells": positions_to_dict(cells), "target_unit_ids": targets, "secondary_cells": [], "requires_target": True}
 
     def get_target_cells_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Position]:
@@ -511,7 +513,7 @@ class RendingSkill(Skill):
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
         cell = self._target_cell(battle, actor, payload)
-        return [unit for unit in battle.units_at(cell) if unit.unit_id != actor.unit_id]  # type: ignore[list-item]
+        return battle.effect_units_at_cells([cell], ignore=actor)  # type: ignore[return-value]
 
     def ignores_shield_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
         return True

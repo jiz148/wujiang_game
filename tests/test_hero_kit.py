@@ -129,19 +129,17 @@ class HeroKitAssemblyTests(unittest.TestCase):
             [
                 ("wyvern", "WyvernSkill"),
                 ("protection", "PassiveProtectionSkill"),
-                ("chain_pull", "ChainPullSkill"),
+                ("oil_splash", "OilSplashSkill"),
                 ("night_sky_party", "NightSkyPartySkill"),
             ],
         )
         self.assertEqual([type(trait).__name__ for trait in first.traits],
-                         ["WyvernRiderCombatTrait", "AttackManaDrainTrait", "WyvernMountedStartTrait"])
+                         ["AttackManaDrainTrait", "WyvernMountedStartTrait"])
         self.assertEqual((first.entry_footprint_width, first.entry_footprint_height), (1, 2))
         self.assertTrue(all(component.owner is first for component in [*first.skills, *first.traits]))
         self.assertTrue(all(component.owner is second for component in [*second.skills, *second.traits]))
-        first.traits[0].attacked_ids.add("enemy")
-        first.traits[0].attack_bonus = 2
-        self.assertEqual(second.traits[0].attacked_ids, set())
-        self.assertEqual(second.traits[0].attack_bonus, 0)
+        first.get_skill("oil_splash").uses_this_turn = 1
+        self.assertEqual(second.get_skill("oil_splash").uses_this_turn, 0)
 
     def test_super_crow_kit_preserves_formation_order_and_independent_uses(self):
         first = create_hero("excel_r324", 1)
@@ -183,8 +181,9 @@ class HeroKitAssemblyTests(unittest.TestCase):
     def test_storm_spirit_kit_owns_locked_mana_and_independent_growth(self):
         first = create_hero("excel_r306", 1)
         second = create_hero("excel_r306", 2)
-        self.assertEqual(first.base_stats.mana, 15)
-        self.assertEqual((first.current_mana, second.current_mana), (15, 15))
+        self.assertEqual(first.base_stats.mana, 4)
+        self.assertEqual((first.current_mana, second.current_mana), (4, 4))
+        self.assertEqual((first.max_mana(), second.max_mana()), (15, 15))
         self.assertEqual([(skill.code, type(skill).__name__) for skill in first.skills],
                          [("electronic_storm", "ElectronicStormSkill"),
                           ("afterimage", "AfterimageSkill"),

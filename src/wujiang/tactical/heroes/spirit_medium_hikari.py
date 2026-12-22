@@ -168,8 +168,21 @@ class SpiritMediumSkill(Skill):
                     options[f"{source.unit_id}:skill:{skill.code}"] = (source, f"{source.name} 的技能【{skill.name}】", ("skill", skill))
             for index, trait in enumerate(source.traits):
                 if not getattr(trait, "hidden", False):
-                    options[f"{source.unit_id}:trait:{index}"] = (source, f"{source.name} 的特性【{trait.name}】", ("trait", trait))
+                    options[f"{source.unit_id}:trait:{index}"] = (source, f"{source.name} 的{trait.display_label()}", ("trait", trait))
         return options
+
+    def public_choice_references(self, context, options):
+        if context.get("spirit_medium_inherit") != self.owner.unit_id:
+            return {}
+        references = {}
+        for key in options:
+            if ":trait:" in key:
+                source, index = key.rsplit(":trait:", 1)
+                references[key] = ("trait", source, int(index))
+            elif ":skill:" in key:
+                source, code = key.rsplit(":skill:", 1)
+                references[key] = ("fresh_skill", source, code)
+        return references
 
     def apply_inheritance(self, battle: Battle, actor: Unit,
                           selected: tuple[Unit, str, Any]) -> None:
@@ -194,6 +207,7 @@ class SpiritMediumSkill(Skill):
             inherited = fresh if fresh is not None else copy(definition)
             if fresh is None:
                 BattleComponent.__init__(inherited, inherited.name, inherited.description)
+            inherited.inherit_source_text(definition)
             actor.traits.append(inherited.bind(actor))
             inherited.on_enter_battle(battle)
         battle.log_public_event(f"{actor.name} 继承{label}。", source=actor)

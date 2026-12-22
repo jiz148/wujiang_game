@@ -11,6 +11,9 @@ from wujiang.tactical.engine.core import (
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import DrainManaSkill, payload_position, positions_to_dict
 from wujiang.tactical.heroes.mechanics.clone_split import link_clone_health
+from wujiang.tactical.heroes.mechanics.unit_copy import SharedManaCopy
+from wujiang.tactical.heroes.mechanics.knight_mount import start_mount_cooldown, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 from wujiang.tactical.heroes.mechanics.status_replacement import replace_status_by_name
 
 
@@ -25,6 +28,9 @@ def _root(battle: Battle, actor: Unit) -> Unit:
 class ZombieHorseRideTrait(Trait):
     def __init__(self) -> None:
         super().__init__("僵尸马可乘骑", "己方单格单位可乘骑僵尸马。")
+
+    def on_owner_removed(self, battle: Battle) -> None:
+        start_mount_cooldown(battle, self.owner, ZombieHorseSkill.cooldown_name)
 
     def can_be_mounted_by(self, battle: Battle, mount: Unit, rider: Unit) -> bool:
         return (mount is self.owner and _present(mount) and _present(rider)
@@ -56,45 +62,16 @@ class ZombieHorse(AbstractHero):
         return [ZombieHorseRideTrait()]
 
 
-class ZombieHorseSkill(Skill):
+class ZombieHorseSkill(KnightRecallSkill):
+    mount_type = ZombieHorse
+    cooldown_name = "僵尸马重召冷却"
     ai_enemy_impact_requirement = False
     ai_payload_value_owned = True
 
     def __init__(self) -> None:
-        super().__init__("zombie_horse", "僵尸马", "本体开场已乘骑僵尸马。使用时召唤并乘骑1×2、攻1守5速3范1魔0的僵尸马。",
+        super().__init__("zombie_horse", "僵尸马",
+                         "本体开场已乘骑僵尸马（攻1守5速3范1魔0）。被破坏后隔一个本人回合可在脚下重召并乘骑。",
                          target_mode="self")
-
-    @staticmethod
-    def probe(actor: Unit) -> ZombieHorse:
-        horse = ZombieHorse(actor.player_id)
-        horse.summoner_id = actor.unit_id
-        horse.mount_owner_id = actor.unit_id
-        return horse
-
-    def can_use(self, battle: Battle, actor: Unit,
-                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if battle.mounted_unit_for(actor) is not None:
-            return False, "已经处于乘骑中。"
-        if any(_present(unit) and unit.hero_code == ZombieHorse.hero_code
-               and unit.summoner_id == actor.unit_id for unit in battle.all_units()):
-            return False, "自己的僵尸马仍在场。"
-        if actor.position is None or not battle.can_place_unit(self.probe(actor), actor.position):
-            return False, "当前位置不能召唤僵尸马。"
-        return True, ""
-
-    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        return {"cells": positions_to_dict(battle.unit_cells(actor)),
-                "target_unit_ids": [actor.unit_id], "secondary_cells": [], "requires_target": False}
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code}]
-
-    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
-        return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         return 180.0 if self.can_use(battle, actor, payload)[0] else -1000.0
@@ -102,32 +79,13 @@ class ZombieHorseSkill(Skill):
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionError("僵尸马召唤位置已经失效。")
-        horse = self.probe(actor)
-        battle.summon_unit(horse, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, horse)
-
-
 class ZombieHorseStart(Trait):
     def __init__(self) -> None:
-        super().__init__("骑士开场坐骑", "出场时已有自己的1×2僵尸马，并已乘骑。")
+        super().__init__("骑士开场坐骑", "出场时已召唤出自己的僵尸马，并已乘骑。坐骑纵向占1×2格。")
 
     def on_enter_battle(self, battle: Battle) -> None:
-        rider = self.owner
-        if rider is None or rider.position is None or rider.is_summon or rider.is_clone:
-            return
-        if any(unit.hero_code == ZombieHorse.hero_code and unit.summoner_id == rider.unit_id
-               and unit.alive for unit in battle.all_units()):
-            return
-        horse = ZombieHorseSkill.probe(rider)
-        if not battle.can_place_unit(horse, rider.position):
-            return
-        horse.can_act_on_entry_turn = True
-        horse.turn_ready = True
-        battle.add_unit(horse, rider.position)
-        battle.set_mounted_state(rider, horse)
+        if self.owner is not None:
+            start_mounted(battle, self.owner, ZombieHorse(self.owner.player_id))
 
 
 class LargeDrainManaSkill(DrainManaSkill):
@@ -291,6 +249,7 @@ class CorpseSoldier(AbstractHero):
 
 class CorpseSoldierSkill(Skill):
     """Place a soldier only on the archived origin of a genuinely destroyed body."""
+    public_summon_type = CorpseSoldier
 
     ai_enemy_impact_requirement = False
     ai_payload_value_owned = True
@@ -362,64 +321,10 @@ class CorpseSoldierSkill(Skill):
         battle.log_public_event(f"{actor.name} 从毁灭原格召出腐尸兵。", source=actor, target=soldier)
 
 
-class CorpseKnightCopy(AbstractHero):
-    """A complete acting copy whose current mana is always the original's."""
-
+class CorpseKnightCopy(SharedManaCopy):
     hero_code = "corpse_knight_copy"
-    sync_health_with_source = True
     hero_name = "恶灵骑士"
     base_stats = Stats(attack=3, defense=3, speed=2, attack_range=2, mana=4)
-
-    def __init__(self, player_id: int, source: Unit, root: Unit) -> None:
-        self.hero_name = source.name
-        self.hero_title = source.title
-        self.role = source.role
-        self.attribute = source.attribute
-        self.race = source.race
-        self.level = source.level
-        self.base_stats = Stats(
-            attack=source.base_stats.attack, defense=source.base_stats.defense,
-            speed=source.base_stats.speed, attack_range=source.base_stats.attack_range,
-            mana=source.base_stats.mana,
-        )
-        self.base_footprint_offsets = list(source.base_footprint_offsets)
-        self.footprint_offsets = list(source.footprint_offsets)
-        self.max_health = source.max_health
-        self.raw_skill_text = source.raw_skill_text
-        self.raw_trait_text = source.raw_trait_text
-        self._copied_skills = root.build_skills()
-        self._copied_traits = root.build_traits()
-        self._shared_mana_source_id = root.unit_id
-        super().__init__(player_id, is_summon=True)
-        self.current_hp = source.current_hp
-        self.current_mana = root.current_mana
-        self.mana_points = root.mana_points
-        self.allow_unbounded_mana = root.allow_unbounded_mana
-
-    def build_skills(self) -> list[Skill]:
-        return self._copied_skills
-
-    def build_traits(self) -> list[Trait]:
-        return self._copied_traits
-
-    @property
-    def current_mana(self) -> float:
-        ref = getattr(self, "_battle_ref", None)
-        battle = ref() if ref is not None else None
-        root = (battle.units.get(self._shared_mana_source_id)
-                if battle is not None and hasattr(self, "_shared_mana_source_id") else None)
-        return root.current_mana if root is not None else self.__dict__.get("_own_mana", 0.0)
-
-    @current_mana.setter
-    def current_mana(self, value: float) -> None:
-        ref = getattr(self, "_battle_ref", None)
-        battle = ref() if ref is not None else None
-        root = (battle.units.get(self._shared_mana_source_id)
-                if battle is not None and hasattr(self, "_shared_mana_source_id") else None)
-        if root is not None:
-            root.current_mana = value
-        else:
-            self.__dict__["_own_mana"] = value
 
 
 class RottenFeastSkill(Skill):

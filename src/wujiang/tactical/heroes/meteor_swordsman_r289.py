@@ -64,6 +64,7 @@ class MeteorPainResetTrait(Trait):
 
 class MeteorContractSkill(Skill):
     """Declare a percentage before the chain; multiply both current HP on hit."""
+    public_option_text = "命中后，你和目标各自的当前血量都乘以 {choice}。"
 
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
@@ -82,12 +83,15 @@ class MeteorContractSkill(Skill):
 
     @staticmethod
     def percentage(payload: dict[str, Any]) -> int:
-        raw = payload.get("choice_code", payload.get("percentage"))
+        # The board's option picker submits option_code. AI and older actions
+        # can still supply choice_code or a numeric percentage (including 0).
+        raw = payload.get("option_code", payload.get("choice_code", payload.get("percentage")))
+        text = str(raw).removesuffix("%")
         try:
-            value = int(str(raw).rstrip("%"))
+            value = int(text)
         except (TypeError, ValueError) as exc:
             raise ActionError("请选择0%～100%的契约百分比。") from exc
-        if str(raw).rstrip("%") != str(value) or not 0 <= value <= 100:
+        if text != str(value) or not 0 <= value <= 100:
             raise ActionError("契约百分比必须是0%～100%的整数。")
         return value
 
@@ -99,7 +103,7 @@ class MeteorContractSkill(Skill):
         targets = self.targets(battle, actor)
         if not targets:
             return False, "当前范内没有契约对象。"
-        if payload and (payload.get("target_unit_id") or "choice_code" in payload):
+        if payload and any(key in payload for key in ("target_unit_id", "option_code", "choice_code", "percentage")):
             if battle.units.get(str(payload.get("target_unit_id") or "")) not in targets:
                 return False, "契约对象不在当前范内。"
             try:
@@ -170,7 +174,8 @@ class MeteorContractSkill(Skill):
             return
         if battle.destroy_clone_for_skill_effect(checked.target, source=actor, action_name=self.name):
             return
-        rate = self.percentage(payload) / 100.0
+        percent = self.percentage(payload)
+        rate = percent / 100.0
         before_actor, before_target = actor.current_hp, checked.target.current_hp
         actor.current_hp = round(min(actor.max_health, before_actor * rate), 4)
         if not any(component.multiply_current_hp(battle, checked.target, rate)
@@ -182,7 +187,7 @@ class MeteorContractSkill(Skill):
             checked.target.alive = False
         battle.record_skill_effect(checked.target)
         battle.log_public_event(
-            f"{actor.name} 契约{int(rate * 100)}%：双方血量 {before_actor:g}→{actor.current_hp:g}、"
+            f"{actor.name} 契约{percent}%：双方血量 {before_actor:g}→{actor.current_hp:g}、"
             f"{before_target:g}→{checked.target.current_hp:g}。",
             source=actor, target=checked.target)
         if not actor.alive or not checked.target.alive:
@@ -191,6 +196,11 @@ class MeteorContractSkill(Skill):
 
 class MeteorSwallowSkill(Skill):
     """A single-target attack-effect skill with an extra free attack-funded use."""
+
+    public_option_effects = {
+        "paid": "消耗 1 魔，保留普攻机会。攻 2，破魔且无法回避。",
+        "free": "舍弃 1 次普攻机会，额外免费施放 1 次。攻 2，破魔且无法回避。",
+    }
 
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
@@ -210,6 +220,8 @@ class MeteorSwallowSkill(Skill):
 
     @staticmethod
     def is_free(payload: dict[str, Any] | None) -> bool:
+        if payload and "option_code" in payload:
+            return payload["option_code"] == "free"
         return bool(payload and (payload.get("free_attack") or payload.get("choice_code") == "free"))
 
     def base_mana_cost_for_payload(self, battle: Battle, actor: Unit,
@@ -224,6 +236,8 @@ class MeteorSwallowSkill(Skill):
             return ok, reason
         if actor.cannot_attack:
             return False, "燕反被视为普通攻击，当前不能攻击。"
+        if payload and "option_code" in payload and payload["option_code"] not in ("paid", "free"):
+            return False, "请选择付魔或舍弃一次普攻。"
         if not self.targets(battle, actor):
             return False, "当前范内没有燕反目标。"
         if payload and payload.get("target_unit_id"):

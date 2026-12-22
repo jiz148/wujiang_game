@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, Position, QueuedAction, Skill, Stats,
     StatusEffect, TargetContext, Trait, Unit, is_army_soldier,
@@ -108,11 +109,7 @@ class MeleeBloodCurseTrait(Trait):
         source = ctx.source
         if (owner is None or ctx.target is not owner or source is None or source is owner
                 or not _present(source) or ctx.actual_damage <= 0 or ctx.from_field_effect
-                or owner.position is None
-                or min((left.distance_to(right)
-                        for left in source.footprint_cells_at(source.position)
-                        for right in owner.footprint_cells_at(owner.position)),
-                       default=10**9) > 1):
+                or not ctx.is_melee_damage(battle)):
             return
         if not source.has_status("龙血鬼的衰竭"):
             source.add_status(MeleeBloodDecay(), source=owner)
@@ -380,7 +377,9 @@ class FearReflectionSkill(Skill):
     def landings(self, battle: Battle, actor: Unit, original: Unit) -> list[Position]:
         cells = set(square_around_cells(battle, battle.unit_cells(original), radius=1))
         cells.difference_update(battle.unit_cells(original))
-        return sorted((cell for cell in cells if battle.can_place_unit(actor, cell, mover=actor)),
+        with isolated_ids():
+            mirror = FearReflection(actor.player_id, original)
+        return sorted((cell for cell in cells if battle.can_place_unit(mirror, cell)),
                       key=lambda cell: (cell.y, cell.x))
 
     def candidates(self, battle: Battle, actor: Unit, *, visible_only: bool = False) -> list[tuple[Unit, list[Position]]]:

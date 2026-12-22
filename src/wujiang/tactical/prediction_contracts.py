@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 
-CONTRACT_DIGEST = "93317ba7b868138d20768287e14f81ac1244dc7c67614ea0da2e4c49842d9514"
+CONTRACT_DIGEST = "56ca8c6580dc482a515664ccaab7e5977883b82d0bd000ab7493924d9de02ee3"
 
 
 @lru_cache(maxsize=1)

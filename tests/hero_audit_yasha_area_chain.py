@@ -44,11 +44,11 @@ class YashaAreaChain(YashaMount):
             self.assertEqual((ship.summoner_id, ship.mount_owner_id, ship.player_id, battle.unit_turn_slot_id(ship)),
                              (rider.unit_id, rider.unit_id, 1, rider.unit_id))
             self.assertFalse(battle.unit_in_weather('大海', ship))
-            self.assertEqual(ship.stat('attack'), 5)
+            self.assertEqual(ship.stat('attack'), 4)
             rider.current_hp = rider.max_health = 4
             for unit in (evader, stayer, entrant, friendly):
                 unit.current_hp = unit.max_health = 8
-                unit.base_stats.defense, unit.current_mana = 5, 0
+                unit.base_stats.defense, unit.current_mana = 4, 0
             evader.current_mana, entrant.current_mana, friendly.current_mana = 0.5, 1, 1
             receipt = YashaCannonReceipt(evader, entrant, replace=branch == 'evade_enter').bind(ship)
             ship.traits.append(receipt)
