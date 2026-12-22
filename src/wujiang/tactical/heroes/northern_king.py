@@ -226,6 +226,10 @@ class IronShackleSkill(Skill):
 
 
 class IronSoulSkill(Skill):
+    @property
+    def public_summon_type(self):
+        return IronSoul
+
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

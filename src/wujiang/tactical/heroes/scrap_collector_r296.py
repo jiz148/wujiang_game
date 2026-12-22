@@ -49,6 +49,7 @@ def own_magnetic_walls(battle: Battle, owner: Unit) -> list[MagneticWall]:
 
 
 class MagneticWallSkill(Skill):
+    public_summon_type = MagneticWall
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

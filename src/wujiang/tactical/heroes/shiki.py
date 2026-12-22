@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wujiang.tactical.engine.army import is_army_soldier
 from wujiang.tactical.engine.core import (
     ActionError, ActionMiss, Battle, HeroUnit, MoveContext, Position, QueuedAction, Skill,
     StatusEffect, Trait, Unit,
@@ -198,14 +199,26 @@ class ShikiHeartEyeBase(Skill):
                 and not target.skill_non_damage_effects_blocked())
 
     @staticmethod
-    def ai_attack_reach(battle: Battle, attacker: Unit, target: Unit, *,
-                        attacker_position: Position | None = None,
-                        target_position: Position | None = None) -> bool:
-        origins = battle.unit_cells_at(attacker, attacker_position) if attacker_position else battle.unit_cells(attacker)
-        ends = battle.unit_cells_at(target, target_position) if target_position else battle.unit_cells(target)
-        return any(origin.distance_to(end) <= attacker.targeting_range()
-                   and battle.cells_are_straight_aligned(origin, end)
-                   for origin in origins for end in ends)
+    def ai_enemy_hero(battle: Battle, actor: Unit, target: Unit) -> bool:
+        return (_present(target) and target.player_id != actor.player_id
+                and isinstance(target, HeroUnit) and not target.is_summon
+                and not target.is_clone and not is_army_soldier(target)
+                and battle.effect_recipient(target) is target)
+
+    @staticmethod
+    def ai_followup_attackers(battle: Battle, actor: Unit) -> list[Unit]:
+        return [unit for unit in battle.current_turn_bundle_units(include_banished=False)
+                if unit.player_id == actor.player_id and unit.can_take_turn_actions(battle)
+                and not unit.cannot_attack and battle.basic_attack_resource_allowed(unit, {})[0]]
+
+    @staticmethod
+    def ai_followup_damage(battle: Battle, attacker: Unit, target: Unit) -> float:
+        if (target.physical_immunity or target.direct_effects_blocked() or target.dodge_charges
+                or not battle.attack_target_allowed(attacker, target)[0]):
+            return 0.0
+        damage = battle.damage_rule.calculate_damage(
+            battle.basic_attack_preview_power(attacker), target.stat("defense"))
+        return target.damage_fraction_after_limits(damage)
 
 
 class ShikiHeartEyeMove(ShikiHeartEyeBase):
@@ -265,7 +278,7 @@ class ShikiHeartEyeMove(ShikiHeartEyeBase):
             target.consume_one_shield()
         if destination not in self.destinations(battle, target):
             raise ActionMiss("心眼指定的一格落点已失效。")
-        battle.move_unit(target, destination, via_skill=True, forced=True,
+        battle.move_unit(target, destination, via_skill=True, forced=True, ignore_magic_immunity=True,
                          max_distance=1, exact_distance=1, tags={self.code})
         battle.record_skill_effect(target)
 
@@ -278,14 +291,38 @@ class ShikiHeartEyeMove(ShikiHeartEyeBase):
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
+        attackers = self.ai_followup_attackers(battle, actor)
+        if not attackers:
+            return []
+        reach = actor.targeting_range()
+        can_close = actor in attackers and any(
+            self.ai_enemy_hero(battle, actor, enemy) and not enemy.total_shields()
+            and battle.distance_between_units(actor, enemy) <= reach + 1
+            and not battle.attack_target_allowed(actor, enemy)[0]
+            for enemy in battle.enemy_units(actor.player_id))
         return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
                  "target_unit_id": unit.unit_id, "x": cell.x, "y": cell.y}
-                for unit in self.targets(battle, actor)
-                if unit is actor or unit.player_id != actor.player_id
+                for unit in super().targets(battle, actor)
+                if (can_close if unit is actor else self.ai_enemy_hero(battle, actor, unit))
                 for cell in self.destinations(battle, unit)]
 
     def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
         return self.ai_payload_candidates(context.battle, context.actor, context.action)
+
+    @staticmethod
+    def _can_walk_instead(battle: Battle, actor: Unit, destination: Position) -> bool:
+        remaining = actor.remaining_normal_move_distance(battle)
+        if remaining <= 0 or actor.cannot_move or actor.cannot_normal_move:
+            return False
+        try:
+            path = battle.explicit_path(actor, [destination], max_distance=remaining, use_movement_cost=True)
+        except ActionError:
+            return False
+        return (all(effect.can_use_normal_move(battle, actor)[0] for effect in battle.field_effects)
+                and all(component.can_use_normal_move(battle, actor)[0]
+                        and component.normal_move_path_allowed(battle, actor, path)
+                        and component.normal_move_destination_allowed(battle, actor, destination)
+                        for component in actor.iter_components()))
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         try:
@@ -294,44 +331,34 @@ class ShikiHeartEyeMove(ShikiHeartEyeBase):
             return -1000.0
         if not self.ai_control_target(battle, target):
             return -1000.0
-        is_enemy = target.player_id != actor.player_id
-        if not is_enemy and target is not actor:
-            return -1000.0
-        if is_enemy:
-            pairs = ((ally, target) for ally in battle.player_units(actor.player_id))
-        else:
+        attackers = self.ai_followup_attackers(battle, actor)
+        if target is actor:
+            if actor not in attackers or self._can_walk_instead(battle, actor, destination):
+                return -1000.0
             pairs = ((actor, enemy) for enemy in battle.enemy_units(actor.player_id))
-        best_attack_gain = 0.0
-        survival_gain = 0.0
+        else:
+            pairs = ((ally, target) for ally in attackers)
+        best = -1000.0
         for ally, enemy in pairs:
-            if (not _present(ally) or not _present(enemy)
-                    or not battle.unit_can_be_selected(enemy, actor=actor)[0]):
+            if not self.ai_enemy_hero(battle, actor, enemy):
                 continue
-            ally_after = destination if target is ally else None
-            enemy_after = destination if target is enemy else None
-            in_range = self.ai_attack_reach(battle, ally, enemy)
-            after_in_range = self.ai_attack_reach(
-                battle, ally, enemy, attacker_position=ally_after, target_position=enemy_after)
-            damage = battle.damage_rule.calculate_damage(ally.stat("attack"), enemy.stat("defense"))
-            ally_attacks_now = (ally.can_take_turn_actions(battle) and not ally.cannot_attack
-                                and ally.attacks_used < ally.attack_actions_per_turn())
-            if after_in_range and not enemy.physical_immunity and not enemy.direct_effects_blocked():
-                removes_last_shield = is_enemy and enemy.total_shields() == 1
-                if not in_range or (removes_last_shield and ally_attacks_now):
-                    attack_gain = damage * (90.0 if ally_attacks_now else 35.0)
-                    if ally_attacks_now and damage >= enemy.current_hp:
-                        attack_gain += 65.0
-                    best_attack_gain = max(best_attack_gain, attack_gain)
-            elif in_range and ally_attacks_now:
-                # Keep a useful available attack unless the move saves someone.
-                survival_gain -= 45.0 * damage
-            if (ally is actor and not enemy.cannot_attack
-                    and battle.damage_rule.calculate_damage(enemy.stat("attack"), ally.stat("defense")) >= ally.current_hp
-                    and self.ai_attack_reach(battle, enemy, ally)
-                    and not self.ai_attack_reach(
-                        battle, enemy, ally, attacker_position=enemy_after, target_position=ally_after)):
-                survival_gain += 100.0
-        return best_attack_gain + survival_gain - 26.0
+            if battle.distance_between_units(ally, enemy) > ally.targeting_range() + 1:
+                continue
+            # Moving an enemy consumes one of its shields. Moving Shiki does not.
+            breaks_shield = target is enemy and enemy.total_shields() == 1
+            if enemy.total_shields() and not breaks_shield:
+                continue
+            if not breaks_shield and battle.attack_target_allowed(ally, enemy)[0]:
+                continue
+            origin = target.position
+            try:
+                target.position = destination
+                damage = self.ai_followup_damage(battle, ally, enemy)
+            finally:
+                target.position = origin
+            if damage > 0 and damage >= enemy.current_hp:
+                best = max(best, 130.0 + 40.0 * enemy.current_hp)
+        return best
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -366,12 +393,8 @@ class ShikiHeartEyeSeal(ShikiHeartEyeBase):
                 or target.physical_immunity or target.cannot_use_skills):
             return -1000.0
         best = -45.0
-        for ally in battle.current_turn_bundle_units(include_banished=False):
-            if (not ally.can_take_turn_actions(battle) or not self.ai_attack_reach(battle, ally, target)
-                    or not battle.basic_attack_resource_allowed(ally, {})[0]
-                    or not battle.attack_target_allowed(ally, target)[0]):
-                continue
-            damage = battle.damage_rule.calculate_damage(ally.stat("attack"), target.stat("defense"))
+        for ally in self.ai_followup_attackers(battle, actor):
+            damage = self.ai_followup_damage(battle, ally, target)
             if damage <= 0:
                 continue
             # Evaluate the defense the next attack would face. Heart Eye itself cannot be evaded.
@@ -382,13 +405,11 @@ class ShikiHeartEyeSeal(ShikiHeartEyeBase):
                            and skill.can_react_to(battle, target, attack)[0]
                            for skill in target.action_skills() if skill.is_reaction)
             shields = target.total_shields()
-            if defenses and shields <= 1:
+            if shields == 1 or (defenses and not shields):
                 value = 90.0 + min(damage, target.current_hp) * 80.0
-                if damage >= target.current_hp:
+                if damage >= target.current_hp and self.ai_enemy_hero(battle, actor, target):
                     value += 110.0
                 best = max(best, value)
-            elif shields == 1:
-                best = max(best, damage * 85.0 - 20.0)
         return best
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:

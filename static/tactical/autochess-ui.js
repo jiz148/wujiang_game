@@ -10,9 +10,14 @@ import { setScreen } from '../core/ui.js';
 import { bindHeroHover, hideHeroHover, renderHeroDetails, showHeroHover } from './hero-hover.js';
 import { applyRoomPayload, setRoomChessBattleSpeed } from './room-api.js';
 import { chessEffectTiming } from './spectator-timing.js';
-import { clearCombatCues, combatLosses, describeCombatAction, showCombatAction, showCombatLosses } from './combat-cues.js';
-import { attackWindup, chessHealth } from './combat-impact.js';
+import { clearCombatCues, combatLosses, describeCombatAction, showCombatAction, showCombatLosses, showUnitTransitions } from './combat-cues.js';
+import { attackWindup, chessHealth, combatDuration } from './combat-impact.js';
+import { actionMotion, attackLead, healingMotions, motionNode, placeMotion } from './spatial-effects.js';
+import { resolutionGroups } from './chain-order.js';
+import { withStatusChanges } from './status-changes.js';
+import { clearUnitStatuses, renderUnitStatuses } from './unit-status.js';
 import { manaDisplayClass, manaPipsMarkup, trimNumber } from './vfx.js';
+import { cellFieldEffects } from './targeting.js';
 
 let selectedPieceId = '';
 let selectedHeroCode = '';
@@ -1001,7 +1006,7 @@ function renderBattleBoard(battle, previews, viewerSide = 1) {
       if (marks.length) {
         cell.classList.add('has-field-effect');
         const stack = node('div', 'cell-effects');
-        marks.forEach((effect) => stack.append(node('span', 'cell-effect-tag', effect.board_marker || String(effect.name || '').slice(0, 2))));
+        cellFieldEffects(marks).forEach((effect) => stack.append(node('span', 'cell-effect-tag', effect.board_marker || String(effect.name || '').slice(0, 2))));
         cell.append(stack);
       }
       cell.title = '';
@@ -1048,6 +1053,16 @@ function chessRoundStatus(battle) {
   return `第 ${current}/${limit} 轮 · 剩余 ${Math.max(0, Number(battle.rounds_remaining || 0))} 轮`;
 }
 
+function chessRoundCounter(match, className = '') {
+  const label = node('span', className, chessRoundStatus(match.battle));
+  if (match.battle.round_limit > 0) {
+    label.dataset.roundLimit = String(match.battle.round_limit);
+    label.dataset.chessVerdict = chessFinishRules(match.mirror);
+    label.tabIndex = 0;
+  }
+  return label;
+}
+
 function renderMatches(chess, {includeBoard = true} = {}) {
   const section = node('section', 'autochess-matches');
   section.append(node('h3', '', '本轮配对与观战'));
@@ -1073,7 +1088,9 @@ function renderMatches(chess, {includeBoard = true} = {}) {
     section.append(node('p', '', `胜方：${match.result.winner === 1 ? '左方' : '右方'} · ${lossLabel} · ${reason}`));
   }
   if (match.battle && includeBoard) {
-    section.append(node('p', '', chessRoundStatus(match.battle)));
+    const round = node('p');
+    round.append(chessRoundCounter(match));
+    section.append(round);
     section.append(renderBattleBoard(match.battle, chess.hero_previews));
     const log = node('div', 'autochess-battle-log');
     for (const line of (match.battle.logs || []).slice(-10)) log.append(node('p', '', line));
@@ -1131,10 +1148,14 @@ function renderChessRecord(chess, me) {
   return wrap;
 }
 
+function chessFinishRules(mirror) {
+  return '场上存活单位多的一方获胜，败方按数量差扣血。数量相同则随机判胜，败方扣 1 血。'
+    + (mirror ? '镜像落败时，本体不扣血。' : '');
+}
+
 function roundFinishScope(chess) {
   const open = (chess.matches || []).filter((match) => match.result == null);
-  const rules = '场上存活单位多的一方获胜，败方按数量差扣血。数量相同则随机判胜，败方扣 1 血。'
-    + (open.some((match) => match.mirror) ? '镜像落败时，本体不扣血。' : '');
+  const rules = chessFinishRules(open.some((match) => match.mirror));
   const blocked = chess.phase !== 'battle' ? '本轮战斗已结束，本次未提交。'
     : !open.length ? '全部棋盘已结束，正在结算。'
     : !state.room?.viewer_is_host ? '只有房主可以强制结算。'
@@ -1244,6 +1265,8 @@ export function renderAutoChessPanel() {
     actionMessage = actionError = '';
   }
   if (!chess) {
+    const host = $('autochess-screen');
+    if (host) clearUnitStatuses(host);
     if (chessVfxKey) resetChessEffects();
     lastPhase = '';
     lastChessPanelKey = '';
@@ -1311,12 +1334,7 @@ export function renderAutoChessPanel() {
     const match = (chess.matches || []).find((item) => item.left === focus?.seat_id || item.right === focus?.seat_id) || chess.matches?.[0];
     if (match?.battle) {
       stageHost.append(renderBattleBoard(match.battle, chess.hero_previews, match.right === focus?.seat_id ? 2 : 1));
-      const roundLabel = chessRoundStatus(match.battle);
-      if (roundLabel) {
-        const counter = node('div', 'chess-round-counter', roundLabel);
-        counter.title = `按开战时双方 ${match.battle.initial_hero_count || 0} 名原生武将确定上限；剩余轮数包含本轮`;
-        stageHost.append(counter);
-      }
+      if (match.battle.round_limit > 0) stageHost.append(chessRoundCounter(match, 'chess-round-counter'));
       const latest = (match.battle.actions || []).at(-1);
       if (latest) {
         const side = match.right === focus?.seat_id ? 2 : 1;
@@ -1434,16 +1452,57 @@ export function renderAutoChessPanel() {
   lastChessPanelKey = chessPanelRenderKey(chess);
 }
 
+const legacyChessLimits = new Map([
+  ['无法移动', 'cannot_move'], ['无法普攻', 'cannot_attack'], ['无法施法', 'cannot_use_skills'],
+  ['无法治疗', 'cannot_heal'], ['无法成为目标', 'cannot_be_targeted'],
+  ['魔法免疫', 'magic_immunity'], ['物理免疫', 'physical_immunity'],
+]);
+
+function legacyChessEffects(unit) {
+  // Only the explicitly published restrictions are authoritative in old replays.
+  if (!unit.restrictions?.length) return;
+  const effects = new Map(unit.restrictions.map(name => {
+    const flag = legacyChessLimits.get(name);
+    return [name, {name, flags: flag ? [flag] : []}];
+  }));
+  for (const name of unit.statuses || []) {
+    if (name === '无法使用技能' && effects.has('无法施法')) continue;
+    if (!effects.has(name)) effects.set(name, {name});
+  }
+  return [...effects.values()];
+}
+
+function chessStatusUnits(chess, battle, viewerSide) {
+  return (battle.units || []).map(unit => {
+    const preview = chess.hero_previews?.[unit.hero_code];
+    // Match renderBattleBoard's mirrored teams.
+    return {...unit, player_id: unit.player_id === viewerSide ? 1 : 2,
+      status_effects: unit.status_effects || legacyChessEffects(unit),
+      raw_skill_text: unit.raw_skill_text || preview?.raw_skill_text,
+      raw_trait_text: unit.raw_trait_text || preview?.raw_trait_text,
+      trait_sources: unit.trait_sources || preview?.trait_sources};
+  });
+}
+
 function paintChessBattleEffects(chess) {
   const panel = $('autochess-panel');
   const me = chess.players.find((player) => player.seat_id === chess.viewer_id);
   const focus = chess.players.find((player) => player.seat_id === watchSeatId) || me;
   const watched = (chess.matches || []).find((item) => item.left === focus?.seat_id || item.right === focus?.seat_id) || chess.matches?.[0];
   const stage = panel.querySelector('.autochess-board-stage');
+  const host = $('autochess-screen');
   if (chess.phase === 'battle' && stage && watched?.battle) {
     const viewerSide = watched.right === focus?.seat_id ? 2 : 1;
-    playChessEffects(stage, watched.battle, `${state.room?.room_id || ''}:${chess.round}:${watched.index}:${watched.left}:${watched.right}:${viewerSide}`, viewerSide);
+    const battleId = `${chessViewerKey}:${chess.round}:${watched.index}:${watched.left}:${watched.right}:${viewerSide}`;
+    playChessEffects(stage, watched.battle, battleId, viewerSide);
+    // A new board frame replaces the stage and camera together. Repeated polls
+    // keep both intact, including keyboard focus and the open inspection panel.
+    if (state.screen === 'autochess' && host && !host.querySelector('.chess-camera [data-unit-overview]')) {
+      const units = chessStatusUnits(chess, watched.battle, viewerSide);
+      renderUnitStatuses({host, stage, units, chess: true, battleId});
+    }
   } else {
+    if (host) clearUnitStatuses(host);
     resetChessEffects();
   }
 }
@@ -1490,10 +1549,34 @@ function chessEventTile(stage, battle, cell, viewerSide) {
   return stage.querySelector(`.cell[data-x="${x}"][data-y="${Number(cell.y)}"]`);
 }
 
-function drawChessEffect(stage, screen, battle, event, viewerSide, timing, flight = 0) {
+function chessMotions(layer, stage, battle, viewerSide, motions, duration, flight = 0, theme = 'arcane') {
+  if (!layer || !stage || globalThis.WujiangBattleFeedback?.reducedMotion()) return;
+  const host = layer.getBoundingClientRect();
+  const pointAt = cell => {
+    const rect = chessEventTile(stage, battle, cell, viewerSide)?.getBoundingClientRect();
+    if (!rect?.width) return null;
+    return {x:rect.left - host.left + rect.width / 2, y:rect.top - host.top + rect.height / 2,
+      size:Math.min(rect.width, rect.height)};
+  };
+  const marks = motions.map(motion => {
+    const mark = motionNode(motion, duration, flight, theme);
+    placeMotion(mark, motion, pointAt);
+    return mark;
+  });
+  layer.append(...marks);
+  scheduleChessVfx(() => marks.forEach(mark => mark.remove()), duration + flight);
+}
+
+function drawChessEffect(stage, screen, battle, event, viewerSide, timing, motion, flight = 0) {
   if (!stage?.isConnected || !screen?.isConnected) return;
+  if (!state.replayMode && state.screen === 'autochess') globalThis.WujiangBattleFeedback?.action?.(event);
   const layer = document.getElementById('chess-battle-vfx');
   if (!layer) return;
+  if (motion) {
+    attackWindup(stage, event, motion, flight, Number(viewerSide) === 1);
+    chessMotions(layer, stage, battle, viewerSide, [motion], timing.duration, flight, chessVfxTheme(event));
+    return;
+  }
   const host = layer.getBoundingClientRect();
   const point = (cell) => {
     const tile = chessEventTile(stage, battle, cell, viewerSide);
@@ -1524,7 +1607,6 @@ function drawChessEffect(stage, screen, battle, event, viewerSide, timing, fligh
     layer.append(effect);
     scheduleChessVfx(() => effect.remove(), duration + delay + linger);
   };
-  if (flight) attackWindup(stage, event, flight, Number(viewerSide) === 1);
   spawn('battle-vfx-source', source);
   targets.forEach((cell, index) => {
     const target = point(cell);
@@ -1538,16 +1620,13 @@ function drawChessEffect(stage, screen, battle, event, viewerSide, timing, fligh
       trail.style.top = `${source.y}px`;
       trail.style.width = `${Math.hypot(dx, dy)}px`;
       trail.style.rotate = `${Math.atan2(dy, dx)}rad`;
-      if (flight) {
-        trail.classList.add('is-attack');
-        trail.style.setProperty('--flight', flight + 'ms');
-      }
+      trail.style.animationDuration = duration + 'ms';
       layer.append(trail);
       scheduleChessVfx(() => trail.remove(), duration + linger);
     }
     const kind = event.kind === 'defense' ? 'battle-vfx-shield'
       : event.kind === 'attack' ? 'battle-vfx-impact' : 'battle-vfx-burst';
-    spawn(kind, target, delay + flight);
+    spawn(kind, target, delay);
   });
 }
 
@@ -1577,20 +1656,32 @@ function playChessEffects(stage, battle, key, viewerSide) {
   chessVfxSeen = Math.max(chessVfxSeen, newest);
   const timing = chessEffectTiming(state.room?.chess_battle_speed,
     Boolean(globalThis.WujiangBattleFeedback?.reducedMotion()));
+  for (const name of ['duration','impact','spacing','targetGap','linger']) timing[name] = combatDuration(timing[name]);
   const mirror = viewerSide === 1 ? battle.board?.width || 10 : false;
   const spacing = Math.min(timing.spacing, 520 / Math.max(0.5, Number(state.room?.chess_battle_speed) || 1)
     / Math.max(1, fresh.length - 1));
   const beats = fresh.map((event, index) => ({event, delay:index * spacing + timing.impact}));
+  const heals = timing.impact ? healingMotions(previousChessBattle, battle, beats) : new Map();
   const cues = chessHealth.update(previousChessBattle, battle, losses, beats, {mirror, silent:state.replayMode});
+  const readouts = !state.replayMode && previousChessBattle?.units?.length
+    ? withStatusChanges(cues, previousChessBattle, battle, beats[0]?.delay) : cues;
+  showUnitTransitions('chess-readouts', previousChessBattle, battle, beats, mirror);
   previousChessBattle = battle;
   chessHealth.bind(stage);
-  if (cues.length) showCombatLosses('chess-readouts', cues, timing.cue, mirror);
-  if (!fresh.length) return;
+  if (readouts.length) showCombatLosses('chess-readouts', readouts, timing.cue, mirror);
+  if (!fresh.length && !heals.size) return;
   // New committed actions supersede old cues. Never keep delayed effects
   // from an older frame attached to a newer board, even at high speed.
   chessVfxTimers.forEach(window.clearTimeout);
   chessVfxTimers.clear();
   layer.replaceChildren();
+  for (const [delay, gains] of heals) {
+    scheduleChessVfx(() => {
+      if (key === chessVfxKey) chessMotions(layer, screen.querySelector('.autochess-board-stage'),
+        battle, viewerSide, gains, timing.duration);
+    }, delay);
+  }
+  const chain = resolutionGroups(fresh);
   fresh.forEach((event, index) => {
     scheduleChessVfx(() => {
       if (key !== chessVfxKey) return;
@@ -1600,9 +1691,15 @@ function playChessEffects(stage, battle, key, viewerSide) {
       if (reduced) {
         drawChessEffect(currentStage, screen, battle, event, viewerSide, timing);
       } else {
-        const flight = event.kind === 'attack' ? Math.min(140, timing.impact * .6) : 0;
+        if (chain.has(event)) {
+          const target = battle.units?.find(unit => unit.id === event.actor_id)?.position || event.source_cell;
+          if (target) chessMotions(layer, currentStage, battle, viewerSide, [{kind:'chain', target}], spacing);
+        }
+        const motion = actionMotion(event, battle);
+        const flight = attackLead(motion, timing.impact);
         scheduleChessVfx(() => {
-          if (key === chessVfxKey) drawChessEffect(screen.querySelector('.autochess-board-stage'), screen, battle, event, viewerSide, timing, flight);
+          if (key === chessVfxKey) drawChessEffect(screen.querySelector('.autochess-board-stage'), screen,
+            battle, event, viewerSide, timing, motion, flight);
         }, timing.impact - flight);
       }
     }, index * spacing);

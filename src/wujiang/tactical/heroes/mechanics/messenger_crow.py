@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
     ActionError, Battle, BattleFieldEffect, DamageContext, MoveContext,
     Position, Skill, Stats, Trait, Unit,
@@ -89,6 +90,11 @@ class MessengerCrowSummon(AbstractHero):
         return [FlyingTrait(), MessengerCrowAuraTrait()]
 
 
+def _crow_probe(actor: Unit) -> MessengerCrowSummon:
+    with isolated_ids():
+        return MessengerCrowSummon(actor.player_id)
+
+
 def own_messenger_crows(battle: Battle, actor: Unit) -> list[Unit]:
     return [unit for unit in battle.player_units(actor.player_id)
             if unit.alive and unit.position is not None and not unit.banished
@@ -96,6 +102,8 @@ def own_messenger_crows(battle: Battle, actor: Unit) -> list[Unit]:
 
 
 class MessengerCrowSkill(Skill):
+    public_summon_type = MessengerCrowSummon
+
     @staticmethod
     def position_score(battle: Battle, actor: Unit, cell: Position, *, mana_cost: float,
                        excluded_crow_id: str | None = None) -> float:
@@ -134,7 +142,7 @@ class MessengerCrowSkill(Skill):
                          mana_cost=1, target_mode="cell")
 
     def available_cells(self, battle: Battle, actor: Unit) -> list[Position]:
-        probe = MessengerCrowSummon(actor.player_id)
+        probe = _crow_probe(actor)
         return [cell for cell in square_around_cells(battle, battle.unit_cells(actor), radius=1)
                 if battle.can_place_unit(probe, cell)]
 
@@ -247,6 +255,7 @@ class CrowSwapSkill(Skill):
 
 
 class GreatCrowFlockSkill(DeclaredAreaSkillMixin, Skill):
+    public_summon_type = MessengerCrowSummon
     target_cells_are_geometry_only = True
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
@@ -255,6 +264,7 @@ class GreatCrowFlockSkill(DeclaredAreaSkillMixin, Skill):
         if not targets:
             return -1000.0
         score = 0.0
+        probe = _crow_probe(actor)
         for target in targets:
             damage = context.estimate_damage(target, actor.stat("attack"))
             score += min(target.current_hp, damage) * 120.0
@@ -262,7 +272,7 @@ class GreatCrowFlockSkill(DeclaredAreaSkillMixin, Skill):
                 score += 65.0
             else:
                 free_cells = [cell for cell in square_around_cells(battle, battle.unit_cells(target), radius=1)
-                              if battle.can_place_unit(actor, cell)]
+                              if battle.can_place_unit(probe, cell)]
                 score += min(5, len(free_cells)) * 9.0
         return score - 30.0
 
@@ -326,7 +336,7 @@ class CrowEmptyAttackTrait(Trait):
     def available_cells(self, battle: Battle, actor: Unit) -> list[Position]:
         if actor.position is None:
             return []
-        probe = MessengerCrowSummon(actor.player_id)
+        probe = _crow_probe(actor)
         cells: list[Position] = []
         for y in range(battle.height):
             for x in range(battle.width):
@@ -379,10 +389,10 @@ class CrowEmptyAttackTrait(Trait):
         if payload.get("attack_variant") != "crow_spawn":
             return False
         cells = battle.payload_positions(payload, "attack_cells")
-        if cells and battle.can_place_unit(MessengerCrowSummon(actor.player_id), cells[0]):
+        if cells and battle.can_place_unit(_crow_probe(actor), cells[0]):
             battle.summon_unit(MessengerCrowSummon(actor.player_id), cells[0], summoner=actor)
         else:
-            battle.log_public_event(f"{actor.name} 的【空格召鸦】原格已被占，未能召唤。", source=actor)
+            battle.log_public_event(f"{actor.name} 选中的格子已被占用，未能召唤报信乌鸦。", source=actor)
         return True
 
 

@@ -238,7 +238,7 @@ class MentalBurstSkill(Skill):
                          cooldown_turns=2, target_mode="self")
 
     def targets(self, battle: Battle) -> list[Unit]:
-        return [unit for unit in battle.all_units() if _present(unit)
+        return [unit for unit in battle.effect_units(battle.all_units()) if _present(unit)
                 and unit.has_status("精神压制")]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:

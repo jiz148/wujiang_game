@@ -67,6 +67,8 @@ class ElectronicGuardDragon(AbstractHero):
 
 
 class QuantumSeparationSkill(Skill):
+    public_summon_type = ElectronicGuardDragon
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.shared.quantum_separation_score(
             context, context.shared.destination(context.payload))

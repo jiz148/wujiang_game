@@ -306,8 +306,7 @@ class GentlemanGuardTrait(Trait):
         owner = self.owner
         if owner is None or ctx.target is not owner or ctx.cancelled:
             return
-        if (ctx.source is None or ctx.source.position is None or owner.position is None
-                or battle.distance_between_units(ctx.source, owner) > 1):
+        if not ctx.is_melee_damage(battle):
             ctx.cancelled = True
             ctx.preserve_followup_effects = True
             ctx.reason = f"{owner.name} 不承受非近身生命伤害。"

@@ -88,26 +88,25 @@ class RoomSettingsTests(unittest.TestCase):
             "ai_mode": "model", "simple_ai": False, "replay_recording": "off", "autochess_replay": True,
         })
 
-    def test_creation_keeps_host_snapshot_after_join_and_changes(self):
-        saved = self.settings(self.token, {"ai_mode": "simple", "replay_recording": "off"})
+    def test_player_rooms_use_shared_defaults_despite_legacy_account_preferences(self):
+        expected = dict(ai_mode="full", simple_ai=False, replay_recording="off", autochess_replay=False)
+        self.settings(self.token, {"ai_mode": "simple", "replay_recording": "full", "autochess_replay": True})
         first, host_token = self.create(self.host)
         _, guest_token = first.join("guest", account_user_id=self.guest.user_id)
         self.settings(self.other_token, {"ai_mode": "model", "replay_recording": "actions"})
-        self.settings(self.token, {"ai_mode": "tendency", "replay_recording": "full"})
-        second, _ = self.create(self.host)
-        other, _ = self.create(self.guest)
-        self.assertEqual(first.room_settings.to_public_dict(), saved)
+        saved = self.settings(self.token, {"ai_mode": "tendency", "replay_recording": "full"})
         for viewer in (host_token, guest_token, None):
-            self.assertEqual(first.serialize_state(viewer)["room"]["room_settings"], saved)
+            self.assertEqual(first.serialize_state(viewer)["room"]["room_settings"], expected)
         self.assertEqual(first._replay_mode(), "off")
-        self.assertEqual(second.room_settings.ai_mode, "tendency")
-        self.assertEqual(second._replay_mode(), "full")
-        self.assertEqual(other.room_settings.ai_mode, "model")
-        self.assertEqual(other._replay_mode(), "actions")
+        for user, mode in ((self.host, "classic"), (self.guest, "random"), (self.host, "autochess")):
+            with self.subTest(mode=mode):
+                room, _ = self.create(user, mode)
+                self.assertEqual(room.room_settings.to_public_dict(), expected)
+        self.assertEqual(self.settings(self.token), saved)
         self.assertFalse(app_settings.settings_path().exists())
 
     def test_runtime_overrides_and_preconfigured_creation(self):
-        self.settings(self.token, {"ai_mode": "simple", "replay_recording": "off", "autochess_replay": True})
+        self.settings(self.token, {"ai_mode": "simple", "replay_recording": "full", "autochess_replay": True})
         with mock.patch.dict(os.environ, WUJIANG_AI_MODE="tendency", WUJIANG_AUTOCHESS_REPLAY="0",
                              WUJIANG_REPLAY_RECORDING="actions"):
             expected = self.settings(self.token)
@@ -115,11 +114,11 @@ class RoomSettingsTests(unittest.TestCase):
                                             autochess_replay=False))
             overridden, _ = self.create(self.host)
         self.assertEqual(overridden.room_settings.to_public_dict(), expected)
-        expected = self.settings(self.token)
+        expected = dict(ai_mode="full", simple_ai=False, replay_recording="off", autochess_replay=False)
         with mock.patch.object(GameRoom, "resolve_ai_until_human_input", return_value=0):
             quick, _ = self.create(self.host, endpoint=tactical_api.post_rooms_quick_ai_start)
             tutorial, _ = self.create(self.host, endpoint=tactical_api.post_rooms_tutorial_start)
-        self.settings(self.token, {"replay_recording": "full"})
+        self.settings(self.token, {"replay_recording": "actions"})
         for room in (quick, tutorial):
             self.assertEqual(room.room_settings.to_public_dict(), expected)
             room._record_replay_step("turn_end")
@@ -129,17 +128,18 @@ class RoomSettingsTests(unittest.TestCase):
             self.assertEqual(self.settings(self.token)["ai_mode"], "full")
 
     def test_workers_and_chess_subgames_use_the_saved_room_after_restore(self):
-        self.settings(self.token, {"ai_mode": "simple", "autochess_replay": True})
-        original, token = self.create(self.host)
-        self.settings(self.token, {"ai_mode": "full", "autochess_replay": False})
+        with mock.patch.dict(os.environ, WUJIANG_AI_MODE="simple", WUJIANG_AUTOCHESS_REPLAY="1",
+                             WUJIANG_REPLAY_RECORDING="full"):
+            original, token = self.create(self.host)
         original.set_mode(token, "autochess")
         restored = GameRoom.from_checkpoint_bytes(original.checkpoint_bytes())
         for viewer in (token, None):
             state = restored.serialize_state(viewer, advance_chess=False)
             self.assertEqual(state["room"]["room_settings"], original.room_settings.to_public_dict())
-        other, _ = self.create(self.host, "autochess")
-        self.settings(self.token, {"ai_mode": "model", "autochess_replay": True, "replay_recording": "off"})
-        disabled, _ = self.create(self.host, "autochess")
+        with mock.patch.dict(os.environ, WUJIANG_REPLAY_RECORDING="full"):
+            other, _ = self.create(self.host, "autochess")
+        with mock.patch.dict(os.environ, WUJIANG_AI_MODE="model", WUJIANG_AUTOCHESS_REPLAY="1"):
+            disabled, _ = self.create(self.host, "autochess")
         app_settings.update_settings({"ai_mode": "tendency", "replay_recording": "off"})
 
         def create_match(room):

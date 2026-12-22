@@ -423,7 +423,8 @@ def _make_build_skills(spec: dict[str, Any]) -> Callable[[AbstractHero], list[Sk
             skill = (kit.special_skill(fragment) if kit is not None else None) or _common_skill_factory(fragment)
             if skill is None or skill.code in seen_codes:
                 continue
-            skill.is_ultimate = _text(fragment.get("fragment")).startswith(("￥", "¥"))
+            skill.source_fragment = _text(fragment.get("fragment"))
+            skill.is_ultimate = skill.source_fragment.startswith(("￥", "¥"))
             seen_codes.add(skill.code)
             skills.append(skill)
         if kit is not None:
@@ -447,6 +448,7 @@ def _make_build_traits(spec: dict[str, Any]) -> Callable[[AbstractHero], list[Tr
             trait = (kit.special_trait(fragment) if kit is not None else None) or _common_trait_factory(fragment)
             if trait is None or trait.name in seen_names:
                 continue
+            trait.source_fragment = _text(fragment.get("fragment"))
             seen_names.add(trait.name)
             traits.append(trait)
         if kit is not None:

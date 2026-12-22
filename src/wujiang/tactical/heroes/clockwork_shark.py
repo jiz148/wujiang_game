@@ -230,7 +230,7 @@ class SharkMK2Status(StatusEffect):
         if owner is None or ctx.unit is not owner or not owner.alive:
             return
         for cell in ctx.path[1:-1]:
-            for target in battle.units_at(cell, ignore=owner):
+            for target in battle.effect_units_at_cells([cell], ignore=owner):
                 if target.alive:
                     battle.queue_skill_effect_action(
                         actor=owner, display_name="MK2穿人", effect_code="shark_mk2_collision",
@@ -281,7 +281,7 @@ class ClockworkSharkAIPolicy(HeroAIPolicy):
         remaining = actor.mana_points
         value = 0.0
         for cell in path[1:-1]:
-            for target in battle.units_at(cell, ignore=actor):
+            for target in battle.effect_units_at_cells([cell], ignore=actor):
                 if not target.alive or target.magic_immunity or target.total_shields() > 0 or remaining <= 0:
                     continue
                 amount = battle.damage_rule.calculate_damage(min(remaining, 6.0), target.stat("defense"))
@@ -309,7 +309,7 @@ class ClockworkSharkAIPolicy(HeroAIPolicy):
             return []
         routes = []
         seen: set[tuple[Position, ...]] = set()
-        for target in battle.enemy_units(actor.player_id):
+        for target in battle.effect_units(battle.enemy_units(actor.player_id)):
             for ingress in battle.unit_cells(target):
                 for exit_cell in battle.neighbors(ingress):
                     if not battle.can_place_unit(actor, exit_cell, ignore=actor, mover=actor):

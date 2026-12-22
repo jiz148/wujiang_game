@@ -185,7 +185,8 @@ class RobinSunlightSkill(Skill):
                          max_uses_per_battle=1, target_mode="self")
 
     def allies(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.player_units(actor.player_id) if _near(battle, actor, unit, 4)]
+        return [unit for unit in battle.player_units(actor.player_id)
+                if (unit is actor or battle.effect_recipient(unit) is unit) and _near(battle, actor, unit, 4)]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
         allies = self.allies(battle, actor)

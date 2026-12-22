@@ -7,12 +7,14 @@
 // 现在页面上只留席位。设置是开局前调一次的东西，选将是一次挑完就走的动作，
 // 两者都点开才出现。武将名单保留紧凑行，悬停可快速看完整资料，点击可固定打开详情。
 import { $ } from '../core/dom.js';
+import { traitLines } from './trait-text.js';
 import { fetchJson, hasRoom, viewerPlayerId } from '../core/net.js';
 import { render } from '../core/render.js';
 import { state } from '../core/state.js';
 import { applyRoomPayload, autoConfigureRoom, availableRoomModes, isRandomRoomMode, reportRoomError, selectRoomHero, setBpSettings, setRandomRosterSize, setRoomArmyEnabled, setRoomBoardSize, setRoomChessPrep, setRoomHeroLimit, setRoomMode, setRoomSeatCount, setRoomTurnTimeout } from '../tactical/room-api.js';
 import { randomRoomRosterSize, seatHeroCount, seatIdentityLabel, setRoomEditSeat } from '../tactical/targeting.js';
 import { bindHeroHover, hideHeroHover } from './hero-hover.js';
+import { battleTeamLabel } from './teams.js';
 
 function heroByCode(code) {
   return (state.heroes || []).find((hero) => hero.code === code) || null;
@@ -57,13 +59,21 @@ export function canConfigureSeat(seat) {
   return canManageSeatRoster(seat) && !isSeatLocked(seat);
 }
 
-export function roomHeroLimit() {
-  const limit = Number(state.room?.hero_limit || 0);
+export function roomHeroLimit(seat = null) {
+  const limit = Number(seat?.classic_limit ?? state.room?.hero_limit ?? 0);
   return limit > 0 ? limit : 0;
 }
 
+export function classicQuotaLabel(seat) {
+  if (state.room?.mode !== "classic" || !seat?.classic_quota) return "";
+  const count = Number(seat.hero_total_count || 0);
+  return seat.classic_limit
+    ? `已选 ${count} / ${seat.classic_quota} 名${count > seat.classic_limit ? " · 请减员" : ""}`
+    : `已选 ${count} 名 · 建议 ${seat.classic_quota} 名`;
+}
+
 export function seatAtHeroLimit(seat) {
-  const limit = roomHeroLimit();
+  const limit = roomHeroLimit(seat);
   if (!limit) return false;
   return Number(seat?.hero_total_count || 0) >= limit;
 }
@@ -95,6 +105,7 @@ export function openRoomSetup() {
     mode: String(state.room.mode || ""),
     seatCount: String(state.room.seat_count || 2),
     randomRosterSize: String(randomRoomRosterSize()),
+    randomRosterEdited: false,
     bpTeamSize: String(state.room.bp?.team_size || 3),
     bpLevelCap: String(state.room.bp?.level_cap || 15),
     bpLevelCaps: {...(state.room.bp?.level_caps || {3: 15, 5: 25})},
@@ -108,6 +119,7 @@ export function openRoomSetup() {
     bpFixedRule: state.room.bp?.fixed_rule || "none",
     bpRulePool: Array.isArray(state.room.bp?.rule_pool) ? state.room.bp.rule_pool.map(String) : [],
     heroLimitEnabled: currentLimit > 0,
+    classicTeamSize: currentLimit > 0 ? "seat" : String(state.room.classic_team_size || 0),
     heroLimit: String(currentLimit > 0 ? currentLimit : 5),
     armyEnabled: Boolean(state.room.army_enabled),
     turnTimeout: String(Number(state.room.turn_timeout_seconds ?? 0)),
@@ -125,10 +137,14 @@ export function closeRoomSetup() {
   render();
 }
 
+function autoConfigureCountLimit() {
+  const limits = (state.room?.seats || []).map(seat => seat.classic_limit).filter(value => value > 0);
+  return Math.min(12, ...limits);
+}
+
 function clampAutoConfigureCount(value) {
   const raw = Number.parseInt(value, 10);
-  if (!Number.isFinite(raw)) return 3;
-  return Math.max(1, Math.min(12, raw));
+  return Math.max(1, Math.min(autoConfigureCountLimit(), Number.isFinite(raw) ? raw : 3));
 }
 
 function clampAutoConfigurePoints(value) {
@@ -140,8 +156,8 @@ function clampAutoConfigurePoints(value) {
 export function openAutoConfigure() {
   if (!canEditRoomSetup()) return;
   state.autoConfigureDraft = {
-    method: "count",
-    count: "3",
+    method: state.room.mode === "classic" ? "team" : "count",
+    count: String(clampAutoConfigureCount(3)),
     points: "15",
     allowDuplicates: false,
   };
@@ -162,7 +178,7 @@ export function updateAutoConfigureDraft(field, value) {
     return;
   }
   if (field === "method") {
-    state.autoConfigureDraft.method = value === "points" ? "points" : "count";
+    state.autoConfigureDraft.method = ["team", "points"].includes(value) ? value : "count";
     return;
   }
   state.autoConfigureDraft[field] = String(value);
@@ -174,7 +190,7 @@ export async function confirmAutoConfigure() {
     closeAutoConfigure();
     return;
   }
-  const method = draft.method === "points" ? "points" : "count";
+  const method = draft.method;
   const count = clampAutoConfigureCount(draft.count);
   const points = clampAutoConfigurePoints(draft.points);
   const allowDuplicates = Boolean(draft.allowDuplicates);
@@ -196,16 +212,41 @@ export function renderAutoConfigureDialog() {
     return;
   }
   const draft = state.autoConfigureDraft;
+  const isClassic = state.room.mode === "classic";
+  if (!isClassic && draft.method === "team") draft.method = "count";
+  $("auto-configure-team-option")?.classList.toggle("hidden", !isClassic);
+  const methodTeam = $("auto-configure-method-team");
+  if (methodTeam) methodTeam.checked = draft.method === "team";
+  const hint = $("auto-configure-team-hint");
+  if (hint) {
+    hint.classList.toggle("hidden", draft.method !== "team");
+    if (draft.method === "team") {
+      const needs = (state.room.seats || []).flatMap(seat => {
+        const missing = seat.classic_quota - (seat.hero_total_count || 0);
+        return missing > 0 ? [`席位 ${seat.player_id} 补 ${missing} 名`] : [];
+      });
+      hint.textContent = needs.length ? `保留已选武将。${needs.join("，")}。` : "各席名额已满，保留当前阵容。";
+    }
+  }
+  const confirm = $("auto-configure-confirm");
+  if (confirm) confirm.textContent = draft.method === "team" ? "补齐阵容" : "自动分配";
   const methodCount = $("auto-configure-method-count");
   const methodPoints = $("auto-configure-method-points");
-  if (methodCount) methodCount.checked = draft.method !== "points";
+  if (methodCount) methodCount.checked = draft.method === "count";
   if (methodPoints) methodPoints.checked = draft.method === "points";
   const countControl = $("auto-configure-count-control");
   const pointsControl = $("auto-configure-points-control");
-  countControl?.classList.toggle("hidden", draft.method === "points");
+  countControl?.classList.toggle("hidden", draft.method !== "count");
   pointsControl?.classList.toggle("hidden", draft.method !== "points");
   const countInput = $("auto-configure-count-input");
-  if (countInput && document.activeElement !== countInput) countInput.value = draft.count;
+  if (countInput) {
+    countInput.max = String(autoConfigureCountLimit());
+    if (document.activeElement !== countInput) countInput.value = draft.count;
+  }
+  const countHint = $("auto-configure-count-hint");
+  if (countHint) countHint.textContent = `每席最多 ${autoConfigureCountLimit()} 名，重新随机分配会替换已选武将。`;
+  const seatHint = $("auto-configure-seat-hint");
+  if (seatHint) seatHint.textContent = isRandomRoomMode() ? "随机选人只将空席改为 AI，不改阵容。" : "空席位会改成 AI。";
   const pointsInput = $("auto-configure-points-input");
   if (pointsInput && document.activeElement !== pointsInput) pointsInput.value = draft.points;
   const duplicates = $("auto-configure-allow-duplicates");
@@ -226,7 +267,9 @@ export async function confirmRoomSetup() {
   }
   const nextMode = draft.mode;
   const nextSeatCount = Number.parseInt(draft.seatCount, 10) || 2;
-  const nextRosterSize = draft.randomRosterSize;
+  const nextRosterSize = nextMode === "random" && draft.randomRosterEdited
+    ? Math.max(1, Number.parseInt(draft.randomRosterSize, 10) || 1)
+    : undefined;
   const nextBpTeamSize = Number(draft.bpTeamSize) === 5 ? 5 : 3;
   const nextBpLevelCap = Math.max(1, Math.min(50, Number.parseInt(draft.bpLevelCap, 10) || nextBpTeamSize * 5));
   const nextBpShowWinCount = Boolean(draft.bpShowWinCount);
@@ -243,9 +286,9 @@ export async function confirmRoomSetup() {
   state.roomSetupDraft = null;
   if (nextMode && nextMode !== state.room.mode) await setRoomMode(nextMode);
   if (["classic", "random", "bp"].includes(state.room?.mode) && nextSeatCount !== Number(state.room?.seat_count || 2)) {
-    await setRoomSeatCount(nextSeatCount);
-  }
-  if (isRandomRoomMode() && Number(nextRosterSize) !== randomRoomRosterSize()) {
+    // Submit both edits together, even when the host typed the same value as the new default.
+    await setRoomSeatCount(nextSeatCount, nextRosterSize);
+  } else if (isRandomRoomMode() && nextRosterSize !== undefined && nextRosterSize !== randomRoomRosterSize()) {
     await setRandomRosterSize(nextRosterSize);
   }
   if (state.room?.mode === "bp" && (
@@ -271,7 +314,11 @@ export async function confirmRoomSetup() {
       rulePool: nextBpRulePool,
     });
   }
-  if (!["bp", "autochess"].includes(state.room?.mode) && nextHeroLimit !== Number(state.room?.hero_limit || 0)) await setRoomHeroLimit(nextHeroLimit);
+  if (state.room?.mode === "classic" && !nextHeroLimit) {
+    await setRoomHeroLimit(draft.classicTeamSize, true);
+  } else if (!["bp", "autochess"].includes(state.room?.mode) && nextHeroLimit !== Number(state.room?.hero_limit || 0)) {
+    await setRoomHeroLimit(nextHeroLimit);
+  }
   if (Boolean(draft.armyEnabled) !== Boolean(state.room?.army_enabled)) await setRoomArmyEnabled(draft.armyEnabled);
   const nextTurnTimeout = [0, 30, 60, 120].includes(Number.parseInt(draft.turnTimeout, 10))
     ? Number.parseInt(draft.turnTimeout, 10)
@@ -298,6 +345,7 @@ export async function confirmRoomSetup() {
 export function updateRoomSetupDraft(field, value) {
   if (!state.roomSetupDraft) return;
   state.roomSetupDraft[field] = String(value);
+  if (field === "randomRosterSize") state.roomSetupDraft.randomRosterEdited = Boolean(value);
 }
 
 function renderBpRules(draft) {
@@ -390,6 +438,69 @@ function renderBpTierPool(draft) {
   }
 }
 
+// 设置尚未提交时，按席位顺序预览分配。大厅与选将窗始终使用服务端返回的名额。
+function renderSeatAllocation(draft) {
+  $("classic-team-size-control")?.classList.toggle("hidden", draft.mode !== "classic");
+  $("random-roster-size-control")?.classList.toggle("hidden", draft.mode !== "random");
+  if (!["classic", "random"].includes(draft.mode)) return;
+  const count = Math.max(2, Math.min(4, Number.parseInt(draft.seatCount, 10) || 2));
+  const layout = state.room.seat_layouts?.[count];
+  const teams = new Map();
+  for (let id = 1; id <= count; id++) {
+    const team = layout?.teams?.[id - 1] ?? state.room.seats?.find(s => s.player_id === id)?.team_id
+      ?? (id <= Math.ceil(count / 2) ? 1 : 2);
+    if (!teams.has(team)) teams.set(team, []);
+    teams.get(team).push(id);
+  }
+  const largest = Math.max(...Array.from(teams.values(), seats => seats.length));
+  function describe(size, keepQuotas = false) {
+    return Array.from(teams, ([team, seats]) => {
+      const quotas = seats.map((id, i) => {
+        const saved = keepQuotas ? state.room.seats?.find(s => s.player_id === id)?.random_quota : null;
+        return saved ?? Math.floor(size / seats.length) + Number(i < size % seats.length);
+      });
+      return `${battleTeamLabel(team)} ${quotas.join(" + ")} 名`;
+    }).join(" · ");
+  }
+  if (draft.mode === "random") {
+    const input = $("random-roster-size-input");
+    if (!draft.randomRosterEdited && layout) draft.randomRosterSize = String(layout.random_size);
+    if (input && document.activeElement !== input) {
+      input.max = String(state.room.max_random_roster_size || "");
+      input.value = draft.randomRosterSize;
+    }
+    const hint = $("random-roster-size-hint");
+    if (hint) {
+      const size = Math.max(1, Number(draft.randomRosterSize) || 1);
+      const unchanged = state.room.mode === "random" && count === state.room.seat_count && size === randomRoomRosterSize();
+      hint.textContent = (size < largest ? "部分席位将没有武将。 " : "") + describe(size, unchanged)
+        + (size === 1 ? " · 单将随机可能抽到偏辅助的武将。想练配合可选每队 2 至 3 名。" : "");
+    }
+    return;
+  }
+  const select = $("classic-team-size-select");
+  if (!select) return;
+  if (select.options && (select.options.length === 1 || select.dataset.teams !== String(teams.size))) {
+    select.options.length = 1;
+    select.dataset.teams = String(teams.size);
+    for (let n = 1; n <= 20; n++) {
+      select.add(new window.Option(`${teams.size === 2 ? n + "v" + n + " · " : ""}每队 ${n} 名`, String(n)));
+    }
+    select.add(new window.Option("自定每席上限", "seat"));
+  }
+  select.value = draft.classicTeamSize || "0";
+  const hint = $("classic-team-size-hint");
+  if (!hint) return;
+  if (select.value === "seat") {
+    hint.textContent = "各席使用相同上限，调低上限会从末尾移除超出的武将。";
+    return;
+  }
+  const requested = Number(select.value);
+  const size = Math.max(requested, largest);
+  const prefix = requested && size > requested ? `为每席留 1 名，临时调整为每队 ${size} 名。 ` : requested ? "" : "建议分配，允许多选。 ";
+  hint.textContent = prefix + describe(size);
+}
+
 export function renderRoomSetupDialog() {
   const modal = $("room-setup-dialog");
   if (!modal) return;
@@ -426,10 +537,7 @@ export function renderRoomSetupDialog() {
     seatCountInput.step = draft.mode === "autochess" ? "4" : "1";
     if (document.activeElement !== seatCountInput) seatCountInput.value = draft.mode === "autochess" && Number(draft.seatCount) !== 8 ? "4" : draft.seatCount;
   }
-  // 随机模式才有"每队随机几个"可言，标准模式下这一项没有意义。
-  const randomControl = $("random-roster-size-control");
-  const randomInput = $("random-roster-size-input");
-  randomControl?.classList.toggle("hidden", draft.mode !== "random");
+  renderSeatAllocation(draft);
   const bpFormat = draft.bpFormat === "full" ? "full" : "tier";
   const bpMode = draft.mode === "bp";
   $("setup-block-bp")?.classList.toggle("hidden", !bpMode);
@@ -461,16 +569,12 @@ export function renderRoomSetupDialog() {
   $("bp-win-count-control")?.classList.toggle("hidden", draft.mode !== "bp");
   const bpShowWins = $("bp-show-win-count");
   if (bpShowWins) bpShowWins.checked = Boolean(draft.bpShowWinCount);
-  if (randomInput && document.activeElement !== randomInput) {
-    randomInput.max = String(state.room?.max_random_roster_size || "");
-    randomInput.value = draft.randomRosterSize;
-  }
   const limitEnabled = $("room-hero-limit-enabled");
   if (limitEnabled) limitEnabled.checked = Boolean(draft.heroLimitEnabled);
   const limitControl = $("room-hero-limit-control");
   const limitInput = $("room-hero-limit-input");
   limitControl?.classList.toggle("hidden", ["bp", "autochess"].includes(draft.mode) || !draft.heroLimitEnabled);
-  $("room-hero-limit-switch")?.classList.toggle("hidden", ["bp", "autochess"].includes(draft.mode));
+  $("room-hero-limit-switch")?.classList.toggle("hidden", ["classic", "bp", "autochess"].includes(draft.mode));
   $("room-turn-timeout-select")?.closest("label")?.classList.toggle("hidden", draft.mode === "autochess");
   $("room-chess-prep-field")?.classList.toggle("hidden", draft.mode !== "autochess");
   $("room-board-width-input")?.closest(".field")?.classList.remove("hidden");
@@ -567,13 +671,14 @@ function renderHeroPickerRosters(seat) {
   host.classList.toggle("hidden", !rosters.length);
   rosters.forEach((roster) => {
     const applied = rosterExactlyMatches(seat, roster.hero_codes);
-    const overLimit = Boolean(roomHeroLimit() && (roster.hero_codes || []).length > roomHeroLimit());
+    const limit = roomHeroLimit(seat);
+    const overLimit = Boolean(limit && (roster.hero_codes || []).length > limit);
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = `hero-roster-chip${applied ? " is-applied" : ""}`;
     chip.textContent = roster.name;
     chip.title = overLimit
-      ? `超过每席 ${roomHeroLimit()} 名上限`
+      ? `本席最多 ${limit} 名`
       : roster.hero_codes.map(heroName).join(" + ");
     chip.disabled = overLimit;
     chip.setAttribute("aria-pressed", applied ? "true" : "false");
@@ -667,7 +772,7 @@ export function renderHeroPicker() {
     return;
   }
   const title = $("hero-picker-title");
-  if (title) title.textContent = `${seatIdentityLabel(seat)} · 选择武将`;
+  if (title) title.textContent = [seatIdentityLabel(seat), "选择武将", classicQuotaLabel(seat)].filter(Boolean).join(" · ");
   const search = $("hero-search");
   if (search && search.value !== state.heroSearchQuery) search.value = state.heroSearchQuery;
   const sort = $("hero-sort");
@@ -748,6 +853,6 @@ export function renderHeroDetail() {
     `攻 ${hero.stats.attack} · 守 ${hero.stats.defense} · 速 ${hero.stats.speed} · 范 ${hero.stats.attack_range} · 魔 ${hero.stats.mana}`,
   );
   appendDetailLine(body, "技能", hero.raw_skill_text || "无");
-  appendDetailLine(body, "特性", hero.raw_trait_text || "无");
+  for (const [label, text] of traitLines(hero)) appendDetailLine(body, label, text);
   if (hero.weather_effect_text) appendDetailLine(body, "天气效果", hero.weather_effect_text);
 }

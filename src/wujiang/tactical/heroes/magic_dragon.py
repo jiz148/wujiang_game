@@ -187,6 +187,7 @@ def _stationary_trait(actor: Unit) -> StationaryPlushTrait | None:
 
 
 class DragonPlushSkill(Skill):
+    public_summon_type = DragonPlush
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     ai_optional_choice_owned = True

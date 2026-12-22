@@ -47,6 +47,7 @@ class KirinTransferDelta(StatusEffect):
 
 class ElectronicTransferSkill(Skill):
     """Choose the same stat on both sides; a blocked recipient costs nothing."""
+    public_option_text = "自身永久{choice}，范内另一名名称含「电子」的单位同项永久加 1。"
 
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False

@@ -31,6 +31,8 @@ def _area_value(battle: Battle, actor: Unit, cells: list[Position], *,
 
 
 class DishaGuardian(AbstractHero):
+    public_trait_text = GuardianTetherTrait.public_summary
+    public_skill_text = "天牛坐地、落天踢、星占术。移"
     hero_code = "guardian_disha"
     hero_name = "守护灵。地煞"
     role = "召唤物"

@@ -1,4 +1,60 @@
 # wujiang_game Project Map
+- 战场教学的「观察 / 操作」由 `static/tactical/lesson-coach.js` 读取本地选取与可见控件，基础、专项、响应分别见 `lesson-prompts.js`、`lesson-advanced.js`、`lesson-chain.js`。聚光和小手定位见 `lesson-spotlight.js`，血魔、伤害对比及次数说明见 `lesson-observations.js`。修改教学涉及的武将、技能或场景时同步核对指引、原文及高亮位置。阅读和推荐路线可以跳过，不参与合法性、通关或 AI 判断。回归入口见 `tests/test_lesson_coach.py`、`tests/test_lesson_chain.py` 和 `tests/test_mode_academy.py`。
+- 教学达标时以 `tutorial.completed_at` 为准，即使 `battle.winner` 为空也进入查看状态。`turn-bar.js` 隐藏行动顺序，`lesson-guide.js` 提供下一关与重练入口。「攻击与范围」的「再练龙息」复用最后一步检查点。回归见 `tests/test_turn_bar.py`、`tests/test_tutorial_lessons.py`。
+
+- 手动战场提示的首句由 `static/tactical/hero-advice.js` 的 `currentReading` 统一比较。`advice/priority.js` 查行动与目标，`condition-slots.js` 查专属状态和阵型，`venom.js` 查毒蛇与剧毒计数。同步维护 `tests/test_advice_{priority,conditions,venom}.py`，保留原句位、高亮及手动翻页。
+
+- 队友配合由 `teamwork.js` 在当前可见的友方单位中择一，点选后限定为该队友。`team-attack.js` 查集火及避让，`team-position.js` 查位移、站位与响应，`team-support.js` 查回复、计数、增益和复活，`team-links.js` 查乘骑、附体、装备、召唤与代价，`team-weather.js` 查天气、场地和光环。`team-geometry.js` 复用身体格、距离与落点判断。检查 `tests/test_advice_{teamwork,pairs,support,links,weather}.py`，不引入自走棋羁绊。
+
+- 真人手动战场的武将提示由 `static/tactical/hero-advice.js` 展示，`static/tactical/advice/catalog.js` 选句。按公开编码在该目录的 core、early、middle、late、final 中查找，每将依次为三条用法及三条应对。改动武将或共用规则须同步复核两组文本和触发条件，详见 `docs/新武将开发接线速查.md`。
+- 手动战场的实时判断在 `static/tactical/advice/`。对敌选点查 `matchup.js`，队友配合查 `teamwork.js`，结算日志与状态差异查 `events.js`，悬停、长按和键盘定位查 `highlights.js`。调整武将、公开状态或结算日志格式时同步核对相关提示及 `tests/test_advice_*.py` 和 `tests/test_hero_advice.py`。沿用本人视角的合法落点与攻击预览，禁止用未揭示单位做提示，也不能调用 AI 或提交行动。
+
+- 主菜单新手教学的五个页签由 `static/platform/academy.js` 组织，课程、浏览器进度和首次提示分别见 `academy-progress.js`、`static/tactical/training-hints.js`。题库 `academy-rules.js`，模式教学 `mode-academy.js`，自由练习 `practice-ui.js`。教学房由 `src/wujiang/tactical/rooms/tutorial_scenes.py` 和 `tutorial_lessons.py` 提供场景、步骤、脚本对手和检查点。自由练习操作由 `tutorial_practice.py` 验证。两者均与正式房间隔离，不入战绩。规则改动后核对 `docs/新手教学设计.md` 以及 `tests/test_academy.py`、`test_tutorial_lessons.py`、`test_tutorial_practice.py`、`test_mode_academy.py`。
+
+- BP 禁选由 `rooms/room_bp_mixin.py` 提供合法候选，`rooms/bp_draft_ai.py` 结合先选顺序、各阵营历史和沙盒剩余预算分别评估禁用、选取。`platform/match_history.py` 的 `bp_pick_counts` 汇总全 BP 选取，评分时从总体中扣除同阵容样本。平分选择使用独立随机源，不调用战场 AI。提交由 `static/tactical/room-api.js` 携带本局禁选 ID、步数、操作类型和参与者，服务端在房间锁内检查。`static/tactical/bp-ui.js` 分开保留预览、对比和待确认目标，换步清空待确认目标。回归见 `tests/test_bp_draft_ai.py`、`tests/test_bp_pool.py`、`tests/test_multigroup_bp.py`。
+
+- 普通、随机选人、BP 玩家对局按 30 个完整轮封顶，按《通用规则》12.1 比较各存活阵营的在场存活单位数。对局轮数、武将回合和操作秒数独立。轮数的悬停说明由 `static/tactical/turn-bar.js` 统一显示，自走棋的判胜和扣血说明与 `static/tactical/autochess-ui.js` 中的强制结算共用。另见 `engine/battle_turns.py`、`rooms/room_match_mixin.py` 和 `tests/test_turn_bar.py`。
+
+- 个人主页从 `static/platform/menu.js` 与 `static/core/topbar.js` 打开。`profile.js` 管理弹窗与筛选，`home-ui.js` 渲染统计，`profile-friends.js` 处理好友。`GET /api/matches/profile` 通过 `platform/match_history.py` 和 `match_profile.py` 按本人席位汇总，关闭回看也可统计。测试见 `test_match_profile.py`、`test_profile_friends.py`。新建玩家房间走 `RoomSettings.player_defaults()`，设置页只保留本机偏好。
+
+- R033 拉奥魔导士「法师之手」按施放者当前范和通用直线规则选择敌人。目标合法性由 `Skill.direct_unit_target_range` 和同一条直线判定负责，`DamageContext.is_melee_damage` 独立识别近战伤害，适用斗篷、举盾等近远伤害修正。距离、邻接、位移仍按实际位置计算。见 `heroes/mechanics/lao_mage.py`、`tests/test_battle.py` 中的 `test_lao_hand_*`。
+
+- 技能细节菜单、方向盘与大型移动共用 `static/tactical/board-panel.js` 和 `action-readability.js` 的定位逻辑。施放方式、费用、效果等选项先贴近武将，已选目标的选项靠近目标。确认条优先排在下方，窄横屏可并排。方向盘选定目标、身体格或落点后使用最近一次选择，结算中用响应单位，移动中使用原始起点。方向命中区并集和初始移动终点供面板与确认条共同避让，悬停时不移动棋盘。回归见 `test_direction_picker.py`、`test_selection_tools.py`、`test_choice_reader.py`。
+
+- 标准选将和随机选人的分队与均分共用 `room_lobby_mixin.py::_standard_seat_teams` 和 `_shared_quotas`，默认四席红红蓝蓝，开放席预留名额。`room_views_mixin.py` 用同一分队方法生成房主的 `seat_layouts` 预览。`room-lobby.js` 只在房主明确填写随机人数时提交该数值，和席位数一起变更时由 `set_seat_count` 一次校验并提交，避免旧草稿覆盖新分配。`random_roster_preference` 区分手填值与随席位调整的默认值。标准房 `_classic_allocation` 自动档只建议人数，指定每队规模时每队至少有与最大队席位数相同的名额，超配时保留阵容并拦截准备及开局。原每席上限单独生效。`auto_configure(method="team")` 只补缺，保留手选。调整人数要同步核对 `static/core/render.js` 的大厅轮询判断。回归见 `test_classic_allocation.py`、`test_multigroup_rooms.py` 和 `test_behavior.py` 的房间用例。
+
+- 普攻指向合法目标时，`static/tactical/attack-preview.js` 的 `attackTargetSummary` 从目标的公开快照读取实时能力、所属席位、状态和计数。简报与伤害、消耗共用一个预览框。不要重新模拟战斗，也不要读取对手的待响应选项。回归见 `test_battle_forecast.py`。
+- 普攻预览与武将悬停简报共用 `static/tactical/unit-sources.js` 显示目标公开的特性和技能原文。鼠标留在棋子上滚轮读长文，触屏长按后可滑动原文。不要让阅读手势触发攻击或缩放棋盘。
+
+- 战场选项详情见 `tactical/rooms/choice_details.py`。在 `multiplayer.py::battle_state_for_viewer` 完成可见性与席位筛选后，按当前玩家的公开单位和已生成的费用补充 `choice_detail`、`choice_template`、`option_details` 与持续时间。召唤模板、特性来源和不同分支的说明由技能或特性自己提供。读取时不创建单位、不掷骰、不重算 AI 候选。前端见 `static/tactical/choice-info.js`、`choice-reader.js`、`battle-ui.js`、`chain-response.js`。对自身施放但需要选项的技能也要等待玩家确认。回归见 `test_choice_details.py` 和 `test_choice_reader.py`。
+
+- 战场与自走棋的近战、弹道、范围、治疗、护盾、回避和连锁表现见 `static/tactical/spatial-effects.js`、`vfx.js`、`autochess-ui.js`、`combat-impact.js` 和 `combat-cues.css`。只读取玩家可见的结算事件与前后快照。棋盘占地索引、格子与棋子复用、操作盘避让抽屉见 `battle-ui.js::renderBoard` 和 `wheelViewport`。回归见 `test_spatial_effects.py`、`test_board_rendering.py`、`test_action_readability.py`。实测记录见 `docs/战场体验验收-P1-P3.md`。
+
+- 人机同场的行动预告由 `rooms/multiplayer.py::pending_announce_seconds` 和 `room_views_mixin.py::_build_pending_action_meta` 控制。只调预告时长，路径逐格、选格确认、单体无格技能、全 AI 模拟、飘字及决策流程保留原节奏。前端 `battle-ui.js::syncAiPreview` 仅按公开目标和已揭示格显示，`turn-bar.js` 保留动作名，`combat-cues.js` 布局时避开下一落点。回归见 `tests/test_battle_guidance.py` 和 `tests/test_multiplayer.py`。
+
+- 战场完整 AI 的普通移动加速见 `tactical/placement_queries.py::ordinary_move_tree` 和 `unrestricted_move_destinations`，由 `engine/battle_movement.py` 和 `battle_presentation.py` 调用。仅 direct 预测且证明步费恒 1、通行等同落位时，在本次决策内按尺寸、起点、距离和实时占地复用至多 8 棵搜索树。按原邻格与平局顺序返回，保留全部候选及评分。特殊规则、手动路径预览、缺少原生查询证明时保留原搜索。设置 `WUJIANG_AI_MOVE_TREES=0` 可对照。回归见 `tests/test_ai_performance.py` 的移动路径、评分、随机状态和动态阻挡测试。
+
+- 特性、免伤等临时选项的悬停由 `static/tactical/room-api.js` 与 `session.js` 协同保留。应用房间快照或切换回放前读取 `pendingChoiceKey()`，仅进入、切换或退出选择时清理旧选择。同题轮询会复用棋盘和行动栏按钮，鼠标不动时不会再次触发进入事件。普通选项不一定有公开的 `prompt_id`，选项序号也会复用，需结合输入版本与公开题面判断。回归见 `tests/test_battle_controls.py`。
+
+- 战场选目标时的换招、右键回退和按住时保留棋子节点见 `static/tactical/battle-controls.js`。范围平移只匹配本次的完整合法形状，松开不提交。行动回看见 `action-recap.js`，使用公开事件中的原始格坐标。选目标时的窄屏浮窗见 `tactical-peek.js`。横竖屏连锁的棋盘适配见 `static/core/events.js` 和 `chain-response.css`，临时偏移不写入用户镜头。回归见 `test_battle_controls.py`、`test_range_shapes.py`、`test_tactical_peek.py` 和 `test_behavior.py` 中的镜头场景。
+
+- 连锁预选的魔力、破盾风险和预计基础伤害见 `static/tactical/chain-response.js`、`chain-targets.js`、`chain-board.js`。等待阶段见 `turn-bar.js` 与 `static/core/net.js`，仅 AI 轮询放宽等待时限。公开状态与层数变化见 `status-changes.js`，声音及本地动画速度见 `static/tactical/battle-feedback.js`、`combat-cues.js` 和 `vfx.js`。速度设置仅控制表现，战斗规则、AI 决策和服务端时钟不变。定向回归见 `test_chain_response.py`、`test_turn_bar.py`、`test_combat_feedback.py`。
+
+- 召唤完整占地检查见 `battle_geometry.py::blocks_position_for`，新入场召唤物与在场移动分开。独立武将的召唤预判使用 `can_place_unit(..., summoning=True)`。定向回归见 `tests/test_summon_occupancy.py`。棋盘和回合条的基础布局见 `static/styles.css`，连锁开合的镜头位置见 `static/core/events.js`。
+
+- 棋盘范围与拖选见 `static/tactical/range-shapes.js`、`selection-brush.js` 和 `selection-tools.js`。整片暂选只用当前分支的合法范围，拖选沿用原有分步限制。棋盘附近的确认条仍由 `core/events.js` 的 `complete-targeting` 提交，松手不提交。定向验证见 `tests/test_range_shapes.py` 和 `tests/test_selection_tools.py`。
+
+- 乘骑资格和双向落位见 `battle_units.py` 的 `can_board_mount`、`sync_mounts_after_landing`，载人位移见 `battle_movement.py`。整块占地的座位冲突由 `battle_geometry.py` 判断，可能接人的 AI 落点查询沿用完整判定。棋盘和预览共用 `sharedBodyCell`。定向验证见 `tests/test_mount_travel.py`、`tests/test_large_move.py`。
+
+- 连锁响应面板见 `static/tactical/chain-response.js`（当前席位的选项和确认）、`chain-board.js`（棋盘标记）和 `chain-order.js`（预计顺序和公开事件回放）。玩家暂选保留在浏览器，确认时复用 `core/events.js` 的连锁提交。换席、换提示时清空暂选，不改变 AI 和引擎规则。定向回归见 `tests/test_chain_response.py`。
+
+- 玩家方向选择在 `static/tactical/compass.js`、`direction-picker.js`、`direction-picker.css`。屏幕向右为正 x，向下为正 y，只有确认为方向的选择进入九宫格。技能、普攻及结算提示保留各自的选项值、发数和确认方式。落点、路径和分配不按方向翻译。岩兵扩张在 `targeting.js::growthPlan` 按新增格建索引，`board-input.js` 与方向盘共用原选项。潮汐拳按公开技能的相对范围裁剪，风魔按落点读取方向范围。定向回归见 `tests/test_direction_picker.py`。
+
+- 多格单位的玩家普通移动。`static/tactical/targeting.js` 的 `largeMovePlan` 把 `move_path` 每个方向唯一映射到实际占格中最靠近中心的一格，等距取上再左。预览使用 `large-move.js` 和 `large-move.css`，方向盘与点格共用输入，暂存与提交均为引擎原坐标。区分可经过与可停留，`rooms/multiplayer.py::battle_state_for_viewer` 仅向己方提供多格单位的 `can_cross_terrain`。不调整 AI 行动快照、强制落点或身体选格。定向回归见 `tests/test_large_move.py`。
+
+- 2026-12-18 BP 禁选卡片与详情。`static/tactical/bp-ui.js` 用同一组 `selectedRates` 和 `winRateLabel` 显示武将历史胜率（获胜次数 / 选取次数），没有选取样本时显示“—”。独立于队伍胜场开关。预览和选将默认展开详情，个人资料与双将对比统一按攻、守、速、范、魔显示。底部布局在 `static/tactical/draft.css`，回归在 `tests/test_bp_pool.py`。
+
+- 2026-12-18 战场状态与选招说明。武将装配时保留 `Skill.source_fragment`，`static/tactical/action-readability.js` 按技能身份读取原文，实时耗魔、次数和限制另列。状态由 `engine/status_presentation.py` 统一公开给 BP 和自走棋观战，已知施加组件可在 `add_status` 传 `source_component`。隐藏、分身和旧档缺失信息须保持脱敏。`static/tactical/unit-status.js` 复用棋子实际位置绘制标记和来源连线，查看状态与技能、按住 V 看全场均独立于选招。回归见 `tests/test_status_provenance.py`、`tests/test_chess_status.py`、`tests/test_action_readability.py` 和 `tools/verify_frontend_boot.py` 的 `STATUS_INSPECTION`。
 
 - 2026-12-18 战场叠层定位。`static/styles.css` 中仅底板 `#board` 决定 `#board-world` 的尺寸，`#board-pieces` 绝对定位铺满，避免骑手和坐骑生命标签的最小宽高撑大整层。自走棋仍由 `applyChessGrid` 显式指定两层轨道。`battle-ui.js` 将坐骑标签放在实际占用的最下排左侧，`core/events.js` 用 `unitBoundsRelativeToStage` 按全部占格聚焦。浏览器检查见 `tools/verify_frontend_boot.py` 的 `MOUNT_GRID_ALIGNED`，比较 16×11 棋盘和 3×3 身体子格四边。
 

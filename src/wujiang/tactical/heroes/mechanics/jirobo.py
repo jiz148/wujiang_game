@@ -201,7 +201,7 @@ class UndyingQuarterTrait(Trait):
             return None
         retained = owner.max_health / 4
         if not ctx.preview_lethal:
-            battle.log_public_event(f"{owner.name} 触发【不死保留】，以 {retained:g} 点生命留在场上。", source=ctx.source, target=owner)
+            battle.log_public_event(f"{owner.name} 触发{self.display_label()}，以 {retained:g} 点生命留在场上。", source=ctx.source, target=owner)
         return retained
 
 

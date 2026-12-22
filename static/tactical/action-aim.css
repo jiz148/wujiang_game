@@ -1,0 +1,68 @@
+/* A hover preview never adds input targets or changes the board's geometry. */
+#board .cell[data-aim] {
+  --aim-line:#67bdff;
+  --aim-fill:#286494;
+  background-color:var(--aim-fill);
+  box-shadow:inset 0 0 0 2px var(--aim-line),inset 0 0 15px #071e374d;
+}
+#board .cell[data-aim="move"] { --aim-line:#54c6bf; --aim-fill:#1b515a; }
+#board .cell[data-aim="attack"] { --aim-line:#ffad80; --aim-fill:#743e3c; }
+#board .cell:is([data-attack-reach],.is-attack-reach):not(.is-selected,.is-secondary,.is-preview) {
+  background-image:linear-gradient(#ffc38b15,#ffc38b15);
+  box-shadow:inset 0 0 0 1.5px #fbb0759c;
+}
+#board .cell.is-attack-target {
+  background-color:#743e3c;
+  box-shadow:inset 0 0 0 3px #ffbd82,0 0 6px #ff9b4863;
+}
+#board .cell[data-aim="effect"] { --aim-line:#e8c17a; --aim-fill:#524635; }
+#board .cell[data-risk] {
+  background-image:linear-gradient(225deg,#ffb468 0 18%,#422818 18% 21%,transparent 21%);
+}
+#board .cell[data-threat]:not([data-aim],.is-preview,.is-secondary,.is-selected) {
+  background-image:linear-gradient(#ff924f26,#ff924f47);
+  box-shadow:inset 0 0 0 2px #ed9964bd;
+}
+/* Leave the controls in place and restore them immediately on approach. */
+#board-stage:has(.cell[data-threat]) #action-wheel:not(:hover,:focus-within) { opacity:.08; }
+.aim-more { display:none; }
+#hover-card.aim-summary:has(.action-target-note) {
+  display:flex; flex-flow:row wrap; align-items:center; justify-content:space-between;
+  padding:7px 10px; gap:4px 12px; width:max-content; max-width:calc(100% - 18px);
+}
+#hover-card.aim-summary :is(.action-meta,.action-desc,.aim-supplement) { display:none; }
+/* While the large token shows the next step, the confirmation still
+   belongs to the previous stop. Keep its size, without stale indicators. */
+#board-stage:has(.large-move-layer.is-previewing) #selection-outcome { visibility:hidden; }
+#board-world:has(.large-move-layer.is-previewing) [data-reach] .piece-ring {
+  outline:none; box-shadow:none;
+}
+@media (min-width:761px) and (max-width:1300px) {
+  #hover-card:has(.action-target-note) { width:320px; }
+}
+@media (hover:hover) and (pointer:fine) {
+  .aim-more { display:inline; color:#aac4d3; margin-left:10px; font-size:11px; }
+}
+#hover-card .action-target-note .aim-risk {
+  display:inline-flex; gap:5px; align-items:center; margin-left:10px; color:#ffc28a;
+}
+.aim-risk::before {
+  content:""; width:10px; height:10px;
+  background:linear-gradient(225deg,#ffb468 50%,transparent 51%);
+}
+#selection-outcome .reach-key { font-size:12px; color:#bdd6e5; }
+#selection-outcome span { white-space:nowrap; }
+#selection-tools.uses-pad #selection-outcome { width:auto; flex-basis:auto; }
+#selection-outcome .reach-target { color:#86f4db; margin-left:9px; }
+#selection-outcome .reach-threat { color:#ffb785; margin-left:9px; }
+#board-world [data-reach] .piece-ring { outline:3px solid #78f9db; outline-offset:2px; }
+#board-world [data-reach="threat"] .piece-ring { outline:3px dashed #ffaf76; }
+#board-world [data-reach="both"] .piece-ring {
+  outline:3px dashed #ffaf76; outline-offset:4px;
+  box-shadow:0 0 0 3px #78f9db,0 0 0 5px #071b27;
+}
+@media (max-width:760px) {
+  body.battle-mode #hover-card:has(.action-target-note) { width:calc(100% - 18px); padding:7px 9px; gap:2px; line-height:1.25; }
+  #hover-card .action-desc { font-size:13px; line-height:1.4; }
+  #hover-card :is(.action-meta,.action-target-note) { font-size:12px; }
+}

@@ -73,7 +73,7 @@ class JoeNativeEdges(LucunChoices):
                       field_own_turns_remaining=field.owner_turns_left, actual_fan_fee=1 - joe.current_mana)
         self.evidence(**actual)
         self.assertEqual((actual['victim_hp'], actual['victim_has_status'],
-                          actual['outside_hp'], actual['outside_has_status']), (7.5, False, 8, True))
+                          actual['outside_hp'], actual['outside_has_status']), (8, False, 8, True))
         self.assertTrue(actual['still_actual_weather'] and actual['original_finite_field_kept'] and actual['field_unchanged'])
         self.assertEqual((actual['actual_fan_fee'], skill.uses_this_turn), (1, 1))
 

@@ -169,6 +169,8 @@ class FreyQuickFlashSkill(FreyAreaAIScoring, Skill):
         )
 
     def legal_destinations(self, battle: Battle, actor: HeroUnit, target: HeroUnit) -> list[Position]:
+        if not battle.skill_can_select_rider(actor, self, target):
+            return []
         target_cells = set(battle.unit_cells(target))
         return [cell for cell in square_around_cells(battle, list(target_cells), radius=1)
                 if cell not in target_cells and self.landing_is_empty(battle, actor, cell)]

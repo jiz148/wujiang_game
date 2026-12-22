@@ -33,6 +33,10 @@ from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle
 
 
 class LaoWaveBulletSkill(Skill):
+    public_option_effects = {
+        "paid": "消耗 1 魔，以完整攻值结算伤害。",
+        "free": "不费魔，本次技能的攻值减 1。",
+    }
     def ai_attack_power(self, battle, actor, payload, target, cells) -> float:
         return actor.stat("attack") - (1 if payload.get("free_cast") is True or payload.get("choice_code") == "free" else 0)
 
@@ -151,14 +155,11 @@ class LaoMageHandSkill(Skill):
         super().__init__(
             "lao_mage_hand",
             "法师之手",
-            "普通技能：每回合最多 1 次；对一个近战目标造成普攻伤害，破魔；命中后按选择方向尽量推动 3 格。",
+            "普通技能：每回合最多 1 次。按当前范直线选择一名敌人，造成破魔的近战普攻伤害，不消耗普攻次数。命中后沿所选方向尽量推动 3 格。",
             max_uses_per_turn=1,
             target_mode="enemy",
             direction_mode="required",
         )
-
-    def direct_unit_target_range(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any] | None = None) -> int:
-        return 1
 
     def _direction(self, payload: dict[str, Any]) -> tuple[int, int]:
         direction = payload.get("direction")
@@ -175,8 +176,9 @@ class LaoMageHandSkill(Skill):
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         target = payload_target_unit(battle, payload)
         ensure_enemy(actor, target)
-        if not battle.unit_target_in_range_and_line(actor, target, 1):
-            raise ActionError("法师之手只能选择近战范围内的目标。")
+        battle.require_unit_target_in_range_and_line(
+            actor, target, self.direct_unit_target_range(battle, actor, payload), action_name=self.name,
+        )
         dx, dy = self._direction(payload)
         ctx = battle.resolve_damage(
             DamageContext(
@@ -186,7 +188,7 @@ class LaoMageHandSkill(Skill):
                 is_skill=False,
                 ignore_shield=True,
                 action_name="法师之手",
-                tags={"skill", "attack", "basic_attack_damage", "lao_mage_hand"},
+                tags={"skill", "attack", "basic_attack_damage", "melee_damage", "lao_mage_hand"},
             )
         )
         if not damage_followup_effect_applies(ctx):
@@ -211,10 +213,11 @@ class LaoMageHandSkill(Skill):
                              straight_only=True, path=push_steps, tags={"lao_mage_hand"})
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
+        reach = self.direct_unit_target_range(battle, actor)
         targets = [
             unit
             for unit in battle.enemy_units(actor.player_id)
-            if unit.position is not None and battle.unit_target_in_range_and_line(actor, unit, 1)
+            if unit.position is not None and battle.unit_target_in_range_and_line(actor, unit, reach)
         ]
         return {
             "cells": [cell.to_dict() for unit in targets for cell in battle.unit_cells(unit)],
@@ -259,7 +262,7 @@ class MageCloakEquippedStatus(StatModifierStatus):
             return
         if ctx.is_skill or "attack" not in ctx.tags:
             return
-        if ctx.target.position is not None and battle.unit_target_in_range_and_line(owner, ctx.target, 1):
+        if ctx.is_melee_damage(battle):
             ctx.attack_power += 1
 
     def on_removed(self, battle: Battle) -> None:
@@ -416,6 +419,8 @@ class MageCloakDetachSkill(Skill):
 
 
 class MageCloakSummon(AbstractHero):
+    public_skill_text = "装备斗篷，装备到范内一个法师单位上，斗篷保留原身份但暂不占格。"
+    public_trait_text = "飞行"
     hero_code = "mage_cloak"
     hero_name = "法师斗篷"
     role = "装备"
@@ -437,6 +442,8 @@ class MageCloakSummon(AbstractHero):
 
 
 class MageCloakSkill(Skill):
+    public_summon_type = MageCloakSummon
+
     def __init__(self) -> None:
         super().__init__("summon_mage_cloak", "法师斗篷", "大招：本场一次，在周围合法格召唤可行动的法师斗篷。", max_uses_per_battle=1, target_mode="cell")
 

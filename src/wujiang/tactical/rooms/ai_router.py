@@ -11,6 +11,7 @@ from contextvars import ContextVar
 
 from wujiang.platform.app_settings import ai_decision_mode
 from wujiang.tactical.engine.core import Battle, Position, Unit
+from wujiang.tactical.heroes.ai_policy import action_success_probability
 from wujiang.tactical.rooms import ai as detailed
 from wujiang.tactical.rooms import model_ai
 from wujiang.tactical.rooms import simple_ai
@@ -70,7 +71,10 @@ def choose_turn_bundle_action(
         if prepared is not None:
             return prepared
         return picker.choose_turn_bundle_action(battle, units, difficulty)
-    action, actor = picker.choose_turn_bundle_action(battle, units, difficulty)
+    # Keep forced attacks below even if every discretionary action would fail.
+    eligible = tuple(unit for unit in units if action_success_probability(unit) > 0)
+    action, actor = (picker.choose_turn_bundle_action(battle, eligible, difficulty)
+                     if eligible else ({"type": "end_turn"}, None))
     if action.get("type") in {"end_turn", "pass_unit"}:
         passing_units = (actor,) if action["type"] == "pass_unit" and actor is not None else units
         required, obligated = battle.required_turn_attack(passing_units)
@@ -88,7 +92,10 @@ def choose_instant_action(
     units: Iterable[Unit],
     difficulty: str,
 ) -> Optional[dict[str, Any]]:
-    return _picker().choose_instant_action(battle, units, difficulty)
+    picker = _picker()
+    if picker is not detailed:
+        units = tuple(unit for unit in units if action_success_probability(unit) > 0)
+    return picker.choose_instant_action(battle, units, difficulty)
 
 
 def choose_chain_reaction(
@@ -97,6 +104,8 @@ def choose_chain_reaction(
     options: list[dict[str, Any]],
     difficulty: str,
 ) -> Optional[dict[str, Any]]:
+    if action_success_probability(reactor) <= 0:
+        return None
     return _picker().choose_chain_reaction(battle, reactor, options, difficulty)
 
 

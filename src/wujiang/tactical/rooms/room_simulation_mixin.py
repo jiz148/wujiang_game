@@ -337,6 +337,9 @@ class RoomSimulationMixin:
 
 
     def _advance_simulation_due(self, *, force_steps: Optional[int] = None) -> int:
+        if self.tutorial_state and self.tutorial_state.get("lesson_id"):
+            # Scripted responses run synchronously in the lesson controller.
+            return 0
         from wujiang.tactical.rooms.multiplayer import (
             ActionError,
             time,
@@ -617,7 +620,7 @@ class RoomSimulationMixin:
         )
         with self._lock:
             seat = self.require_seat(token)
-            if self.tutorial_state is not None or str(self.experience_kind or "") == "tutorial":
+            if self.tutorial_state is not None or self.experience_kind in ("tutorial", "practice"):
                 raise RoomError("教学模式不能交给 AI 接管。")
             if self.battle is None or self.status != "battle" or self.battle.winner is not None:
                 raise RoomError("只有正在进行的对局里才能切换 AI 接管。")
@@ -652,7 +655,7 @@ class RoomSimulationMixin:
         )
         with self._lock:
             seat = self.require_seat(token)
-            if self.tutorial_state is not None or str(self.experience_kind or "") == "tutorial":
+            if self.tutorial_state is not None or self.experience_kind in ("tutorial", "practice"):
                 raise RoomError("教学模式不能调整 AI 倾向。")
             if self.battle is None or self.status != "battle" or self.battle.winner is not None:
                 raise RoomError("只有正在进行的对局里才能调整 AI 倾向。")

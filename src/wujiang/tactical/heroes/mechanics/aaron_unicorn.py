@@ -5,7 +5,6 @@ from __future__ import annotations
 from wujiang.tactical.heroes.ai_candidate_plan import RANKED_CANDIDATES
 
 from typing import Any
-from wujiang.tactical.engine.core import ActionError
 from wujiang.tactical.engine.core import Battle
 from wujiang.tactical.engine.core import DamageContext
 from wujiang.tactical.engine.core import HealContext
@@ -17,6 +16,8 @@ from wujiang.tactical.engine.core import StatusEffect
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.engine.core import Unit
 from wujiang.tactical.heroes.base import AbstractHero
+from wujiang.tactical.heroes.mechanics.knight_mount import start_mounted, start_mount_cooldown
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.common import StatModifierStatus
 from wujiang.tactical.heroes.common import match_payload_pattern
@@ -51,45 +52,12 @@ class GreatUnicornSummon(AbstractHero):
         return [GreatUnicornRideableTrait(), BasicAttackPierceTrait()]
 
 
-def alive_owned_great_unicorn(battle: Battle, rider: HeroUnit) -> GreatUnicornSummon | None:
-    for unit in battle.all_units():
-        if (
-            isinstance(unit, GreatUnicornSummon)
-            and unit.mount_owner_id == rider.unit_id
-            and unit.alive
-            and not unit.banished
-            and unit.position is not None
-        ):
-            return unit
-    return None
-
-
-class GreatUnicornCooldownStatus(StatusEffect):
-    def __init__(self, duration: int) -> None:
-        super().__init__(
-            "大独角兽召回冷却",
-            "坐骑被破坏后，需要再等待 1 个自己的回合才能重新召唤。",
-            duration=duration,
-            tick_scope="owner_turn_end",
-        )
-
-
 class GreatUnicornRideableTrait(Trait):
     def __init__(self) -> None:
         super().__init__("可乘骑", "只有被乘骑单位会承受伤害和技能效果；乘骑者仍可替其连锁。")
 
     def on_owner_removed(self, battle: Battle) -> None:
-        owner = self.owner
-        if owner is None or owner.alive or not getattr(owner, "destruction_count", 0) or not owner.mount_owner_id:
-            return
-        rider = battle.units.get(owner.mount_owner_id)
-        if not isinstance(rider, HeroUnit) or not rider.alive:
-            return
-        duration = 2 if battle.active_player == rider.player_id else 1
-        existing = rider.get_status("大独角兽召回冷却")
-        if existing is not None:
-            rider.remove_status(existing, battle)
-        rider.add_status(GreatUnicornCooldownStatus(duration))
+        start_mount_cooldown(battle, self.owner, GreatUnicornSkill.cooldown_name)
 
 
 class AaronMountedStartTrait(Trait):
@@ -97,22 +65,14 @@ class AaronMountedStartTrait(Trait):
         super().__init__("骑士开场坐骑", "出场时已经召唤出自己的大独角兽，并且已经处于乘骑状态。")
 
     def on_enter_battle(self, battle: Battle) -> None:
-        owner = self.owner
-        if not isinstance(owner, HeroUnit) or owner.position is None:
-            return
-        if alive_owned_great_unicorn(battle, owner) is not None:
-            return
-        mount = GreatUnicornSummon(owner.player_id)
-        mount.summoner_id = owner.unit_id
-        mount.mount_owner_id = owner.unit_id
-        mount.is_mount = True
-        mount.can_act_on_entry_turn = True
-        mount.turn_ready = True
-        battle.add_unit(mount, owner.position)
-        battle.set_mounted_state(owner, mount)
+        if self.owner is not None:
+            start_mounted(battle, self.owner, GreatUnicornSummon(self.owner.player_id))
 
 
-class GreatUnicornSkill(Skill):
+class GreatUnicornSkill(KnightRecallSkill):
+    mount_type = GreatUnicornSummon
+    cooldown_name = "大独角兽召回冷却"
+
     def __init__(self) -> None:
         super().__init__(
             "summon_great_unicorn",
@@ -120,41 +80,6 @@ class GreatUnicornSkill(Skill):
             "普通技能：召唤并乘骑自己的大独角兽（攻4守5速5范1；1*2；普攻破魔）。",
             target_mode="self",
         )
-
-    def can_use(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if actor.position is None:
-            return False, "当前不在战场上。"
-        if alive_owned_great_unicorn(battle, actor) is not None:
-            return False, "场上已经有自己的大独角兽。"
-        if actor.has_status("大独角兽召回冷却"):
-            return False, "大独角兽仍在召回冷却中。"
-        probe = GreatUnicornSummon(actor.player_id)
-        probe.mount_owner_id = actor.unit_id
-        probe.is_mount = True
-        if not battle.can_place_unit(probe, actor.position, ignore=probe, mover=probe):
-            return False, "当前位置无法召唤大独角兽。"
-        return True, ""
-
-    def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionError("当前不在战场上。")
-        mount = GreatUnicornSummon(actor.player_id)
-        mount.summoner_id = actor.unit_id
-        mount.mount_owner_id = actor.unit_id
-        mount.is_mount = True
-        battle.summon_unit(mount, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, mount)
-
-    def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
-        return {
-            "cells": [actor.position.to_dict()] if actor.position else [],
-            "target_unit_ids": [actor.unit_id],
-            "secondary_cells": [],
-            "requires_target": False,
-        }
 
 
 class AaronDestroyedSummonBoostStatus(StatModifierStatus):

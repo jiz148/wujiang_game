@@ -6,7 +6,7 @@ from time import perf_counter, process_time
 from unittest.mock import patch
 
 from hero_audit_lucun_wall_choices import LucunChoices, Position, core, create_hero
-from wujiang.tactical.heroes.common import FlyingTrait
+from wujiang.tactical.heroes.common import FlyingTrait, StatModifierStatus
 from wujiang.tactical.prediction import prediction_observer
 from wujiang.tactical.rooms import ai
 from wujiang.tools.ai_stress import atomic_json
@@ -197,6 +197,7 @@ class JoeEvasionFlight(LucunChoices):
             unit.current_mana = 0
         for unit in (first, second, ally):
             unit.current_hp, unit.base_stats.defense = 0.5, 3
+            unit.add_status(StatModifierStatus('有限攻势', attack_delta=3, duration=2), source=unit)
         prey = {first.unit_id, second.unit_id}
         manual = self.walk(joe, useful, [Position(x, 6) for x in range(5, 9)])
         poor_move = self.walk(joe, misleading)
@@ -219,7 +220,7 @@ class JoeEvasionFlight(LucunChoices):
                  if ai.payload_is_legal(world, dict(type='move', unit_id=joe.unit_id, **cell))]
         self.assertGreater(len(legal), 8)
         self.assertTrue(coords([manual, poor_move]) <= coords(legal))
-        self.save_board(world, joe, '原位够不到双杀。东飞四格打开保全友方的羽毛扇角度；短飞虽更近，双击破必含友方。')
+        self.save_board(world, joe, '东飞四格后羽毛扇能同时清除两名敌人的有限攻势并保留友军增益。短飞后同时覆盖两敌必会误清友军增益。')
         grounded = self.restore()
         FlyingTrait.refresh_flight_state(grounded.get_unit(joe.unit_id), suppressing=True)
         with self.assertRaises(core.ActionError):
@@ -245,12 +246,15 @@ class JoeEvasionFlight(LucunChoices):
             frozen = board.build_queued_action(cast)
             self.assertCountEqual(frozen.target_unit_ids, prey if friend_safe else prey | {ally.unit_id})
             self.play(board, cast)
-            self.assertTrue(prey.isdisjoint(board.units))
-            self.assertEqual((ally.unit_id in board.units, screen.unit_id in board.units), (friend_safe, True))
+            self.assertEqual([board.get_unit(unit.unit_id).current_hp for unit in (first, second, ally)],
+                             [0.5, 0.5, 0.5])
+            self.assertEqual([board.get_unit(unit.unit_id).has_status('有限攻势') for unit in (first, second, ally)],
+                             [False, False, friend_safe])
+            self.assertIn(screen.unit_id, board.units)
             self.assertEqual((owner.current_mana, owner.attacks_used,
                               owner.get_skill('joe_feather_fan').uses_this_turn), (0, 0, 1))
-            return dict(landing=landing.to_dict(), fan=cast, enemies_defeated=sorted(prey),
-                        ally_survives=friend_safe, targets=frozen.target_unit_ids)
+            return dict(landing=landing.to_dict(), fan=cast, enemies_dispelled=sorted(prey),
+                        ally_buff_preserved=friend_safe, targets=frozen.target_unit_ids)
 
         misleading_result = finish(self.restore(), poor_move, exposed_fan, friend_safe=False)
         manual_result = finish(world, manual, safe_fan, friend_safe=True)

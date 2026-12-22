@@ -3,7 +3,7 @@ import { hasBattle, roomQueryId, syncLocation } from '../core/net.js';
 import { render } from '../core/render.js';
 import { SCREENS, routeTarget } from '../core/router.js';
 import { state } from '../core/state.js';
-import { refreshRecentMatches } from '../platform/home.js';
+import { openPlayerProfile } from '../platform/profile.js';
 import { clearActionSelection } from '../tactical/session.js';
 import { $ } from './dom.js';
 
@@ -48,7 +48,6 @@ export function setScreen(screen, { renderAfter = true } = {}) {
     state.screen = "draft";
     clearActionSelection();
     syncLocation("draft", "");
-    refreshRecentMatches({renderAfter: false}).then(() => render());
     if (renderAfter) render();
     return;
   }
@@ -86,7 +85,10 @@ export function syncScreen({ preferBattle = false } = {}) {
       return;
     }
     state.screen = target.screen;
-    if (target.libraryTab) state.libraryTab = target.libraryTab;
+    if (target.profileTab && state.authUser) {
+      syncLocation("menu", "");
+      openPlayerProfile(target.profileTab);
+    }
     if (target.flow) state.homeFlow = target.flow;
     return;
   }

@@ -58,7 +58,7 @@ class DragonBloodMountField(BattleFieldEffect):
         battle.heal(HealContext(source=mount, target=mount, amount=0.25,
                                 action_name="龙血乘骑自然回复"))
         if gained:
-            battle.log_public_event(f"{mount.name} 因龙血乘骑自然回魔 {gained:g}。", source=mount)
+            battle.log_public_event(f"{mount.name} 被乘骑时自然回魔 {gained:g}。", source=mount)
 
 
 class DragonBloodMountTrait(Trait):

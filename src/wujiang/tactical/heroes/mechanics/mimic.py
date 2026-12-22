@@ -16,6 +16,11 @@ from wujiang.tactical.heroes.common import (
 )
 
 class MimicSkill(Skill):
+    @property
+    def public_copy_discount(self):
+        # Subclasses use the same selection UI but replace the payment context.
+        return 3 if type(self).copying is MimicSkill.copying else 0
+
     ai_nonhostile_throttle_exempt = True
     requires_choice_replay_when_used = True
     ai_optional_choice_owned = True
@@ -103,6 +108,7 @@ class MimicSkill(Skill):
     def targets(self, battle: Battle, actor: HeroUnit) -> list[HeroUnit]:
         return [unit for unit in battle.all_units()
                 if not unit.is_summon and not unit.is_clone and battle.unit_can_be_selected(unit, actor=actor)[0]
+                and battle.skill_can_select_rider(actor, self, unit)
                 and battle.distance_between_units(actor, unit) <= 5
                 and any(self.copyable(skill) for skill in self.source_skills(unit))]
 
@@ -175,7 +181,7 @@ class MimicSkill(Skill):
             if key.startswith(("declared_", "_")) or key in {"resources_prepaid", "queued_resolution", "resolved_target_unit_id", "declaration_id"}:
                 inner.pop(key)
         inner.update(type="skill", unit_id=actor.unit_id, skill_code=code)
-        return source, copied, inner
+        return source, copied, battle.mounted_skill_payload(actor, copied, inner)
 
     def can_use(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any] | None = None) -> tuple[bool, str]:
         ok, reason = super().can_use(battle, actor, payload)
@@ -300,7 +306,8 @@ class MimicSkill(Skill):
                         ok, reason = copied.can_use(battle, actor, {})
                         data = copied.to_public_dict(battle)
                         preview = battle.filter_preview_targets(
-                            actor, copied.preview(battle, actor), ignore_stealth=copied.ignores_stealth_for_payload(battle, actor, {}),
+                            actor, battle.mounted_skill_preview(actor, copied, copied.preview(battle, actor)),
+                            ignore_stealth=copied.ignores_stealth_for_payload(battle, actor, {}),
                             replace_cells=copied.target_mode in {"ally", "enemy", "unit"},
                             require_line_targeting=copied.target_mode in {"ally", "enemy", "unit"} and copied.requires_direct_unit_target_line,
                             line_target_range=copied.direct_unit_target_range(battle, actor, {}))

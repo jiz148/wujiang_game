@@ -62,6 +62,19 @@ class GodDescendStatus(StatusEffect):
 
 
 class GodFormStatus(StatusEffect):
+    public_skill_block_reason = "神化期间不能使用位移技能。"
+
+    @property
+    def public_status_flags(self) -> tuple[str, ...]:
+        if self.owner is not None and self.owner.has_status("降临"):
+            return ()
+        return ("cannot_normal_move", "movement_skill_lock")
+
+    @property
+    def public_status_description(self) -> str:
+        form = "3×3，攻 8、守 8、范 4。本人回合开始回魔 1，可使用神化前击。"
+        return form + ("不能普通移动或使用位移技能。" if self.public_status_flags else "降临期间解除神化的移动限制。")
+
     def __init__(self, previous_footprint: list[tuple[int, int]]) -> None:
         super().__init__("神化", "3×3、攻8守8范4；不能移动或使用位移技能；自然回魔并可使用身前4×4。")
         self.previous_footprint = previous_footprint
@@ -96,7 +109,7 @@ class GodFormStatus(StatusEffect):
         if not actor.has_status("降临") and (
             skill.is_displacement_skill or skill.code == "shensu"
         ):
-            return True, "神化期间不能使用位移技能。"
+            return True, self.public_skill_block_reason
         return False, ""
 
     def on_removed(self, battle: Battle) -> None:
@@ -130,7 +143,7 @@ class GodFormSkill(Skill):
             return
         previous = list(actor.footprint_offsets)
         actor.set_footprint_offsets(GOD_FOOTPRINT)
-        actor.add_status(GodFormStatus(previous), source=actor)
+        actor.add_status(GodFormStatus(previous), source=actor, source_component=self)
         battle.log_public_event(f"{actor.name} 神化为3×3形态。", source=actor)
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
@@ -299,7 +312,7 @@ class GodDescendSkill(Skill):
         for status in list(actor.statuses):
             if isinstance(status, GodDescendStatus):
                 actor.remove_status(status, battle)
-        actor.add_status(GodDescendStatus(), source=actor)
+        actor.add_status(GodDescendStatus(), source=actor, source_component=self)
         battle.log_public_event(f"{actor.name} 降临，本轮速+4并可移动。", source=actor)
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,

@@ -268,13 +268,15 @@ class MultiplayerRoomTests(unittest.TestCase):
         with self.assertRaises(RoomError):
             room.set_turn_timeout(host_token, 90)
 
-    def test_skirmish_room_defaults_to_fifty_hero_turns(self) -> None:
+    def test_skirmish_room_defaults_to_thirty_full_rounds(self) -> None:
         room, _, host_token = self.registry.create_room("Alice")
-        self.assertEqual(room.hero_turn_limit, 50)
-        self.assertEqual(room.turn_limit_winner, 2)
+        self.assertEqual(room.round_limit, 30)
+        self.assertEqual(room.hero_turn_limit, 0)
+        self.assertIsNone(room.turn_limit_winner)
         payload = room.serialize_state(host_token)["room"]
-        self.assertEqual(payload["hero_turn_limit"], 50)
-        self.assertEqual(payload["turn_limit_winner"], 2)
+        self.assertEqual(payload["round_limit"], 30)
+        self.assertEqual(payload["hero_turn_limit"], 0)
+        self.assertIsNone(payload["turn_limit_winner"])
 
     def test_host_can_set_board_size_used_by_battle(self) -> None:
         room, _, host_token = self.registry.create_room("Alice")
@@ -445,6 +447,7 @@ class MultiplayerRoomTests(unittest.TestCase):
         room, _, host_token = self.registry.create_room("Alice")
         _, guest_token = room.join("Bob")
         room.set_seat_count(host_token, 4)
+        room.set_seat_team(host_token, 2, 2)
         room.set_seat_controller(host_token, 3, "ai")
         room.set_seat_controller(host_token, 4, "ai")
         room.set_seat_team(host_token, 3, 1)
@@ -478,6 +481,7 @@ class MultiplayerRoomTests(unittest.TestCase):
         room, _, host_token = self.registry.create_room("Alice", mode="random")
         room.join("Bob")
         room.set_seat_count(host_token, 4)
+        room.set_seat_team(host_token, 2, 2)
         room.set_seat_controller(host_token, 3, "ai")
         room.set_seat_controller(host_token, 4, "ai")
         room.set_seat_team(host_token, 3, 1)
@@ -893,6 +897,7 @@ class MultiplayerRoomTests(unittest.TestCase):
         room, _, host_token = self.registry.create_room("Alice")
         _, guest_token = room.join("Bob")
         room.set_seat_count(host_token, 4)
+        room.set_seat_team(host_token, 2, 2)
         room.set_seat_team(host_token, 3, 1)
         room.set_seat_controller(host_token, 4, "ai")
         _, ally_token = room.join("Charlie")

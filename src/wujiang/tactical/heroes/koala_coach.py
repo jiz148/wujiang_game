@@ -428,7 +428,7 @@ class KoalaZeroManaRecoveryTrait(Trait):
             return
         gained = owner.gain_mana(pending)
         if gained:
-            battle.log_public_event(f"{owner.name} 的零魔韧性在回合结束时回复{gained:g}魔。", source=owner)
+            battle.log_public_event(f"{owner.name} 因零魔时受伤，回合结束时回复{gained:g}魔。", source=owner)
 
     def to_public_dict(self, battle: Battle) -> dict[str, Any]:
         data = super().to_public_dict(battle)

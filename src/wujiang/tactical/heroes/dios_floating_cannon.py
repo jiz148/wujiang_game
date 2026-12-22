@@ -226,6 +226,7 @@ class DiosCannonTrackerTrait(Trait):
 
 
 class DiosFloatingCannonsSkill(Skill):
+    public_summon_type = DiosFloatingCannon
     ai_payload_value_owned = True
 
     def __init__(self) -> None:

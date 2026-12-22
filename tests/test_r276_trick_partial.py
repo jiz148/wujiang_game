@@ -1,5 +1,8 @@
 """R276 forced-skill declaration and victim-chosen direction."""
 
+import json
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -39,6 +42,55 @@ class R276TrickPartial(unittest.TestCase):
             else:
                 battle.advance_followup_actions()
         raise AssertionError("Forced-skill chain did not settle")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for player controls")
+    def test_player_can_confirm_water_ninja_and_reselect_another_victim(self):
+        battle = create_battle("excel_r276", ["excel_r352", "excel_r289"])
+        actor = next(iter(battle.player_units(1)))
+        enemy = {unit.hero_code: unit for unit in battle.player_units(2)}
+        ninja, other = enemy["excel_r352"], enemy["excel_r289"]
+        actor.position, ninja.position, other.position = Position(3, 3), Position(3, 2), Position(4, 3)
+        battle.configure_turn_order([actor.unit_id, ninja.unit_id, other.unit_id])
+        battle.start_current_turn()
+        action = next(item for item in battle.action_snapshot_for(actor)["actions"]
+                      if item["code"] == "goblin_trick")
+        script = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {state} from './static/core/state.js';
+import {canCompleteTargetSelection, optionEntries, stagedOptionCode, stagedOptionTargetId,
+  setStagedOptionCode, setStagedOptionTargetId} from './static/tactical/targeting.js';
+const [actor, ninja, other, action] = JSON.parse(readFileSync(0, 'utf8'));
+state.screen = 'battle';
+state.room = {viewer_player_id:1};
+state.battle = {units:[{id:actor, player_id:1}], active_units:[{unit_id:actor, actions:{actions:[action]}}]};
+state.selectedUnitId = actor;
+state.selectedActionCode = action.code;
+assert.equal(canCompleteTargetSelection(), false);
+setStagedOptionTargetId(ninja);
+assert.deepEqual(optionEntries(action).map(entry => entry.label), ['神速']);
+assert.equal(canCompleteTargetSelection(), true);
+const payload = {type:'skill', unit_id:actor, skill_code:action.code,
+  target_unit_id:stagedOptionTargetId(), option_code:stagedOptionCode()};
+setStagedOptionTargetId(other);
+assert.ok(optionEntries(action).length > 1);
+assert.equal(stagedOptionCode(), '');
+assert.equal(canCompleteTargetSelection(), false);
+setStagedOptionCode(payload.option_code);
+assert.equal(canCompleteTargetSelection(), false);
+setStagedOptionCode(optionEntries(action)[0].code);
+assert.equal(canCompleteTargetSelection(), true);
+process.stdout.write(JSON.stringify(payload));
+"""
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", script], cwd=Path(__file__).resolve().parents[1],
+            input=json.dumps([actor.unit_id, ninja.unit_id, other.unit_id, action]),
+            capture_output=True, encoding="utf-8", timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        battle.perform_action(json.loads(result.stdout))
+        self.settle(battle)
+        self.assertEqual(ninja.get_skill("shensu").uses_this_battle, 1)
 
     def test_exact_public_skill_preview_and_forced_paid_cost(self):
         battle, actor, victim = self.board()

@@ -290,6 +290,7 @@ class TradedFishLifetime(Trait):
 
 
 class TradedFish(AbstractHero):
+    public_trait_text = "每回合攻击2次，4本人轮结束时消散。"
     hero_code = "dimension_thief_fish"
     hero_name = "鱼"
     role = "召唤物"

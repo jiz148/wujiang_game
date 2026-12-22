@@ -26,6 +26,8 @@ def _rng(battle: Battle) -> random.Random:
 @readonly_query_methods('modify_attack_actions_per_turn', 'modify_normal_move_actions_per_turn',
     'modify_normal_move_distance', 'modify_targeting_range',position_independent=('modify_targeting_range',))
 class EquipmentStatus(StatusEffect):
+    public_source_kind = "equipment"
+
     def __init__(self, code: str, attributes: str, effect: str) -> None:
         super().__init__(f"装备·{code}", f"{attributes}；{effect}")
         self.code = code
@@ -137,9 +139,9 @@ class EquipmentStatus(StatusEffect):
             owner.ignore_units_while_moving = owner.has_flying
         if self.code == "裁决大剑" and self.owner_turns % 5 == 1:
             owner.add_status(FlagStatus("裁决大剑·魔免", "magic_immunity",
-                                        duration=1, tick_scope="owner_turn_end"))
+                                        duration=1, tick_scope="owner_turn_end"), source_component=self)
         if self.code == "幽灵盾" and self.owner_turns == 1:
-            owner.add_status(InvincibleUntilActionStatus())
+            owner.add_status(InvincibleUntilActionStatus(), source_component=self)
         if self.code == "机械头盔" and self.owner_turns % 5 == 1 and owner.position is not None:
             for target in list(battle.all_units()):
                 if target.player_id == owner.player_id or target.position is None or not target.alive:
@@ -150,7 +152,7 @@ class EquipmentStatus(StatusEffect):
                 while target.total_shields() > 0:
                     target.consume_one_shield()
                 target.add_status(FlagStatus("机械头盔·禁足", "cannot_move",
-                                             duration=2, tick_scope="owner_turn_end"))
+                                             duration=2, tick_scope="owner_turn_end"), source_component=self)
 
     def on_any_turn_end(self, battle: Battle, ended_player_id: int) -> None:
         if self.code not in {"永火熔岩", "嗜血大剑"} or self.owner is None:

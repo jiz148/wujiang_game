@@ -170,7 +170,7 @@ class MercuryFormSwitchSkill(Skill):
     def _form_trait(actor: Unit) -> MercuryFormTrait:
         trait = next((trait for trait in actor.traits if isinstance(trait, MercuryFormTrait)), None)
         if trait is None:
-            raise ActionError("当前单位缺少水银形态互斥特性。")
+            raise ActionError("当前单位缺少切换形态所需的特性。")
         return trait
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -299,6 +299,15 @@ class MercuryFriendlyDamageImmunity(Trait):
             ctx.raw_damage = 0
 
 
+def create_mercury_body(source: Unit) -> Unit:
+    """Keep the operator, but give the independent hero its own identity and turns."""
+    from wujiang.tactical.heroes.registry import create_hero
+
+    body = create_hero("excel_r281", source.player_id)
+    body.owner_seat_id = getattr(source, "owner_seat_id", None)
+    return body
+
+
 class MercuryDivisionTrait(Trait):
     """A destroyed body becomes two fresh independent same-name heroes."""
 
@@ -310,9 +319,7 @@ class MercuryDivisionTrait(Trait):
 
     @staticmethod
     def successor(original: Unit) -> Unit:
-        from wujiang.tactical.heroes.registry import create_hero
-
-        child = create_hero("excel_r281", original.player_id)
+        child = create_mercury_body(original)
         for stat in ("attack", "defense", "speed", "attack_range", "mana"):
             setattr(child.base_stats, stat,
                     max(1.0, float(getattr(original.base_stats, stat)) - 1.0))
@@ -323,7 +330,7 @@ class MercuryDivisionTrait(Trait):
     def landings(battle: Battle, child: Unit, origin: Position) -> list[Position]:
         return sorted((cell for dx in (-1, 0, 1) for dy in (-1, 0, 1)
                        if (dx or dy) and battle.in_bounds(cell := origin.offset(dx, dy))
-                       and battle.can_place_unit(child, cell, mover=child)),
+                       and battle.can_place_unit(child, cell, mover=child, summoning=True)),
                       key=lambda cell: (cell.y, cell.x))
 
     def on_unit_destroyed(self, battle: Battle, destroyed_unit: Unit) -> None:
@@ -339,7 +346,7 @@ class MercuryDivisionTrait(Trait):
         if origin is None:
             return
         first = self.successor(destroyed_unit)
-        if not battle.can_place_unit(first, origin, mover=first):
+        if not battle.can_place_unit(first, origin, mover=first, summoning=True):
             return
         battle.summon_unit(first, origin)
         second = self.successor(destroyed_unit)
@@ -356,7 +363,7 @@ class MercuryDivisionTrait(Trait):
                 choice = options[0]
             x, y = (int(part) for part in choice.split(",", 1))
             landing = Position(x, y)
-            if battle.can_place_unit(second, landing, mover=second):
+            if battle.can_place_unit(second, landing, mover=second, summoning=True):
                 battle.summon_unit(second, landing)
                 successors.append(second.unit_id)
         battle.replace_hero_turn_slots([destroyed_unit.unit_id], successors)

@@ -11,7 +11,7 @@ from wujiang.tactical.engine.core import (
 from wujiang.tactical.heroes.base import AbstractHero, build_unit_id
 from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.element_hunter import SummonLifetimeStatus
-from wujiang.tactical.heroes.mechanics.clone_split import maybe_swap_new_clones
+from wujiang.tactical.heroes.mechanics.clone_split import link_clone_health
 from wujiang.tactical.prediction import direct_scoring
 
 
@@ -405,6 +405,7 @@ class YokaiTransformStatus(StatusEffect):
 
 
 class YokaiReplica(AbstractHero):
+    is_unit_copy = True
     hero_code = "yokai_replica"
     sync_health_with_source = True
 
@@ -431,7 +432,7 @@ class YokaiReplica(AbstractHero):
         self._copied_traits = [_copy_component(trait) for trait in source.traits]
         super().__init__(source.player_id,
                          unit_id=("yokai-replica-probe" if probe else build_unit_id("yokai_replica")),
-                         is_summon=True, is_clone=True)
+                         is_summon=True)
         self.current_hp = source.current_hp
         self.current_mana = source.current_mana
         self.mana_points = source.mana_points
@@ -442,15 +443,6 @@ class YokaiReplica(AbstractHero):
 
     def build_traits(self) -> list[Trait]:
         return self._copied_traits
-
-    def has_independent_clone_actions(self, battle: Battle) -> bool:
-        return True
-
-    def clone_dissolves_from_skill_effect(self) -> bool:
-        return False
-
-    def clone_dissolves_on_damage(self, ctx: DamageContext) -> bool:
-        return False
 
     @property
     def current_mana(self) -> float:
@@ -533,13 +525,12 @@ class YokaiTransformSkill(Skill):
         copy_unit = YokaiReplica(actor)
         battle.summon_unit(copy_unit, cell, summoner=actor)
         copy_unit.turn_ready = True
-        swapped = maybe_swap_new_clones(battle, actor, [copy_unit])
+        link_clone_health(battle, actor, copy_unit)
         status = actor.get_status("秘术。化")
         if isinstance(status, YokaiTransformStatus):
             status.copy_id = copy_unit.unit_id
         _sync_copy_skill_uses(battle, actor)
-        battle.log_public_event(f"{actor.name} 化身，复制体出现在 ({cell.x},{cell.y})"
-                                + ("，并与己方同名分身换位。" if swapped else "。"),
+        battle.log_public_event(f"{actor.name} 化身，复制体出现在 ({cell.x},{cell.y})。",
                                 source=actor, target=copy_unit)
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
@@ -611,6 +602,11 @@ class YokaiGhost(AbstractHero):
 
 
 class YokaiNightParadeSkill(Skill):
+    public_summon_type = YokaiGhost
+
+    def public_summon_overrides(self, actor):
+        return {"stats": {**actor["stats"], "mana": 0}, "trait_text": "厉鬼映照，除魔固定为0外，能力值始终跟随召唤者。"}
+
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     ai_optional_choice_owned = True

@@ -91,6 +91,7 @@ def _resolve_sword_piercing(battle: Battle, actor: Unit, queued: QueuedAction) -
 
 
 class SkeletonEvilSwordSkill(Skill):
+    public_option_text = "{choice}。敌方削弱持续至下个本人轮末，自身增益保留到被破坏。"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
@@ -145,7 +146,7 @@ class SkeletonEvilSwordSkill(Skill):
                 "target_unit_ids": [target.unit_id for target in targets],
                 "secondary_cells": [], "requires_target": True,
                 "selection": {"mode": "option", "requires_unit": True,
-                              "prompt": "先选削弱能力与自身成长，再点目标。",
+                              "prompt": "先点击目标，再选择削弱的能力与自身成长。",
                               "options_by_target": {target.unit_id: [
                                   {"code": code, "label": label}
                                   for code, label in self.options(target)] for target in targets}}}

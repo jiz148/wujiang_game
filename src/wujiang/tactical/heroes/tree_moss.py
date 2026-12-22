@@ -128,6 +128,10 @@ def _tree_trait(actor: Unit) -> WorldTreeTrait | None:
 
 
 class WorldTreeSkill(Skill):
+    @property
+    def public_summon_type(self):
+        return WorldTreeSummon
+
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

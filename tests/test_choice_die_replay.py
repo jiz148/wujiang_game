@@ -97,7 +97,9 @@ class ChoiceDieReplayTests(unittest.TestCase):
         self.battle.start_battle()
         victim.current_mana = self.target.current_mana = 0
         hp = victim.current_hp
-        random.seed(1)
+        # The reaction window draws first. The following hit must trigger
+        # Qreener's one-in-three escape so we can test resuming that choice.
+        random.seed(4)
         self.battle.perform_action({"type": "attack", "unit_id": self.spear.unit_id,
                                     "target_unit_id": victim.unit_id})
         while self.battle.pending_chain and not self.battle.pending_damage_choice:

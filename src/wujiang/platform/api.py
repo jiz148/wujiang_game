@@ -91,6 +91,19 @@ def get_analytics_strategy(ctx: RequestContext) -> None:
     return
 
 
+@get("/api/friends")
+@post("/api/friends")
+def friends(ctx: RequestContext) -> None:
+    try:
+        user = authenticated_user_from_request(ctx.handler, payload=ctx.payload, query=ctx.query)
+        command = ctx.payload if ctx.method == "POST" else None
+        result = runtime.AUTH_STORE.friends(user.user_id, command=command)
+    except AuthError as exc:
+        auth_error_response(ctx.handler, exc)
+        return
+    json_response(ctx.handler, HTTPStatus.OK, result)
+
+
 @get("/api/settings")
 def get_settings(ctx: RequestContext) -> None:
     handler = ctx.handler

@@ -58,19 +58,19 @@ class HondaChargeRules(MirrorCommonAudit):
         self.assertTrue(owner.has_flying)
         self.play(board, self.charge(owner))
         self.assertEqual(owner.position, Position(7, 5))
-        self.assertEqual((magic_immune.current_hp, physical_immune.current_hp, ally.current_hp), (8, 10, 9))
+        self.assertEqual((magic_immune.current_hp, physical_immune.current_hp, ally.current_hp), (9.5, 10, 9.5))
         self.assertEqual((owner.attacks_used, owner.normal_move_actions_used, owner.current_mana), (0, 0, 0))
         skill = owner.get_skill('sengoku_charge')
         self.assertEqual(skill.uses_this_turn, 1)
         back = self.skill(owner, skill.code, direction={'dx': -1, 'dy': 0})
         with self.assertRaises(ActionError):
             board.perform_action(back)
-        self.evidence(final_anchor=owner.position.to_dict(), enemy_basic_hits=4, friendly_basic_hits=2,
-                      ordinary_immune_unchanged=True, spell_immune_lost_hp=2, ordinary_action_slots_spent=0)
+        self.evidence(final_anchor=owner.position.to_dict(), enemy_basic_hits=1, friendly_basic_hits=1,
+                      ordinary_immune_unchanged=True, spell_immune_lost_hp=0.5, ordinary_action_slots_spent=0)
         self.advance(board, owner)
         self.assertEqual(skill.uses_this_turn, 0)
         self.play(board, back)
-        self.assertEqual((owner.position, skill.uses_this_turn), (Position(3, 5), 1))
+        self.assertEqual((owner.position, skill.uses_this_turn, magic_immune.current_hp), (Position(3, 5), 1, 9))
 
     def real_evasion_into_next_step_stops_previously_open_four_step_charge(self):
         owner, evader, other, spare = (create_hero(code, side) for code, side in (
@@ -147,7 +147,7 @@ class HondaChargeRules(MirrorCommonAudit):
                       new_occupant_actual_position=replacement.position.to_dict(),
                       new_occupant_actual_hp=replacement.current_hp, owner_final=owner.position.to_dict())
         self.assertEqual((evader.position, replacement.position), (Position(6, 3), Position(6, 4)))
-        self.assertEqual((evader.current_hp, replacement.current_hp, owner.position), (10, 8, Position(7, 5)))
+        self.assertEqual((evader.current_hp, replacement.current_hp, owner.position), (10, 9.5, Position(7, 5)))
 
     def sideways_knockback_between_real_charge_attacks_stops_the_original_line(self):
         owner, reactor, off_line = (create_hero(code, side) for code, side in (

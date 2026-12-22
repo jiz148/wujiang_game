@@ -278,6 +278,7 @@ class PhoenixGargoyleMana(Trait):
 
 
 class PhoenixGargoyle(AbstractHero):
+    public_trait_text = "周围邻格的己方单位在其进攻回合结束时回复1魔。"
     hero_code = "phoenix_gargoyle"
     hero_name = "石像鬼"
     role = "召唤物"
@@ -298,6 +299,7 @@ class PhoenixGargoyle(AbstractHero):
 
 
 class PhoenixGargoyleSkill(Skill):
+    public_summon_type = PhoenixGargoyle
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

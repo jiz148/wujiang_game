@@ -77,16 +77,16 @@ class MirrorReactionAudit(GreatGodChoices):
         observer = DamageOrder()
         battle.add_field_effect(observer)
         control = self.reaction(silver, cells=outgoing)
+        wrapper = silver.get_skill('mirror_reaction')
+        _, _, copied = wrapper.declared_copy(battle, silver, battle.pending_chain.queued_action, control)
+        self.assertEqual((copied.actor_id, copied.speed, copied.payload['skill_code']), (silver.unit_id, 2, code))
+        self.assertEqual(copied.target_unit_ids, [recipient.unit_id])
+        self.assertFalse(recipient.get_skill('light_wall').can_react_to(battle, recipient, copied)[0])
+        self.assertEqual((silver.current_hp, caster.current_hp, recipient.current_hp), (5, 5, 5))
         battle.perform_action(control)
         while battle.pending_chain is not None and battle.pending_chain.queued_action.actor_id == caster.unit_id:
             battle.perform_action({'type': 'chain_skip'})
-        self.assertIsNotNone(battle.pending_chain)
-        copied = battle.pending_chain.queued_action
-        self.assertEqual((copied.actor_id, copied.payload.get('mirror_skill_code')), (silver.unit_id, code))
-        self.assertEqual(copied.target_unit_ids, [recipient.unit_id])
-        self.assertEqual(battle.pending_chain.current_unit_id(), recipient.unit_id)
-        self.assertIn('light_wall', self.option_codes(battle, recipient))
-        self.assertEqual((silver.current_hp, caster.current_hp, recipient.current_hp), (5, 5, 5))
+        self.assertIsNone(battle.pending_chain)
         self.assertEqual((silver.current_mana, caster.current_mana, recipient.current_mana), (2, 0, 3))
         self.settle(battle)
         self.assertEqual(observer.entries, [(silver.unit_id, recipient.unit_id, 1),
@@ -96,7 +96,7 @@ class MirrorReactionAudit(GreatGodChoices):
         self.assertEqual(uses, (1, 1, 1, 0))
         self.assertEqual((silver.current_hp, caster.current_hp, recipient.current_hp), (4.75, 5, 4))
         atomic_json(Path('outcome.json'), dict(original=original, manual=control, damage_order=observer.entries,
-                    new_reactor=recipient.unit_id, mana=[silver.current_mana, caster.current_mana, recipient.current_mana],
+                    new_target=recipient.unit_id, copy_speed=copied.speed, mana=[silver.current_mana, caster.current_mana, recipient.current_mana],
                     health=[silver.current_hp, caster.current_hp, recipient.current_hp], uses=uses))
 
     def standard_prefers_mirror_to_break_lethal_incoming(self):

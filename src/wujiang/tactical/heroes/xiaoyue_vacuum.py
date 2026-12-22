@@ -17,6 +17,12 @@ from wujiang.tactical.heroes.mechanics.next_five_effects import remote_rectangle
 class XiaoyueReleaseSkill(MimicSkill):
     """Use the normal copied-skill player flow with a free-mana payment policy."""
 
+    public_copy_no_mana = True
+
+    @property
+    def public_duration(self):
+        return f"储存至第 {self.owner_turn_ends_left} 次本人轮末" if self.owner_turn_ends_left else ""
+
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     excluded_codes = MimicSkill.excluded_codes | {"xiaoyue_vacuum", "xiaoyue_release"}

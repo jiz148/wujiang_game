@@ -18,6 +18,8 @@ from wujiang.tactical.engine.core import StatusEffect
 from wujiang.tactical.engine.core import Trait
 from wujiang.tactical.engine.core import Unit
 from wujiang.tactical.heroes.base import AbstractHero
+from wujiang.tactical.heroes.mechanics.knight_mount import mount_cooldown_turns, owned_mount, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
 from wujiang.tactical.heroes.mechanics.simulated_effect_ai import SimulatedEffectDeltaScoring
 from wujiang.tactical.heroes.common import FlagStatus
@@ -42,16 +44,7 @@ from wujiang.tactical.heroes.mechanics.status_replacement import replace_status_
 
 
 def alive_owned_dragon_mount(battle: Battle, rider: HeroUnit) -> Optional["DragonMountSummon"]:
-    for unit in battle.all_units():
-        if (
-            isinstance(unit, DragonMountSummon)
-            and unit.mount_owner_id == rider.unit_id
-            and unit.alive
-            and not unit.banished
-            and unit.position is not None
-        ):
-            return unit
-    return None
+    return owned_mount(battle, rider, DragonMountSummon.hero_code)
 
 
 def replace_source_status(battle: Battle, target: HeroUnit, status: StatusEffect, source_unit_id: str) -> None:
@@ -233,12 +226,12 @@ class DragonSmokeFieldEffect(BattleFieldEffect):
 class DragonRideableMountTrait(RideableMountTrait):
     def on_owner_removed(self, battle: Battle) -> None:
         owner = self.owner
-        if owner is None or not owner.mount_owner_id:
+        if owner is None or owner.alive:
             return
-        rider = battle.units.get(owner.mount_owner_id)
+        rider = battle.units.get(owner.summoner_id or owner.mount_owner_id)
         if not isinstance(rider, HeroUnit) or not rider.alive:
             return
-        duration = 2 if battle.unit_belongs_to_current_turn(rider) else 1
+        duration = mount_cooldown_turns(battle, rider)
         replace_status_by_name(battle, rider, DragonMountCooldownStatus(duration))
 
 
@@ -387,19 +380,8 @@ class DragonMountedStartTrait(Trait):
         super().__init__("骑士开场坐骑", "出场时已经召唤出自己的龙，并且已经处于乘骑状态。")
 
     def on_enter_battle(self, battle: Battle) -> None:
-        owner = self.owner
-        if not isinstance(owner, HeroUnit) or owner.position is None:
-            return
-        if alive_owned_dragon_mount(battle, owner) is not None:
-            return
-        mount = DragonMountSummon(owner.player_id)
-        mount.summoner_id = owner.unit_id
-        mount.mount_owner_id = owner.unit_id
-        mount.is_mount = True
-        mount.can_act_on_entry_turn = True
-        mount.turn_ready = True
-        battle.add_unit(mount, owner.position)
-        battle.set_mounted_state(owner, mount)
+        if self.owner is not None:
+            start_mounted(battle, self.owner, DragonMountSummon(self.owner.player_id))
 
 
 class DragonRiderTurnTrait(Trait):
@@ -448,7 +430,10 @@ class DragonRiderTurnTrait(Trait):
         self.cleanup_source_effects(battle)
 
 
-class DragonSummonSkill(Skill):
+class DragonSummonSkill(KnightRecallSkill):
+    mount_type = DragonMountSummon
+    cooldown_name = "召龙冷却"
+
     def __init__(self) -> None:
         super().__init__(
             "summon_dragon",
@@ -457,43 +442,9 @@ class DragonSummonSkill(Skill):
             target_mode="self",
         )
 
-    def can_use(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if alive_owned_dragon_mount(battle, actor) is not None:
-            return False, "场上已经有自己的龙。"
-        if actor.has_status("召龙冷却"):
-            return False, "召龙仍在冷却中。"
-        if actor.position is None:
-            return False, "当前不在战场上。"
-        test_mount = DragonMountSummon(actor.player_id)
-        test_mount.mount_owner_id = actor.unit_id
-        test_mount.is_mount = True
-        if not battle.can_place_unit(test_mount, actor.position, ignore=test_mount, mover=test_mount):
-            return False, "当前位置无法召唤龙。"
-        return True, ""
-
-    def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionError("当前不在战场上。")
-        mount = DragonMountSummon(actor.player_id)
-        mount.summoner_id = actor.unit_id
-        mount.mount_owner_id = actor.unit_id
-        mount.is_mount = True
-        battle.summon_unit(mount, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, mount)
-
-    def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
-        return {
-            "cells": [actor.position.to_dict()] if actor.position else [],
-            "target_unit_ids": [actor.unit_id],
-            "secondary_cells": [],
-            "requires_target": False,
-        }
-
 
 class DragonSlashSkill(SimulatedEffectDeltaScoring, DeclaredAreaSkillMixin, Skill):
+    pulls_mount = True
     is_displacement_skill = True
 
     def moves_owner_on_use(self, battle: Battle, actor: Unit,
@@ -598,25 +549,19 @@ class DragonSlashSkill(SimulatedEffectDeltaScoring, DeclaredAreaSkillMixin, Skil
                 target=target,
             )
         replace_source_status(battle, target, DragonSlashSlowStatus(actor.unit_id), actor.unit_id)
-        target_cells = battle.unit_cells(target)
-        source_cells = battle.unit_cells(source)
-        try_cells = [cell for cell in cells if any(cell.distance_to(source_cell) <= 1 for source_cell in source_cells)]
-        for destination in try_cells:
-            if any(destination == occupied for occupied in target_cells):
-                battle.log(f"{target.name} 已经在 {source.name} 周围。")
-                return
-            if battle.can_place_unit(target, destination, ignore=target):
-                battle.move_unit(
-                    target,
-                    destination,
-                    via_skill=True,
-                    forced=True,
-                    max_distance=battle.width + battle.height,
-                    tags={"dragon_slash", "chain_pull"},
-                )
-                battle.log(f"{actor.name} 用龙斩链条将 {target.name} 拉到身边。")
-                return
-        battle.log(f"{actor.name} 的龙斩链条击中了 {target.name}，但没有合法落点。")
+        destination = battle.chain_pull_destination(source, target, cells)
+        if destination is None:
+            battle.log(f"{actor.name} 的龙斩链条击中了 {target.name}，但无法继续拉近。")
+            return
+        try:
+            moved = battle.move_unit(target, destination, via_skill=True, forced=True,
+                                     straight_only=True, max_distance=len(cells),
+                                     tags={"dragon_slash", "chain_pull"})
+        except ActionError as exc:
+            battle.log(str(exc))
+            return
+        if not moved.cancelled:
+            battle.log(f"{actor.name} 用龙斩链条拉近了 {target.name}。")
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.chosen_line(battle, actor, payload)

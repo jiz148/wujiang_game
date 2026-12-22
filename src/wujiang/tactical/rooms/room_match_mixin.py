@@ -71,6 +71,13 @@ class RoomMatchMixin:
                 if self._team_quota_sum(team_id) != self.random_roster_size:
                     return f"{team_name(team_id)}的随机武将配额之和必须等于 n = {self.random_roster_size}。"
             return None
+        if self.mode == "classic" and self.classic_team_size:
+            _, quotas = self._classic_allocation()
+            for seat in self.seats.values():
+                excess = seat.hero_total_count - quotas[seat.player_id]
+                if excess > 0:
+                    return (f"{team_name(seat.team_id)}席位 {seat.player_id} 已选 {seat.hero_total_count} 名，"
+                            f"名额为 {quotas[seat.player_id]} 名。请移除 {excess} 名武将或调整人数。")
         for team_id in teams:
             if sum(seat.hero_total_count for seat in self._team_seats(team_id)) <= 0:
                 return f"{team_name(team_id)}还没有配置任何武将。"
@@ -80,6 +87,21 @@ class RoomMatchMixin:
     def _legacy_start_blocker(self) -> Optional[str]:
         return self._configuration_blocker()
 
+
+    def _match_limits(self) -> dict[str, Optional[int]]:
+        from wujiang.tactical.rooms.launch import infer_launch_source
+        from wujiang.tactical.rooms.multiplayer import SKIRMISH_HERO_TURN_LIMIT
+
+        if self.battle is not None:
+            return {"round_limit": getattr(self.battle, "round_limit", 0),
+                    "hero_turn_limit": getattr(self.battle, "turn_timeout_limit", 0),
+                    "turn_limit_winner": getattr(self.battle, "turn_timeout_winner", None) or None}
+        if (self.mode in ("classic", "random", "bp") and self.round_limit and not self.hero_turn_limit
+                and infer_launch_source(self) in ("skirmish", "quick_ai")
+                and self.experience_kind not in ("campaign", "strategy_campaign", "tutorial")):
+            return {"round_limit": self.round_limit, "hero_turn_limit": 0, "turn_limit_winner": None}
+        return {"round_limit": 0, "hero_turn_limit": self.hero_turn_limit or SKIRMISH_HERO_TURN_LIMIT,
+                "turn_limit_winner": self._effective_turn_limit_winner()}
 
     def _effective_turn_limit_winner(self) -> Optional[int]:
         from wujiang.tactical.rooms.multiplayer import TEAM_IDS
@@ -101,7 +123,6 @@ class RoomMatchMixin:
             DEFAULT_SIMULATION_SPEED,
             ReplayRecorder,
             RoomError,
-            SKIRMISH_HERO_TURN_LIMIT,
             create_room_battle,
             time,
         )
@@ -148,6 +169,7 @@ class RoomMatchMixin:
                 for seat in self.seats.values():
                     seat.replace_roster(assignments[seat.team_id].get(seat.player_id, []))
             entries = {team: self._battle_entries_for_team(team) for team in self._team_ids()}
+            limits = self._match_limits()
             self.match_number += 1
             self.current_match_id = f"{self.room_id}-{self.match_number}"
             try:
@@ -156,8 +178,8 @@ class RoomMatchMixin:
                     mode=self.mode,
                     board_width=int(getattr(self, "board_width", DEFAULT_BOARD_WIDTH) or DEFAULT_BOARD_WIDTH),
                     board_height=int(getattr(self, "board_height", DEFAULT_BOARD_HEIGHT) or DEFAULT_BOARD_HEIGHT),
-                    turn_timeout_limit=int(getattr(self, "hero_turn_limit", 0) or SKIRMISH_HERO_TURN_LIMIT),
-                    turn_timeout_winner=self._effective_turn_limit_winner(),
+                    turn_timeout_limit=limits["hero_turn_limit"] or None,
+                    turn_timeout_winner=limits["turn_limit_winner"],
                     special_mode_codes=self.bp_special_modes if self.mode == "bp" else (),
                 )
             except (ActionError, ValueError) as exc:
@@ -201,7 +223,9 @@ class RoomMatchMixin:
             self._bind_replay_checkpoint()
             self._record_replay_step("battle_start")
             self._sync_army_ai_players()
-            self._advance_simulation_due(force_steps=1)
+            # Lessons and practice place their pieces before any opponent acts.
+            if self.experience_kind not in ("tutorial", "practice"):
+                self._advance_simulation_due(force_steps=1)
             self._sync_turn_timer()
             self.touch()
 
@@ -255,6 +279,9 @@ class RoomMatchMixin:
             self.touch()
 
 
+    def battle_input_version(self) -> str:
+        return f"{self.current_match_id}:{self.last_action_id}"
+
     def perform_action(self, token: str, payload: dict[str, Any]) -> None:
         from wujiang.tactical.rooms.multiplayer import (
             ActionError,
@@ -263,10 +290,19 @@ class RoomMatchMixin:
         )
         with self._lock:
             seat = self.require_seat(token)
+            if self.experience_kind == "practice":
+                from .tutorial_practice import practice_seat
+                seat = practice_seat(self, seat)
             if bool(getattr(seat, "ai_takeover", False)):
                 raise RoomError("当前已交给 AI 接管，请先停止接管再操作。")
             if self.battle is None:
                 raise RoomError("当前房间还没有开始对局。")
+            # The original request may still arrive after a timeout. Check and
+            # consume this version inside the same room lock as the action.
+            if "_input_version" in payload:
+                payload = dict(payload)
+                if payload.pop("_input_version") != self.battle_input_version():
+                    raise RoomError("战局已更新，本次操作未重复执行。")
             current_player = self.current_input_player_id()
             instant_override = self.allows_instant_action_override(seat, payload)
             if current_player != seat.team_id and not instant_override:
@@ -290,7 +326,8 @@ class RoomMatchMixin:
                     raise RoomError("不能操作队友的单位。")
             tutorial_response_recovery = (
                 copy.deepcopy(self.battle)
-                if self.tutorial_state is not None and self.tutorial_state["step_id"] == "chain_response"
+                if self.tutorial_state is not None and not self.tutorial_state.get("lesson_id")
+                and self.tutorial_state["step_id"] == "chain_response"
                 else None
             )
             try:
@@ -309,7 +346,8 @@ class RoomMatchMixin:
                 self.tutorial_checkpoint = tutorial_response_recovery
             if self.battle is not None and self.battle.winner is None:
                 if self.tutorial_state is not None:
-                    self._resolve_ai_until_human_input()
+                    if not self.tutorial_state.get("lesson_id"):
+                        self._resolve_ai_until_human_input()
                 else:
                     self._advance_simulation_due(force_steps=1)
             self.status = "finished" if self.battle and self.battle.winner is not None else "battle"
@@ -359,6 +397,8 @@ class RoomMatchMixin:
 
 
     def _can_surrender(self, seat: PlayerSeat | None) -> bool:
+        if self.experience_kind in ("tutorial", "practice"):
+            return False
         if seat is None or self.status != "battle" or self.battle is None or self.battle.winner is not None:
             return False
         return len(self._team_ids()) == 2 or seat.team_id in self.battle.living_teams()

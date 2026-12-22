@@ -2,7 +2,7 @@
 
 from wujiang.tactical.heroes.giant_knight_r236 import AncientMagnitudeSkill
 from wujiang.tactical.heroes.giant_knight_completion import (
-    GiantFourCellAttack, GiantRetributionTrait, GiantRockHorseSkill,
+    GiantFourCellAttack, GiantRockHorseSkill, GiantUltimateResetTrait,
     MountainAxe, MountainCollapseSlash, SuperLargePierceSkill,
 )
 from wujiang.tactical.heroes.hero_kit import FragmentMappedHeroKit, register_hero_kit
@@ -20,7 +20,7 @@ def install(r) -> None:
         },
         traits={
             "攻击4格": GiantFourCellAttack,
-            "此单位和此单位乘骑的召唤物每次受到技能或普攻伤害后都有一半几率将伤害返回给给予伤害的单位，并重置大招": GiantRetributionTrait,
+            "此单位和此单位乘骑的召唤物每次受到技能或普攻伤害后都有一半几率重置大招": GiantUltimateResetTrait,
         },
         attributes={"footprint_width": 2, "footprint_height": 2,
                     "entry_footprint_width": 2, "entry_footprint_height": 3},

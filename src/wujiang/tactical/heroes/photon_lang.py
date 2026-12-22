@@ -191,9 +191,8 @@ class PhotonSanctuarySkill(Skill):
 
     @staticmethod
     def allies(battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.all_units()
-                if unit is not actor and unit.alive and not unit.banished
-                and unit.position is not None and unit.player_id == actor.player_id]
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id), ignore=actor)
+                if not unit.banished and unit.position is not None]
 
     @staticmethod
     def landings(battle: Battle, actor: Unit, ally: Unit) -> list[Position]:

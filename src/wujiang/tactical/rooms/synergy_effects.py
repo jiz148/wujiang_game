@@ -148,7 +148,8 @@ class LittleDemonArmorBreak(Trait):
             if ctx.cancelled or target is actor or not target.alive or target.stat("defense") <= 1:
                 continue
             target.add_status(StatModifierStatus("小魔破守", defense_delta=-1,
-                                                  description="被小魔攻击，守-1，到1。"), source=actor)
+                                                  description="被小魔攻击，守-1，到1。"),
+                              source=actor, source_component=self)
 
 
 class SynergyLittleDemon(AbstractHero):
@@ -204,6 +205,9 @@ class SynergyMechaTurret(AbstractHero):
 class SynergyStatus(StatusEffect):
     """One active tag applied to every body in its stated effect scope."""
 
+    public_source_kind = "synergy"
+    # Older spectator checkpoints predate the optional granted skill.
+    pierce: SynergyPierceSkill | None = None
     GLOBAL = {("role", "勇者"), ("role", "贤者"), ("attribute", "光")}
     STAT_BONUSES = {("role", "刺客"), ("role", "弓箭"), ("role", "骑士")}
 
@@ -360,7 +364,7 @@ class SynergyStatus(StatusEffect):
                 self.extra_moves += 1
             elif self.key == "鱼人" and _roll(battle, _chance(self.tier), "鱼人羁绊飞跃", self.sponsor_side):
                 if not any(isinstance(status, SynergyLeapGrant) for status in owner.statuses):
-                    owner.add_status(SynergyLeapGrant())
+                    owner.add_status(SynergyLeapGrant(), source_component=self)
 
     def on_basic_attack_finished(self, battle: Battle, actor: Unit,
                                  payload: dict[str, Any], damage_contexts: list[DamageContext], missed: bool) -> None:
@@ -380,7 +384,7 @@ class SynergyStatus(StatusEffect):
         if self.key == "灵体" and skill.timing == "active" and _roll(battle, _chance(self.tier), "灵体羁绊额外攻击", self.sponsor_side):
             self.extra_attacks += 1
         elif self.key == "虫人" and skill.timing != "active" and _roll(battle, _chance(self.tier), "虫人羁绊守护", self.sponsor_side):
-            actor.add_status(SynergyTurnGuard())
+            actor.add_status(SynergyTurnGuard(), source_component=self)
 
     def on_unit_moved(self, battle: Battle, ctx: MoveContext) -> None:
         if (self.category, self.key) == ("race", "鸟人") and ctx.unit is self.owner:
@@ -394,7 +398,7 @@ class SynergyStatus(StatusEffect):
                 and stone_marker not in ctx.tags):
             ctx.tags.add(stone_marker)
             if _roll(battle, _chance(self.tier), "石人羁绊守护", self.sponsor_side):
-                self.owner.add_status(SynergyTurnGuard())
+                self.owner.add_status(SynergyTurnGuard(), source_component=self)
         if (self.owner is not ctx.source or ctx.is_skill or ctx.cancelled
                 or self.category != "attribute" or ctx.target is None):
             return
@@ -418,7 +422,7 @@ class SynergyStatus(StatusEffect):
         else:
             status = SynergyDebuff(self.key, self.sponsor_side)
             status.applied_turn_number = battle.turn_number
-            ctx.target.add_status(status, source=self.owner)
+            ctx.target.add_status(status, source=self.owner, source_component=self)
         if self.key == "火":
             ctx.target.clamp_mana()
 

@@ -8,6 +8,7 @@ from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, Position, QueuedAction, Skill, Unit,
 )
 from wujiang.tactical.heroes.common import positions_to_dict
+from wujiang.tactical.heroes.mercury_hero_r281 import create_mercury_body
 
 
 def _same_name(battle: Battle, actor: Unit) -> list[Unit]:
@@ -45,14 +46,12 @@ def _blast(battle: Battle, source: Unit, queued: QueuedAction) -> None:
 
 
 def _consolidate(battle: Battle, source: Unit, queued: QueuedAction) -> None:
-    from wujiang.tactical.heroes.registry import create_hero
-
     old_ids = [str(item) for item in queued.payload.get("mercury_old_ids") or []]
     old_bodies = [battle.units.get(unit_id) for unit_id in old_ids]
     old_bodies = [unit for unit in old_bodies if unit is not None and unit.alive]
     if not old_bodies:
         return
-    newborn = create_hero("excel_r281", source.player_id)
+    newborn = create_mercury_body(source)
     candidate_cells = {origin.offset(dx, dy)
                        for pair in queued.payload.get("mercury_old_positions") or []
                        for origin in [Position(int(pair[0]), int(pair[1]))]
@@ -60,7 +59,7 @@ def _consolidate(battle: Battle, source: Unit, queued: QueuedAction) -> None:
                        if dx or dy}
     landings = sorted((cell for cell in candidate_cells
                        if battle.in_bounds(cell)
-                       and battle.can_place_unit(newborn, cell, mover=newborn)),
+                       and battle.can_place_unit(newborn, cell, mover=newborn, summoning=True)),
                       key=lambda cell: (cell.y, cell.x))
     if not landings:
         battle.log_public_event("奇点理论结算时旧同名体周围没有合法落格，无法重构。",
@@ -77,7 +76,7 @@ def _consolidate(battle: Battle, source: Unit, queued: QueuedAction) -> None:
         choice = options[0]
     x, y = (int(part) for part in choice.split(",", 1))
     landing = Position(x, y)
-    if not battle.can_place_unit(newborn, landing, mover=newborn):
+    if not battle.can_place_unit(newborn, landing, mover=newborn, summoning=True):
         return
     battle.summon_unit(newborn, landing)
     for unit in old_bodies:
@@ -105,9 +104,7 @@ class MercurySingularitySkill(Skill):
         )
 
     def possible_landings(self, battle: Battle, actor: Unit) -> list[Position]:
-        from wujiang.tactical.heroes.registry import create_hero
-
-        newborn = create_hero("excel_r281", actor.player_id)
+        newborn = create_mercury_body(actor)
         cells = {cell for old in _same_name(battle, actor)
                  for cell in _ring(battle, old)}
         return sorted((cell for cell in cells if battle.can_place_unit(

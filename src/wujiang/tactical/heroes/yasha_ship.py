@@ -7,12 +7,13 @@ from typing import Any
 
 from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, DamageContext, HealContext, Position, Skill, Stats, StatusEffect, Trait, Unit,
+    ActionError, Battle, DamageContext, HealContext, Position, Skill, Stats, Trait, Unit,
 )
 from wujiang.tactical.heroes.ai_policy import AISkillCandidateContext, AISkillScoreContext, HeroAIPolicy
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import positions_to_dict
-from wujiang.tactical.heroes.red_dragon import RedDragonAreaAttack, RedDragonSummonSkill
+from wujiang.tactical.heroes.mechanics.knight_mount import owned_mount, start_mount_cooldown, start_mounted
+from wujiang.tactical.heroes.red_dragon import RedDragonAreaAttack
 
 
 def _present(unit: Unit | None) -> bool:
@@ -322,7 +323,7 @@ class YashaShipRushSkill(Skill):
     def _target_cells(battle: Battle, actor: Unit, cell: Position) -> list[Position]:
         if (cell.x, cell.y) in battle.blocked_cells or (cell.x, cell.y) in battle.special_terrain_cells:
             return [cell]
-        unit = next((candidate for candidate in battle.units_at(cell, ignore=actor)
+        unit = next((candidate for candidate in battle.effect_units_at_cells([cell], ignore=actor)
                      if _present(candidate) and battle.unit_can_be_selected(
                          candidate, actor=actor)[0]), None)
         return battle.unit_cells(unit) if unit is not None else []
@@ -446,28 +447,12 @@ class YashaShipRushSkill(Skill):
         battle.log_public_event(f"{actor.name} 驶向所选单位或地形周围。", source=actor)
 
 
-class YashaShipCooldown(StatusEffect):
-    def __init__(self, duration: int) -> None:
-        super().__init__("四脚巨船重召冷却", "四脚巨船被破坏后，需隔一本人回合才能重召。",
-                         duration=duration, tick_scope="owner_turn_end")
-
-
 class YashaShipMountTrait(Trait):
     def __init__(self) -> None:
         super().__init__("可乘骑", "乘骑时由四脚巨船承受伤害和技能效果，夜叉仍可替船连锁。")
 
     def on_owner_removed(self, battle: Battle) -> None:
-        ship = self.owner
-        if ship is None or ship.alive or not ship.mount_owner_id:
-            return
-        rider = battle.units.get(ship.mount_owner_id)
-        if rider is None or not rider.alive:
-            return
-        existing = rider.get_status("四脚巨船重召冷却")
-        if existing is not None:
-            rider.remove_status(existing, battle)
-        duration = 2 if battle.unit_belongs_to_current_turn(rider) else 1
-        rider.add_status(YashaShipCooldown(duration))
+        start_mount_cooldown(battle, self.owner, "四脚巨船重召冷却")
 
 
 class YashaFourLegShip(AbstractHero):
@@ -478,7 +463,7 @@ class YashaFourLegShip(AbstractHero):
     attribute = ""
     race = ""
     level = 1
-    base_stats = Stats(attack=5, defense=6, speed=3, attack_range=4, mana=0)
+    base_stats = Stats(attack=4, defense=5, speed=3, attack_range=4, mana=0)
     stat_minimums = {"mana": 0.0}
     footprint_width = 2
     footprint_height = 2
@@ -496,12 +481,6 @@ class YashaFourLegShip(AbstractHero):
         return [YashaShipAreaAttack(), YashaShipSeaTrait(), YashaShipRecovery(), YashaShipMountTrait()]
 
 
-def _owned_yasha_ship(battle: Battle, rider: Unit) -> Unit | None:
-    return next((unit for unit in battle.all_units()
-                 if unit.hero_code == YashaFourLegShip.hero_code and unit.alive
-                 and (unit.mount_owner_id or unit.summoner_id) == rider.unit_id), None)
-
-
 def _new_yasha_ship(rider: Unit) -> YashaFourLegShip:
     ship = YashaFourLegShip(rider.player_id)
     ship.summoner_id = rider.unit_id
@@ -511,45 +490,42 @@ def _new_yasha_ship(rider: Unit) -> YashaFourLegShip:
 
 class YashaMountedStartTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("骑士开场坐骑", "出场时已有自己的2×2四脚巨船，并已乘骑。")
+        super().__init__("骑士开场坐骑", "出场时已召唤出自己的四脚巨船，并已乘骑。船体占2×2格。")
 
     def on_enter_battle(self, battle: Battle) -> None:
-        rider = self.owner
-        if rider is None or rider.position is None or _owned_yasha_ship(battle, rider) is not None:
-            return
-        ship = _new_yasha_ship(rider)
-        ship.can_act_on_entry_turn = True
-        ship.turn_ready = True
-        battle.add_unit(ship, rider.position)
-        battle.set_mounted_state(rider, ship)
+        if self.owner is not None:
+            start_mounted(battle, self.owner, YashaFourLegShip(self.owner.player_id))
 
 
-class YashaFourLegShipSkill(RedDragonSummonSkill):
+class YashaFourLegShipSkill(Skill):
     """Rebuild the rider's mount on a legal footprint that includes the rider."""
+    public_summon_type = YashaFourLegShip
 
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__()
-        self.code = "yasha_four_leg_ship"
-        self.name = "四脚巨船"
-        self.description = ("开场已召唤并乘骑四脚巨船。船被破坏后隔一本人回合，"
-                            "可选覆盖自己脚下的合法2×2区域重召并乘骑。")
+        super().__init__("yasha_four_leg_ship", "四脚巨船",
+                         "开场已召唤并乘骑四脚巨船。船被破坏后隔一本人回合，"
+                         "可选覆盖自己脚下的合法2×2区域重召并乘骑。", target_mode="cell")
 
     def cells(self, battle: Battle, actor: Unit) -> list[Position]:
-        if actor.position is None:
+        if self.resummon_block_reason(battle, actor):
             return []
         with isolated_ids():
             probe = _new_yasha_ship(actor)
+        if not battle.unit_entry_allowed(probe)[0]:
+            return []
         anchors = [actor.position.offset(-dx, -dy) for dx, dy in probe.footprint_offsets]
-        return [anchor for anchor in anchors if battle.can_place_unit(probe, anchor)]
+        return [anchor for anchor in anchors if battle.can_place_unit(probe, anchor, summoning=True)]
 
     def resummon_block_reason(self, battle: Battle, actor: Unit) -> str:
-        if _owned_yasha_ship(battle, actor) is not None:
+        if owned_mount(battle, actor, YashaFourLegShip.hero_code) is not None:
             return "自己的四脚巨船仍在场。"
         if actor.has_status("四脚巨船重召冷却"):
             return "四脚巨船仍在重召冷却中。"
+        if not battle.unit_has_board_presence(actor) or battle.mounted_unit_for(actor) is not None:
+            return "夜叉须在场且未乘骑才能重召四脚巨船。"
         return ""
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -557,15 +533,48 @@ class YashaFourLegShipSkill(RedDragonSummonSkill):
         if reason := self.resummon_block_reason(battle, actor):
             return False, reason
         ok, reason = super().can_use(battle, actor, payload)
-        return (False, reason.replace("红龙", "四脚巨船")) if not ok else (True, "")
+        if not ok:
+            return ok, reason
+        available = self.cells(battle, actor)
+        if not available:
+            return False, "当前没有四脚巨船合法落格。"
+        if payload and ("x" in payload or "y" in payload):
+            selected = self.get_target_cells_for_payload(battle, actor, payload)
+            if not selected or selected[0] not in available:
+                return False, "四脚巨船落格不合法。"
+        return True, ""
+
+    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
+        return {"cells": positions_to_dict(self.cells(battle, actor)), "target_unit_ids": [],
+                "secondary_cells": [], "requires_target": True}
+
+    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
+                                     payload: dict[str, Any]) -> list[Position]:
+        try:
+            return [Position(int(payload["x"]), int(payload["y"]))]
+        except (KeyError, TypeError, ValueError):
+            return []
+
+    def ai_payload_candidates(self, battle: Battle, actor: Unit,
+                              action: dict[str, Any]) -> list[dict[str, Any]]:
+        payloads = [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
+                     "x": cell.x, "y": cell.y} for cell in self.cells(battle, actor)]
+        return sorted(payloads, key=lambda payload: self.ai_payload_value(battle, actor, payload),
+                      reverse=True)[:12]
+
+    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
+        return self.ai_payload_candidates(context.battle, context.actor, context.action)
+
+    def ai_priority_score(self, context: Any) -> float:
+        return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        cell = Position(int(payload["x"]), int(payload["y"]))
-        if self.resummon_block_reason(battle, actor) or cell not in self.cells(battle, actor):
+        selected = self.get_target_cells_for_payload(battle, actor, payload)
+        if not selected or selected[0] not in self.cells(battle, actor):
             battle.log_public_event(f"{actor.name} 的四脚巨船重召条件已失效。", source=actor)
             return
         ship = _new_yasha_ship(actor)
-        battle.summon_unit(ship, cell, summoner=actor)
+        battle.summon_unit(ship, selected[0], summoner=actor)
         battle.set_mounted_state(actor, ship)
         battle.log_public_event(f"{actor.name} 重召并乘骑四脚巨船。", source=actor, target=ship)
 

@@ -14,6 +14,8 @@ from wujiang.tactical.heroes.mechanics.next_five_geometry import ALL_DIRECTIONS
 
 
 class TianweiGuardian(AbstractHero):
+    public_trait_text = GuardianTetherTrait.public_summary
+    public_skill_text = "五虎牢、招来手、占星术。聚"
     hero_code = "guardian_tianwei"
     hero_name = "守护灵。天微"
     role = "召唤物"

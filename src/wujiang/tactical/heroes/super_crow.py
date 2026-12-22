@@ -223,6 +223,15 @@ class SuperCrowFreeSkillTrait(Trait):
 
 
 class SuperCrowSummonSkill(Skill):
+    @property
+    def public_remaining(self):
+        return f"本轮免费剩 {max(0, 3 - self.uses_this_turn)} 次"
+
+    @staticmethod
+    def public_discounted_mana(discount):
+        return "不费魔" if discount >= 0.5 else f"前三次不费魔，之后每次费 {0.5 - discount:g} 魔"
+
+    public_summon_type = SuperMessengerCrow
     tendency_priority_rank = 4
     simple_repeatable_limit = 3
     ai_payload_value_owned = True

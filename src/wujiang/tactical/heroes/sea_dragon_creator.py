@@ -139,8 +139,8 @@ class GrandWhirlpoolSkill(Skill):
 
     @staticmethod
     def _sea_units(battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.all_units()
-                if unit.unit_id != actor.unit_id and _present(unit)
+        return [unit for unit in battle.effect_units(battle.all_units(), ignore=actor)
+                if _present(unit)
                 and battle.unit_in_weather("大海", unit)]
 
     @staticmethod
@@ -333,7 +333,7 @@ class SeaDragonDeathTrait(Trait):
         owner = self.owner
         if owner is None or destroyed_unit.unit_id != owner.unit_id:
             return
-        for target in battle.all_units():
+        for target in battle.effect_units(battle.all_units()):
             if (not isinstance(target, HeroUnit) or target.is_summon or target.is_clone
                     or not _present(target) or not battle.unit_in_weather("大海", target)
                     or _hero_family_attribute(battle, target, "水")):

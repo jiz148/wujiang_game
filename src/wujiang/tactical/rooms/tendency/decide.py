@@ -540,7 +540,9 @@ def _skill_payload(battle: Battle, actor: Unit, action: dict[str, Any]) -> Optio
         supplied = instant_skill.ai_payload_candidates(battle, actor, action)
         if supplied is not None:
             scored = [(instant_skill.ai_payload_value(battle, actor, payload), payload)
-                      for candidate in supplied if (payload := finish(dict(candidate))) is not None]
+                      for candidate in supplied if (payload := finish(dict(
+                          battle.mounted_skill_payload(actor, instant_skill, candidate)))) is not None
+                      and not battle.skill_target_rejection(actor, instant_skill, payload)]
             viable = [(value, payload) for value, payload in scored if value is not None and value > 0]
             return max(viable, key=lambda item: item[0])[1] if viable else None
     if getattr(instant_skill, "tendency_overclock_order", None) is not None:

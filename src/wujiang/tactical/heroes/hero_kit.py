@@ -74,6 +74,13 @@ class FragmentMappedHeroKit(HeroKit):
         factory = self._trait_factories.get(fragment.get("fragment"))
         return factory() if factory is not None else None
 
+    def trait_fragments(self, fragment: str) -> tuple[str, ...]:
+        """One trait can implement several linked clauses on the source card."""
+        factory = self._trait_factories.get(fragment)
+        if factory is None:
+            return ()
+        return tuple(text for text, impl in self._trait_factories.items() if impl is factory)
+
     def extra_skills(self) -> list[Skill]:
         return [factory() for factory in self._extra_skill_factories]
 
@@ -96,3 +103,13 @@ def register_hero_kit(kit: HeroKit) -> HeroKit:
 
 def hero_kit_for(code: str) -> HeroKit | None:
     return _HERO_KITS.get(code)
+
+
+def trait_source_text(code: str, raw: str, fragment: str) -> str:
+    """Keep linked clauses together, in the order on this particular card."""
+    kit = hero_kit_for(code)
+    if fragment and raw and isinstance(kit, FragmentMappedHeroKit):
+        parts = kit.trait_fragments(fragment)
+        if len(parts) > 1 and all(part in raw for part in parts):
+            return "；".join(sorted(parts, key=raw.index))
+    return fragment

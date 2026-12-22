@@ -1,0 +1,113 @@
+/* One control palette for actions, choices and their confirmation. */
+body.screen-battle {
+  --combat-rim:#5b8193;
+  --combat-surface:linear-gradient(#1d3b4c,#102634);
+  --combat-glow:#83e4d6;
+  --combat-gold:#ffdc90;
+}
+body.screen-battle :is(#action-wheel .action-btn,#selection-tools button,.board-hint__actions button,
+  .large-move-actions button,.battle-accessibility-toolbar button,.cr-options button,.battle-hud .ghost) {
+  border-radius:6px;
+  transition:border-color 110ms,background-color 110ms,filter 110ms,box-shadow 110ms;
+}
+body.screen-battle :is(#action-wheel .action-btn,#selection-tools button:not(.primary,#cancel-targeting),
+  .board-hint__actions button:not(.primary,.danger),.battle-accessibility-toolbar button):not(.is-selected,[aria-pressed=true],[aria-expanded=true]) {
+  background:var(--combat-surface);
+  border:1px solid var(--combat-rim);
+  color:#e4f2fa;
+  box-shadow:inset 0 1px #d6f3ff12,0 3px 7px #020b1440;
+}
+body.screen-battle :is(#action-wheel button,#selection-tools button:not(#cancel-targeting),.board-hint__actions button,
+  .battle-accessibility-toolbar button,.large-move-actions button):enabled:hover {
+  border-color:var(--combat-gold);
+  filter:brightness(1.12);
+}
+body.screen-battle :is(#action-wheel .action-btn.is-selected,#selection-tools [aria-pressed=true],#switch-action[aria-expanded=true]) {
+  border-color:var(--combat-gold);
+  color:var(--combat-gold);
+  background:linear-gradient(#51432c,#392b1c);
+  box-shadow:inset 0 0 0 1px #f0bb5552;
+}
+body.screen-battle :is(#selection-tools #complete-targeting,.large-move-confirm,.battle-hud #end-turn.primary,.cr-confirm):enabled {
+  background:var(--gilt);
+  color:#30210e;
+  border:1px solid #ffe5ad;
+  box-shadow:inset 0 1px #fff0c777,0 2px 7px #0a0c1360;
+}
+body.screen-battle :is(.action-btn,#selection-tools button,.board-hint__actions button,
+  .battle-accessibility-toolbar button,.large-move-actions button,.battle-hud button,#chain-response button):enabled:active {
+  filter:brightness(.86);
+  box-shadow:inset 0 2px 5px #030e1860;
+}
+body.screen-battle :is(#action-wheel button,#selection-tools button,.battle-dock button,.board-hint__actions button):focus-visible {
+  outline:2px solid var(--combat-glow); outline-offset:2px;
+}
+body.screen-battle :is(#selection-tools,#attack-preview,#hover-card.tactical-peek,.board-alert.board-hint) {
+  border-radius:9px;
+  box-shadow:0 6px 18px #020d18a8,inset 0 1px #effcff0e;
+}
+#action-wheel.is-switching { z-index:38; }
+.battle-accessibility-toolbar #surrender-battle { position:static; }
+#selection-tools.has-range-pad:not([hidden],.is-tracing):has(#switch-action:not([hidden])) {
+  grid-template-columns:auto auto auto auto auto;
+}
+#selection-tools.has-range-pad :is(#selection-outcome,#selection-note) { justify-self:center; }
+#selection-tools.has-range-pad #complete-targeting { padding-inline:8px; }
+#selection-tools #switch-action { color:var(--combat-glow); }
+#selection-tools #switch-action::before { content:"⇄"; margin-right:4px; }
+@media(max-width:480px) {
+  #selection-tools #switch-action::before { content:none; }
+  #selection-tools.has-range-pad:not([hidden]) { gap:2px; }
+  #selection-tools.has-range-pad :is(#switch-action,#selection-undo,#complete-targeting) { padding-inline:4px; }
+  #selection-tools.has-range-pad .range-pad button { min-width:32px; min-height:34px; }
+}
+@media(max-width:360px) {
+  #selection-tools.has-range-pad :is(#switch-action,#selection-undo,#complete-targeting,#cancel-targeting) {
+    min-width:31px; padding-inline:2px; font-size:12px;
+  }
+  #selection-tools.has-range-pad #cancel-targeting { font-size:0; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  body.screen-battle:not(.reduce-motion) #action-wheel.is-switching .action-btn {
+    animation:action-choice-in calc(.12s * var(--combat-tempo,1)) ease-out both;
+  }
+  body.screen-battle:not(.reduce-motion) #board-stage:has(#selection-tools:not([hidden])) .cell:active {
+    outline:2px solid var(--combat-glow); outline-offset:-3px;
+  }
+}
+@keyframes action-choice-in {
+  from { opacity:.5; translate:0 3px; }
+  to { opacity:1; translate:0 0; }
+}
+#recent-actions:not([hidden]) { display:grid; gap:4px; flex:none; max-height:36%; overflow:auto; }
+#recent-actions::before { content:"最近行动 · 点按回看"; color:#9ebdce; font-size:12px; }
+#recent-actions button {
+  width:100%; min-height:34px; height:auto; padding:6px 9px; font-size:13px; line-height:1.4;
+  border:1px solid #35576b; border-radius:6px; background:var(--combat-surface);
+  color:#e5f1f8; text-align:left; overflow-wrap:anywhere;
+}
+#recent-actions button[aria-pressed=true] { color:var(--combat-gold); border-color:currentColor; }
+#board-world .action-recap {
+  display:grid; gap:var(--board-gap); position:absolute; inset:0; pointer-events:none; z-index:18;
+}
+.action-recap i {
+  display:flex; align-items:flex-end; justify-content:center; color:#fff0b5; border-radius:5px;
+  font:700 12px/1.35 "Microsoft YaHei",sans-serif; text-shadow:0 1px 3px #000;
+  border:2px solid currentColor; box-shadow:inset 0 0 14px #ffbf4366,0 0 0 1px #03131e;
+  background:linear-gradient(transparent 55%, #17202dbb);
+}
+.action-recap i.to { color:#99fce7; background-color:#65dece16; box-shadow:inset 0 0 15px #32fbe334; }
+.action-recap i.from.to { border-color:var(--combat-gold); }
+#board-stage:has(.action-recap) #action-wheel:not(:focus-within) { visibility:hidden; }
+.battle-canvas:has(.action-recap) #hover-card { visibility:hidden; }
+.battle-canvas:has(.action-recap) .combat-feedback-item { border-color:var(--combat-gold); }
+@container turns (max-width:158px) {
+  .turn-round #turn-phase { min-width:0; }
+  #turn-track .turn-owner { display:none; }
+  #turn-track .turn-item { overflow:hidden; }
+  #turn-track .turn-name { font-size:11px; }
+}
+@media (max-width:360px) {
+  body.screen-battle .battle-hud #bp-battle-mode .bp-rule__name { min-width:28px; padding:3px; }
+  body.screen-battle .battle-hud #bp-battle-mode .bp-rule__name::after { content:"规则"; font-size:11px; }
+}

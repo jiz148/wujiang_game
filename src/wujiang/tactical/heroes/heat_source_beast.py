@@ -63,6 +63,10 @@ class BeastAttackCountTrait(Trait):
 
 
 class HeatConductionSkill(Skill):
+    public_option_effects = {
+        "heal": "使选中的己方狂战武将回复 1/4 生命。",
+        "mana": "使选中的己方狂战武将回复 1 魔。",
+    }
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
@@ -338,8 +342,8 @@ class BeastDeathTrait(Trait):
                 target_cells=cells, effect_resolver=resolve_beast_death_burst)
         if self.last_devour_turn == battle.turn_number:
             return
-        targets = [unit for unit in battle.all_units() if _present(unit)
-                   and unit.player_id != owner.player_id and _landing_cells(battle, owner, unit)]
+        targets = [unit for unit in battle.effect_units(battle.enemy_units(owner.player_id))
+                   if _present(unit) and _landing_cells(battle, owner, unit)]
         if not targets:
             return
         selected = battle.optional_position_choice(owner, [unit.unit_id for unit in targets],

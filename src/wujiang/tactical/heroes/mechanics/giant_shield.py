@@ -63,8 +63,7 @@ class GiantShieldRaiseStatus(StatusEffect):
         if target is None or target is not ctx.target or "giant_shield_raise" in ctx.modifier_receipts:
             return
         ctx.modifier_receipts.add("giant_shield_raise")
-        close = (ctx.source is not None and not ctx.from_field_effect
-                 and ctx.source.position is not None and battle.distance_between_units(ctx.source, target) <= 1)
+        close = not ctx.from_field_effect and ctx.is_melee_damage(battle)
         reduction = (1.0 if close else 2.0) + giant_shield_reduction_bonus(battle, target)
         ctx.adjust_damage_power(-reduction)
 
@@ -273,8 +272,7 @@ class GiantShieldWallStatus(StatusEffect):
                 or "giant_shield_sword_guard" in ctx.modifier_receipts):
             return
         ctx.modifier_receipts.add("giant_shield_sword_guard")
-        close = bool(ctx.source is not None and ctx.source.position is not None
-                     and not ctx.from_field_effect and battle.distance_between_units(ctx.source, ctx.target) <= 1)
+        close = not ctx.from_field_effect and ctx.is_melee_damage(battle)
         reduction = (1.0 if close else 2.0) + float(shield_named_neighbor(battle, ctx.target))
         ctx.adjust_damage_power(-reduction)
 
@@ -420,8 +418,7 @@ class GiantShieldSwordTrait(Trait):
                 or "giant_shield_sword_guard" in ctx.modifier_receipts):
             return
         ctx.modifier_receipts.add("giant_shield_sword_guard")
-        close = bool(ctx.source is not None and ctx.source.position is not None
-                     and not ctx.from_field_effect and battle.distance_between_units(ctx.source, owner) <= 1)
+        close = not ctx.from_field_effect and ctx.is_melee_damage(battle)
         reduction = (1.0 if close else 2.0) + giant_shield_reduction_bonus(battle, owner)
         ctx.adjust_damage_power(-reduction)
 
@@ -464,9 +461,7 @@ class GiantShieldDanceGuardStatus(StatusEffect):
             self.owner.remove_status(self, battle)
 
     def on_before_hp_loss(self, battle: Battle, ctx: DamageContext) -> None:
-        if (self.active and self.owner is ctx.target and ctx.source is not None
-                and ctx.source.position is not None and not ctx.from_field_effect
-                and battle.distance_between_units(ctx.source, ctx.target) <= 1):
+        if self.active and self.owner is ctx.target and not ctx.from_field_effect and ctx.is_melee_damage(battle):
             ctx.raw_damage = 0.0
             ctx.modifier_receipts.add("giant_shield_dance_guard")
 

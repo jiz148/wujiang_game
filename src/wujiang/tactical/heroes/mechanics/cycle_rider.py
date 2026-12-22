@@ -64,6 +64,7 @@ class ResetMoveAfterAttackTrait(Trait):
 
 
 class UnicycleSummon(AbstractHero):
+    public_trait_text = "攻击后重置移动"
     hero_code = "unicycle_rider"
     hero_name = "一轮车人"
     role = "召唤物"
@@ -83,6 +84,10 @@ class UnicycleSummon(AbstractHero):
 
 
 class CycleSummonSkill(Skill):
+    @property
+    def public_summon_type(self):
+        return self.summon_class
+
     summon_class: type[AbstractHero]
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
@@ -145,6 +150,8 @@ class SummonUnicycleSkill(CycleSummonSkill):
 
 
 class BicycleSummon(AbstractHero):
+    public_skill_text = "一轮车人（每回合一次，攻2守3速5范1，攻击后重置移动）"
+    public_trait_text = "攻击后重置移动"
     hero_code = "bicycle_rider"
     hero_name = "二轮车"
     role = "召唤物"

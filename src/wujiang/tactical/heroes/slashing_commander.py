@@ -60,8 +60,13 @@ class CommanderShedArmorSkill(Skill):
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__("commander_shed_armor", "脱甲", "每本人轮一次，永久守-1（最低1），沿合法路径移动至多3格。",
-                         max_uses_per_turn=1, target_mode="cell")
+        super().__init__("commander_shed_armor", "脱甲", "每次永久守-1（最低1），沿合法路径移动至多3格。同一回合可多次使用。",
+                         target_mode="cell")
+        self.armor_lost = 0
+
+    def modify_stat(self, stat_name: str, value: float) -> float:
+        # Unit.stat applies the floor after bonuses, including the block bonus.
+        return value - self.armor_lost if stat_name == "defense" else value
 
     def landings(self, battle: Battle, actor: Unit) -> list[Position]:
         if actor.position is None or actor.cannot_move or actor.stat("defense") <= 1:
@@ -126,21 +131,9 @@ class CommanderShedArmorSkill(Skill):
         destination = payload_position(payload)
         if destination not in self.landings(battle, actor):
             raise ActionMiss("脱甲落点已不可达。")
-        trait = next((item for item in actor.traits if isinstance(item, CommanderArmorTrait)), None)
-        if trait is None:
-            raise ActionError("脱甲缺少司令的铠甲特性。")
         battle.move_unit(actor, destination, via_skill=True, max_distance=3, tags={self.code})
-        trait.armor_lost += 1
+        self.armor_lost += 1
         battle.log_public_event(f"{actor.name} 脱甲移动，守永久-1。", source=actor, target=actor)
-
-
-class CommanderArmorTrait(Trait):
-    def __init__(self) -> None:
-        super().__init__("司令脱甲", "脱甲永久消耗1守（最低1）。")
-        self.armor_lost = 0
-
-    def modify_stat(self, stat_name: str, value: float) -> float:
-        return max(1.0, value - self.armor_lost) if stat_name == "defense" else value
 
 
 class CommanderLongBlockTrait(Trait):

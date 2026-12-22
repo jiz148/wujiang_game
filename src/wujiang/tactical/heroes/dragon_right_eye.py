@@ -110,11 +110,24 @@ class FanTianGateSkill(Skill):
 
 
 class HeavenEyeStatus(StatusEffect):
-    def __init__(self, source_unit_id: str, borrowed: Trait) -> None:
-        super().__init__("天眼借特性", f"临时获得【{borrowed.name}】。",
+    def __init__(self, source_unit_id: str, borrowed: Trait, donor: Trait) -> None:
+        # Freeze the donor's printed numbers before the borrowed trait binds to
+        # its new owner. A single choice may grant several linked clauses.
+        label = donor.display_label()
+        super().__init__("天眼借特性", f"临时获得{label}。{donor.original_text() or donor.description}",
                          duration=2, tick_scope="owner_turn_end")
         self.source_unit_id = source_unit_id
         self.borrowed = borrowed
+        self.trait_number = donor.display_number()
+        self.trait_label = label
+
+    def to_public_dict(self, battle: Battle) -> dict[str, Any]:
+        data = super().to_public_dict(battle)
+        if number := getattr(self, "trait_number", None):
+            data["trait_number"] = number
+        if label := getattr(self, "trait_label", None):
+            data["trait_label"] = label
+        return data
 
     @property
     def provides_temporary_flight(self) -> bool:
@@ -166,6 +179,12 @@ class HeavenEyeSkill(Skill):
 
     def traits_for(self, target: Unit) -> list[Trait]:
         return list(target.traits)
+
+    def public_choice_references(self, context, options):
+        if context.get("kotaro_eye_actor") != self.owner.unit_id:
+            return {}
+        return {key: ("trait", context["kotaro_eye_target"], int(key))
+                for key in options if key.isdecimal()}
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.enemy_units(actor.player_id)
@@ -254,6 +273,8 @@ class HeavenEyeSkill(Skill):
             kind="required_option_selection",
             choice_context={"kotaro_eye_actor": actor.unit_id,
                             "kotaro_eye_target": target.unit_id,
+                            "public_option_labels": {str(index): trait.display_label()
+                                                     for index, trait in enumerate(traits)},
                             "option_labels": {str(index): trait.name
                                               for index, trait in enumerate(traits)}},
         )
@@ -264,12 +285,14 @@ class HeavenEyeSkill(Skill):
         memo.update({id(unit): unit for unit in battle.all_units()})
         borrowed = deepcopy(donor, memo)
         Trait.__init__(borrowed, donor.name, donor.description)
+        borrowed.inherit_source_text(donor)
         borrowed.reset_use_state_for_copy()
         for prior in [status for status in actor.statuses if isinstance(status, HeavenEyeStatus)]:
             actor.remove_status(prior, battle)
-        actor.add_status(HeavenEyeStatus(target.unit_id, borrowed), source=actor)
+        status = HeavenEyeStatus(target.unit_id, borrowed, donor)
+        actor.add_status(status, source=actor)
         battle.record_skill_effect(actor)
-        battle.log_public_event(f"{actor.name} 用天眼暂得{target.name}的【{donor.name}】。",
+        battle.log_public_event(f"{actor.name} 用天眼暂得{target.name}的{status.trait_label}。",
                                 source=actor, target=target)
 
 

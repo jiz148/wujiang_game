@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from wujiang.tactical.engine.core import (
@@ -62,14 +63,39 @@ def _nearby_units(battle: Battle, actor: Unit, at: Position) -> list[Unit]:
             if unit.alive and not unit.banished and unit.position is not None]
 
 
-def _resolve_charge_attack(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
+@dataclass(frozen=True)
+class _Charge:
+    """Private to one charge. Queued attacks and the next step share this snapshot."""
+
+    attacked: frozenset[str] = frozenset()
+
+    def __call__(self, battle: Battle, actor: Unit, queued: QueuedAction) -> None:
+        if queued.action_type == "attack":
+            _resolve_charge_attack(battle, actor, queued, self)
+        else:
+            _resolve_charge_step(battle, actor, queued, self)
+
+    def record_replacement(self, battle: Battle, unit_id: str) -> None:
+        # Replace the immutable snapshot so reaction probes can roll back each queued action.
+        updated = _Charge(self.attacked | {unit_id})
+        for pending in battle.pending_followup_actions:
+            if pending.effect_resolver is self:
+                pending.effect_resolver = updated
+
+
+def _resolve_charge_attack(battle: Battle, actor: Unit, queued: QueuedAction,
+                           charge: _Charge = _Charge()) -> None:
     frozen = battle.payload_positions(queued.payload, "charge_target_cells")
     candidates = battle.effect_units_at_cells(frozen, ignore=actor)
-    original = str(queued.payload.get("target_unit_id") or "")
-    target = next((unit for unit in candidates if unit.unit_id == original), next(iter(candidates), None))
+    original = queued.payload.get("charge_original_id", queued.payload.get("target_unit_id"))
+    target = next((unit for unit in candidates if unit.unit_id == original), None)
+    if target is None:
+        target = next((unit for unit in candidates if unit.unit_id not in charge.attacked), None)
     if target is None or actor.cannot_attack:
         actor.notify_basic_attack_finished(battle, queued.payload, [], missed=True)
         return
+    if target.unit_id != original:
+        charge.record_replacement(battle, target.unit_id)
     ctx = battle.resolve_from_declared_origin(
         actor, queued.payload,
         lambda: battle.resolve_attack_damage(
@@ -82,7 +108,7 @@ def _resolve_charge_attack(battle: Battle, actor: Unit, queued: QueuedAction) ->
     battle.check_win_condition()
 
 
-def _queue_charge_step(battle: Battle, actor: Unit, dx: int, dy: int, remaining: int) -> None:
+def _queue_charge_step(battle: Battle, actor: Unit, dx: int, dy: int, remaining: int, charge: _Charge) -> None:
     origin = actor.position
     if origin is None:
         return
@@ -91,11 +117,12 @@ def _queue_charge_step(battle: Battle, actor: Unit, dx: int, dy: int, remaining:
         payload={"charge_dx": dx, "charge_dy": dy, "charge_remaining": remaining,
                  "charge_step_origin": origin.to_dict()},
         target_units=[], include_cell_units=False, hostile=False,
-        effect_resolver=_resolve_charge_step,
+        effect_resolver=charge,
     )
 
 
-def _resolve_charge_step(battle: Battle, actor: Unit, queued: QueuedAction) -> None:
+def _resolve_charge_step(battle: Battle, actor: Unit, queued: QueuedAction,
+                         charge: _Charge = _Charge()) -> None:
     if (battle.winner is not None or not actor.alive or actor.banished
             or actor.position is None or actor.cannot_move):
         return
@@ -116,21 +143,26 @@ def _resolve_charge_step(battle: Battle, actor: Unit, queued: QueuedAction) -> N
         return
     if moved.cancelled or actor.position != destination:
         return
-    for target in _nearby_units(battle, actor, destination):
+    targets = [unit for unit in _nearby_units(battle, actor, destination)
+               if unit.unit_id not in charge.attacked]
+    # Reserve every declared target before any reaction can move it or absorb the hit.
+    charge = _Charge(charge.attacked.union(unit.unit_id for unit in targets))
+    for target in targets:
         cells = battle.unit_cells(target)
         queued_attack = battle.build_skill_effect_action(
             actor=actor, display_name="战国突进普攻", effect_code="sengoku_charge_attack",
             payload={"type": "attack", "unit_id": actor.unit_id, "target_unit_id": target.unit_id,
-                     "charge_target_cells": positions_to_dict(cells), "attack_cost": 0,
+                     "charge_original_id": target.unit_id, "charge_target_cells": positions_to_dict(cells),
+                     "attack_cost": 0,
                      "movement_followup_attack": True, "origin_action_type": "attack"},
             target_units=[target], target_cells=cells, include_cell_units=False,
-            effect_resolver=_resolve_charge_attack,
+            effect_resolver=charge,
         )
         queued_attack.action_type = "attack"
         battle.queue_followup_action(queued_attack)
     remaining = int(queued.payload["charge_remaining"]) - 1
     if remaining > 0:
-        _queue_charge_step(battle, actor, dx, dy, remaining)
+        _queue_charge_step(battle, actor, dx, dy, remaining, charge)
 
 
 class SengokuChargeSkill(Skill):
@@ -143,7 +175,7 @@ class SengokuChargeSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("sengoku_charge", "战国突进",
-                         "每本人轮一次；声明时须能直行4格，每前进一步普攻周围所有单位。途中受阻则停止。",
+                         "每本人轮一次；声明时须能直行4格，逐步普攻周围所有单位。整次突进对每个单位最多攻击一次。途中受阻则停止。",
                          max_uses_per_turn=1, target_mode="cell")
 
     def route(self, battle: Battle, actor: Unit, direction: tuple[int, int]) -> list[Position]:
@@ -202,23 +234,19 @@ class SengokuChargeSkill(Skill):
             return -1000.0
         value = 0.0
         power = actor.stat("attack")
-        remaining_hp: dict[str, float] = {}
-        remaining_shields: dict[str, int] = {}
+        seen: set[str] = set()
         for step in route:
             for target in _nearby_units(battle, actor, step):
-                unit_id = target.unit_id
-                hp = remaining_hp.get(unit_id, target.current_hp)
-                if hp <= 0 or target.physical_immunity:
+                if target.unit_id in seen:
                     continue
-                shields = remaining_shields.get(unit_id, target.total_shields())
-                if shields > 0:
-                    remaining_shields[unit_id] = shields - 1
-                    damage = 0.0
-                else:
-                    damage = min(hp, battle.damage_rule.calculate_damage(power, target.stat("defense")))
+                seen.add(target.unit_id)
+                if target.current_hp <= 0 or target.physical_immunity:
+                    continue
+                damage = 0.0
+                if target.total_shields() <= 0:
+                    damage = min(target.current_hp, battle.damage_rule.calculate_damage(power, target.stat("defense")))
                     if damage <= 0:
                         continue
-                    remaining_hp[unit_id] = hp - damage
                 value += (20.0 + damage * 32.0) * (1 if target.player_id != actor.player_id else -1.5)
         return value - 12.0
 
@@ -233,7 +261,7 @@ class SengokuChargeSkill(Skill):
                 raise ActionError("该方向无法直线走满4格。")
         elif getattr(actor, "_resolution_actual_position", actor.position) != declared:
             return
-        _queue_charge_step(battle, actor, *direction, 4)
+        _queue_charge_step(battle, actor, *direction, 4, _Charge())
 
 
 class SengokuRoarSkill(Skill):

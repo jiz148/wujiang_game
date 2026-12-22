@@ -28,8 +28,8 @@ class WeaponCopyStatus(StatusEffect):
     def __init__(self, attack: float, copied_traits: list[Trait]) -> None:
         self.copied_attack = attack
         self.copied_traits = copied_traits
-        names = "、".join(trait.name for trait in copied_traits) or "无"
-        super().__init__("武装复制", f"本回合攻击变为 {attack:g}；复制普攻特性：{names}。",
+        effects = "；".join(trait.description.rstrip("。") for trait in copied_traits) or "无"
+        super().__init__("武装复制", f"本回合攻击变为 {attack:g}；复制普攻特性：{effects}。",
                          duration=1, tick_scope="any_turn_end")
 
     def runtime_children(self):
@@ -153,6 +153,12 @@ class GlobalAttackStatus(StatusEffect):
             return []
         return [Position(int(payload["x"]), int(payload["y"]))]
 
+    def self_only_cells(self, battle, actor, payload):
+        if not battle.is_prohibited_self_attack(actor, actor, payload):
+            return set()
+        return {cell for cell in battle.unit_cells(actor)
+                if not battle.basic_attack_units_at_cells(actor, [cell], payload)}
+
     def validate_declaration(self, battle, actor, payload):
         try:
             cell = Position(int(payload["x"]), int(payload["y"]))
@@ -160,6 +166,8 @@ class GlobalAttackStatus(StatusEffect):
             raise ActionError("无限普攻需要指定战场上的一格。") from None
         if not battle.in_bounds(cell):
             raise ActionError("无限普攻指定的格子不在战场上。")
+        if cell in self.self_only_cells(battle, actor, payload):
+            raise ActionError("不能普攻自己。")
 
     def basic_attack_payload_metadata(self, battle, actor, payload=None):
         cells = battle.payload_positions(payload or {}, "attack_cells") if (payload or {}).get("queued_resolution") else []
@@ -168,8 +176,11 @@ class GlobalAttackStatus(StatusEffect):
                 "allow_empty_attack_cell": True}
 
     def basic_attack_preview(self, battle, actor, payload=None):
-        targets = [unit for unit in battle.all_units() if battle.unit_can_be_selected(unit, actor=actor)[0]]
-        cells = [Position(x, y) for y in range(battle.height) for x in range(battle.width)]
+        targets = [unit for unit in battle.all_units() if not battle.is_prohibited_self_attack(actor, unit, payload)
+                   and battle.unit_can_be_selected(unit, actor=actor)[0]]
+        blocked = self.self_only_cells(battle, actor, payload)
+        cells = [Position(x, y) for y in range(battle.height) for x in range(battle.width)
+                 if Position(x, y) not in blocked]
         return {"cells": positions_to_dict(cells), "target_unit_ids": [unit.unit_id for unit in targets],
                 "secondary_cells": [], "requires_target": True, "cell_targeted_attack": True}
 

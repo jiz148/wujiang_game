@@ -85,8 +85,7 @@ class ShieldWarhorseRide(Trait):
         if "shield_warhorse_reduction" in ctx.modifier_receipts:
             return
         ctx.modifier_receipts.add("shield_warhorse_reduction")
-        close = (ctx.source is not None and ctx.source.position is not None
-                 and not ctx.from_field_effect and battle.distance_between_units(ctx.source, mount) <= 1)
+        close = not ctx.from_field_effect and ctx.is_melee_damage(battle)
         reduction = 1.0 if close else 2.0
         ctx.adjust_damage_power(-reduction)
 
@@ -116,6 +115,7 @@ class ShieldWarhorse(AbstractHero):
 
 
 class ShieldWarhorseSkill(Skill):
+    public_summon_type = ShieldWarhorse
     ai_enemy_impact_requirement = False
     ai_payload_value_owned = True
 
@@ -492,7 +492,7 @@ class ShieldHornSkill(Skill):
 
     def beneficiaries(self, battle: Battle, actor: Unit) -> list[Unit]:
         area = set(square_around_cells(battle, battle.unit_cells(actor), 7))
-        return [unit for unit in battle.all_units() if _present(unit)
+        return [unit for unit in battle.effect_units(battle.all_units()) if _present(unit)
                 and "巨盾" in unit.name and any(cell in area for cell in battle.unit_cells(unit))]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:

@@ -191,6 +191,7 @@ class LevOvertureAttackStatus(StatusEffect):
 
 class LevPreludeSkill(Skill):
     """Expand and extend one dance containing the caster."""
+    public_option_text = "选中的{choice}四边各扩 2 格并延长 2 个本人轮，本轮在其中可普攻 3 次。"
 
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False

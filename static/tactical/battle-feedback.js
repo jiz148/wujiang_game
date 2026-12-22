@@ -2,10 +2,11 @@
   "use strict";
 
   const STORAGE_KEY = "wujiang-accessibility-preferences";
-  const defaults = {sound: false, colorblind: false, motion: "system", combatFeed: true};
+  const speeds = [1, 1.5, 2, 0.75];
+  const defaults = {sound: false, colorblind: false, motion: "system", speed: 1, combatFeed: true};
   let preferences = {...defaults};
   let audioContext = null;
-  let nextImpactAt = 0;
+  const nextCue = new Map();
   let feedbackMatchKey = "";
 
   function readPreferences() {
@@ -15,6 +16,7 @@
         sound: Boolean(saved.sound),
         colorblind: Boolean(saved.colorblind),
         motion: ["system", "reduce", "full"].includes(saved.motion) ? saved.motion : "system",
+        speed: speeds.includes(saved.speed) ? saved.speed : 1,
         combatFeed: saved.combatFeed !== false,
       };
     } catch (_error) {
@@ -40,6 +42,12 @@
       || (preferences.motion === "system" && systemReducesMotion());
   }
 
+  // Only cosmetic timing is local. Keep text, action deadlines, polling and
+  // the room's shared autochess playback rate on their own clocks.
+  function duration(ms) {
+    return ms / preferences.speed;
+  }
+
   function byId(id) {
     return global.document?.getElementById(id) || null;
   }
@@ -49,6 +57,11 @@
     body?.classList.toggle("colorblind-mode", preferences.colorblind);
     body?.classList.toggle("reduce-motion", reducedMotion());
     body?.classList.toggle("hide-combat-feedback", !preferences.combatFeed);
+    body?.style?.setProperty("--combat-tempo", String(duration(1)));
+    for (const id of ["toggle-battle-speed", "settings-speed"]) {
+      const button = byId(id);
+      if (button) button.textContent = `动画 ${preferences.speed}×`;
+    }
     const sound = byId("toggle-battle-sound");
     const colorblind = byId("toggle-colorblind-mode");
     const combatFeed = byId("toggle-combat-feed");
@@ -91,6 +104,7 @@
     if (kind === "sound") preferences.sound = !preferences.sound;
     else if (kind === "colorblind") preferences.colorblind = !preferences.colorblind;
     else if (kind === "combatFeed") preferences.combatFeed = !preferences.combatFeed;
+    else if (kind === "speed") preferences.speed = speeds[(speeds.indexOf(preferences.speed) + 1) % speeds.length];
     else if (kind === "motion") {
       preferences.motion = preferences.motion === "system" ? "reduce" : (preferences.motion === "reduce" ? "full" : "system");
     }
@@ -140,7 +154,7 @@
     playBufferedNoise(ctx, now, 0.12, 0.04);
     const boom = ctx.createOscillator();
     const boomGain = ctx.createGain();
-    const boomAt = now + 0.52;
+    const boomAt = now + duration(0.52);
     boom.type = "triangle";
     boom.frequency.setValueAtTime(150, boomAt);
     boom.frequency.exponentialRampToValueAtTime(52, boomAt + 0.28);
@@ -160,9 +174,6 @@
   }
 
   function playImpactCue(ctx, now, weight) {
-    // 同一批范围伤害共用一次落点声。音频时钟暂停期间不积压命中。
-    if (ctx.state === "suspended" || now < nextImpactAt) return;
-    nextImpactAt = now + 0.09;
     const body = ctx.createOscillator();
     const gain = ctx.createGain();
     const peak = 0.043 + 0.045 * weight;
@@ -182,15 +193,69 @@
     playBufferedNoise(ctx, now, 0.035 + 0.025 * weight, 0.04 + 0.04 * weight, 3300 - 1300 * weight, 0.002);
   }
 
+  function tone(ctx, at, from, to, peak, length, shape = "sine") {
+    const voice = ctx.createOscillator();
+    const gain = ctx.createGain();
+    voice.type = shape;
+    voice.frequency.setValueAtTime(from, at);
+    voice.frequency.exponentialRampToValueAtTime(to, at + length * .72);
+    gain.gain.setValueAtTime(.0001, at);
+    gain.gain.exponentialRampToValueAtTime(peak, at + .005);
+    gain.gain.exponentialRampToValueAtTime(.0001, at + length);
+    voice.connect(gain);
+    gain.connect(ctx.destination);
+    voice.start(at);
+    voice.stop(at + length + .01);
+  }
+
+  // Read the actual visual event, not a caption or a change in shield count.
+  // A swing has a short air sound, while only a confirmed hit gets the thud.
+  function action(event) {
+    if (event.kind === "attack") {
+      playCue(["tower", "cannon"].includes(event.metadata?.sound) ? event.metadata.sound : "swing");
+    } else if (event.kind === "defense") {
+      playCue(event.defense_reason === "shield_break" ? "shatter" : "defense");
+    } else if (event.kind === "move" || event.kind === "skill") playCue(event.kind);
+  }
+
   function playCue(kind, weight = 0) {
-    // 普通攻击的文字在出招时显示，声音等确认命中后由 impact 触发。
-    if (!preferences.sound || kind === "attack") return;
+    if (!kind || !preferences.sound || global.document?.hidden) return;
     const AudioCtor = global.AudioContext || global.webkitAudioContext;
     if (!AudioCtor) return;
     try {
       audioContext = audioContext || new AudioCtor();
-      if (audioContext.state === "suspended") audioContext.resume?.()?.catch?.(() => {});
+      if (audioContext.state === "suspended") {
+        audioContext.resume?.()?.catch?.(() => {});
+        if (!["ready", "confirm", "tap"].includes(kind)) return;
+      }
       const now = audioContext.currentTime;
+      // Collapsing a wave or receiving several events together must not
+      // multiply their volume. There is no delayed audio backlog.
+      if (now < (nextCue.get(kind) || 0)) return;
+      nextCue.set(kind, now + (kind === "tap" ? .045 : .09));
+      if (kind === "move") {
+        tone(audioContext, now, 290, 135, .035, .086, "triangle");
+        playBufferedNoise(audioContext, now, .075, .041, 1050, .003);
+        tone(audioContext, now + duration(.086), 205, 98, .046, .1, "triangle");
+        return;
+      }
+      if (kind === "swing") {
+        playBufferedNoise(audioContext, now, .115, .058, 2650, .033);
+        return;
+      }
+      if (kind === "skill") {
+        tone(audioContext, now, 260, 523, .039, .235);
+        tone(audioContext, now + .045, 590, 784, .019, .26);
+        playBufferedNoise(audioContext, now, .155, .022, 1600, .035);
+        return;
+      }
+      if (kind === "shatter") {
+        playBufferedNoise(audioContext, now, .09, .072, 5900, .002);
+        tone(audioContext, now, 694, 435, .039, .133, "triangle");
+        tone(audioContext, now + .015, 1480, 1250, .021, .225);
+        tone(audioContext, now + .041, 2380, 2080, .011, .188);
+        return;
+      }
       if (kind === "impact") {
         playImpactCue(audioContext, now, weight);
         return;
@@ -216,21 +281,21 @@
       }
       const tones = {
         tap: [680, 0.045], confirm: [380, 0.105],
-        ready: [520, 0.08], defense: [740, 0.1], chain: [420, 0.12], death: [120, 0.18], victory: [660, 0.28], defeat: [150, 0.28], skill: [520, 0.1],
+        ready: [520, 0.08], defense: [740, 0.1], chain: [420, 0.12], death: [120, 0.18], victory: [660, 0.28], defeat: [150, 0.28],
       };
-      const [frequency, duration] = tones[kind] || tones.skill;
+      const [frequency, length] = tones[kind] || tones.tap;
       oscillator.type = kind === "death" || kind === "defeat" ? "sawtooth" : "sine";
       oscillator.frequency.setValueAtTime(frequency, now);
       const uiSound = kind === "tap" || kind === "confirm";
-      if (uiSound) oscillator.frequency.exponentialRampToValueAtTime(kind === "tap" ? 405 : 570, now + duration);
-      if (kind === "victory") oscillator.frequency.exponentialRampToValueAtTime(990, now + duration);
+      if (uiSound) oscillator.frequency.exponentialRampToValueAtTime(kind === "tap" ? 405 : 570, now + length);
+      if (kind === "victory") oscillator.frequency.exponentialRampToValueAtTime(990, now + length);
       gain.gain.setValueAtTime(0.0001, now);
       gain.gain.exponentialRampToValueAtTime(uiSound ? 0.024 : 0.055, now + (uiSound ? 0.004 : 0.015));
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + length);
       oscillator.connect(gain);
       gain.connect(audioContext.destination);
       oscillator.start(now);
-      oscillator.stop(now + duration + 0.02);
+      oscillator.stop(now + length + 0.02);
     } catch (_error) {
       // Audio feedback must never block battle input.
     }
@@ -259,12 +324,13 @@
     feedbackMatchKey = "";
   }
 
-  function pushFeedback(kind, text, cue = kind) {
+  function pushFeedback(kind, text, cue = kind, eventId = null) {
     const feed = byId("combat-feedback-feed");
     if (feed) {
       const item = global.document.createElement("div");
       item.className = `combat-feedback-item is-${kind}`;
       item.dataset.feedbackKind = kind;
+      if (eventId) item.dataset.eventId = String(eventId);
       const icon = global.document.createElement("span");
       icon.className = "combat-feedback-icon";
       icon.setAttribute("aria-hidden", "true");
@@ -293,15 +359,14 @@
     if (replayMode) return;
     events.forEach((event) => {
       if (event.kind === "defense") {
-        pushFeedback("defense", event.caption || defenseLabel(event.defense_reason), "defense");
+        pushFeedback("defense", event.caption || defenseLabel(event.defense_reason), null, event.id);
       } else if (event.kind === "attack") {
-        const sound = event.metadata?.sound || "attack";
         const actionName = event.display_name || "攻击";
-        pushFeedback("attack", event.caption || `${unitName(battle, event.actor_id)} 发动${actionName}`, sound);
+        pushFeedback("attack", event.caption || `${unitName(battle, event.actor_id)} 发动${actionName}`, null, event.id);
       } else if (event.kind === "skill") {
-        pushFeedback("skill", event.caption || `${unitName(battle, event.actor_id)} 使用 ${event.display_name || "技能"}`, "skill");
+        pushFeedback("skill", event.caption || `${unitName(battle, event.actor_id)} 使用 ${event.display_name || "技能"}`, null, event.id);
       } else if (event.kind === "move" && event.caption) {
-        pushFeedback("move", event.caption, "tap");
+        pushFeedback("move", event.caption, null, event.id);
       }
     });
     if (!previousBattle) return;
@@ -327,6 +392,8 @@
   }
 
   global.WujiangBattleFeedback = Object.freeze({
+    action,
+    duration,
     clear: clearFeedback,
     consume,
     impact,

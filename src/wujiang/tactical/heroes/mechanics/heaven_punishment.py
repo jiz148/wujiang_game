@@ -189,7 +189,7 @@ class HeavenPunishmentSkill(Skill):
     def affected_enemies(self, battle: Battle, actor: HeroUnit, cells: list[Position]) -> list[HeroUnit]:
         return [
             unit
-            for unit in battle.units_at_cells(cells)
+            for unit in battle.effect_units_at_cells(cells)
             if unit.player_id != actor.player_id and self.has_public_active_skill(battle, unit)
             and battle.unit_can_be_selected(unit, actor=actor)[0]
         ]  # type: ignore[list-item]
@@ -259,7 +259,8 @@ class HeavenPunishmentSkill(Skill):
         targets = [
             unit.unit_id
             for unit in battle.enemy_units(actor.player_id)
-            if not unit.is_stealthed() and self.has_public_active_skill(battle, unit)
+            if not unit.is_stealthed() and battle.skill_can_select_rider(actor, self, unit)
+            and self.has_public_active_skill(battle, unit)
             and any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
         ]
         options = [

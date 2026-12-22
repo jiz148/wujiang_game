@@ -61,7 +61,12 @@
       const completed = Number(state.battle?.completed_turns || 0);
       const turnIndex = Math.max(1, Number(state.battle?.turn_number || completed + 1 || 1));
       const turnLimit = Number(state.battle?.turn_timeout_limit || 0);
-      const turnLabel = turnLimit > 0 ? `第 ${turnIndex}/${turnLimit} 回合` : `第 ${turnIndex} 回合`;
+      const roundLimit = Number(state.battle?.round_limit || 0);
+      if (roundLimit > 0) status.dataset.roundLimit = String(roundLimit);
+      else delete status.dataset.roundLimit;
+      const turnLabel = roundLimit > 0
+        ? `第 ${Math.min(roundLimit, Number(state.battle.round_number || 1))}/${roundLimit} 轮`
+        : turnLimit > 0 ? `第 ${turnIndex}/${turnLimit} 回合` : `第 ${turnIndex} 回合`;
       if (replayMode) status.textContent = `回放 ${turnLabel}（${currentIndex}/${lastIndex}）`;
       else if (simulation.enabled) status.textContent = simulation.paused
         ? `已暂停 ${turnLabel}（${liveIndex}/${lastIndex}）`

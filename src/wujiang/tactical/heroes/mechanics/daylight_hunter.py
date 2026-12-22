@@ -144,7 +144,7 @@ class DaylightHunterTrait(Trait):
             self.current_target_id = target_id
             self.current_bonus = self.previous_bonus + 1 if target_id == self.previous_target_id else 0
             battle.log_public_event(
-                f"{actor.name} 锁定昼行追猎目标；本回合可普攻 {actor.attack_actions_per_turn()} 次。",
+                f"{actor.name} 已锁定普攻目标，本回合可普攻 {actor.attack_actions_per_turn()} 次。",
                 source=actor, target=battle.units.get(target_id))
         for ctx in damage_contexts:
             if (ctx.source is not actor or ctx.is_skill or not ctx.target.alive

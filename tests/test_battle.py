@@ -2679,6 +2679,100 @@ class BattleSmokeTests(unittest.TestCase):
         self.assertLess(target.current_hp, 10)
         self.assertEqual(target.position, Position(5, 1))
 
+    def test_lao_hand_preview_declaration_and_ai_share_live_line_range(self) -> None:
+        from wujiang.tactical.rooms.ai import build_skill_candidates
+
+        battle = create_battle("excel_r033", "dark_human")
+        lao, target = primary_hero(battle, 1), primary_hero(battle, 2)
+        lao.position = Position(1, 1)
+        target.position = Position(5, 5)
+        target.current_hp = target.max_health = 10
+        hand = lao.get_skill("lao_mage_hand")
+        entry = battle.skill_action_entry(lao, hand)
+        self.assertEqual(entry["preview"]["target_unit_ids"], [target.unit_id])
+        self.assertEqual(entry["preview"]["cells"], [{"x": 5, "y": 5}])
+        self.assertEqual(entry["preview"]["selection"]["mode"], "unit_direction")
+        candidates = build_skill_candidates(battle, lao, entry, difficulty_profile("standard"), instant_only=False)
+        self.assertEqual({(c.payload["direction"]["dx"], c.payload["direction"]["dy"]) for c in candidates},
+                         {(x, y) for x in (-1, 0, 1) for y in (-1, 0, 1) if x or y})
+        self.assertEqual((target.position, target.current_hp, hand.uses_this_turn), (Position(5, 5), 10, 0))
+
+        payload = {"type": "skill", "unit_id": lao.unit_id, "skill_code": hand.code,
+                   "target_unit_id": target.unit_id, "direction": {"dx": 1, "dy": 0}}
+        for position in (Position(6, 1), Position(4, 3)):
+            target.position = position
+            self.assertFalse(battle.skill_action_entry(lao, hand)["preview"]["target_unit_ids"])
+            with self.assertRaises(ActionError):
+                battle.perform_action(payload.copy())
+        target.position = Position(5, 1)
+        lao.add_status(StatModifierStatus("减范", range_delta=-1), source=target)
+        entry = battle.skill_action_entry(lao, hand)
+        self.assertFalse(entry["preview"]["target_unit_ids"])
+        self.assertFalse(skill_payloads_for_action(battle, lao, entry))
+        with self.assertRaises(ActionError):
+            battle.perform_action(payload.copy())
+        lao.add_status(StatModifierStatus("加范", range_delta=2), source=lao)
+        target.position = Position(6, 1)
+        self.assertEqual(battle.skill_action_entry(lao, hand)["preview"]["target_unit_ids"], [target.unit_id])
+        battle.perform_action(payload)
+        resolve_pending_chain(battle)
+        self.assertEqual(target.position, Position(battle.width - 1, 1))  # 推到边界即停
+
+    def test_lao_hand_at_range_applies_melee_cloak_bonus_without_using_a_basic_attack(self) -> None:
+        battle = create_battle("excel_r033", "dark_human")
+        lao, target = primary_hero(battle, 1), primary_hero(battle, 2)
+        lao.position, target.position = Position(1, 1), Position(5, 1)
+        target.base_stats.defense = 4
+        target.current_hp = target.max_health = 10
+        battle.perform_action({"type": "skill", "unit_id": lao.unit_id,
+                               "skill_code": "summon_mage_cloak", "x": 2, "y": 1})
+        cloak = summon_by_code(battle, 1, "mage_cloak")
+        battle.perform_action({"type": "skill", "unit_id": cloak.unit_id,
+                               "skill_code": "equip_mage_cloak", "target_unit_id": lao.unit_id})
+        target.shields = 1
+        before = (lao.current_mana, lao.attacks_used)
+        battle.perform_action({"type": "skill", "unit_id": lao.unit_id, "skill_code": "lao_mage_hand",
+                               "target_unit_id": target.unit_id, "direction": {"dx": 0, "dy": 1}})
+        resolve_pending_chain(battle)
+        self.assertEqual((target.shields, target.position), (0, Position(5, 4)))
+        self.assertAlmostEqual(target.current_hp, 9.5)  # 攻3 + 斗篷1，对守4
+        self.assertEqual((lao.current_mana, lao.attacks_used), before)
+        self.assertFalse(lao.get_skill("lao_mage_hand").can_use(battle, lao, {})[0])
+        target.position = Position(5, 1)
+        battle.perform_action({"type": "attack", "unit_id": lao.unit_id, "target_unit_id": target.unit_id})
+        resolve_pending_chain(battle)
+        self.assertAlmostEqual(target.current_hp, 9.25)  # 同距离的普通攻击仍按远程处理
+
+    def test_lao_hand_at_range_respects_physical_immunity_and_melee_hit_traits(self) -> None:
+        battle = create_battle("excel_r033", "excel_r350")
+        lao, target = primary_hero(battle, 1), primary_hero(battle, 2)
+        lao.position, target.position = Position(1, 1), Position(5, 1)
+        target.current_hp = target.max_health = 10
+        hand = lao.get_skill("lao_mage_hand")
+        payload = {"target_unit_id": target.unit_id, "direction": {"dx": 0, "dy": 1}}
+        target.physical_immunity = True
+        hand.execute(battle, lao, payload)
+        self.assertEqual((target.current_hp, target.position), (10, Position(5, 1)))
+        self.assertFalse(lao.has_status("龙血鬼的衰竭"))
+        target.physical_immunity = False
+        hand.execute(battle, lao, payload)
+        self.assertLess(target.current_hp, 10)
+        self.assertTrue(lao.has_status("龙血鬼的衰竭"))
+        self.assertEqual(target.position, Position(5, 4))
+
+    def test_lao_hand_at_range_receives_melee_damage_reduction(self) -> None:
+        from wujiang.tactical.heroes.mechanics.giant_shield import GiantShieldRaiseStatus
+
+        battle = create_battle("excel_r033", "dark_human")
+        lao, target = primary_hero(battle, 1), primary_hero(battle, 2)
+        lao.position, target.position = Position(1, 1), Position(5, 1)
+        target.current_hp = target.max_health = 10
+        target.base_stats.defense = 3
+        target.add_status(GiantShieldRaiseStatus(), source=target)
+        lao.get_skill("lao_mage_hand").execute(
+            battle, lao, {"target_unit_id": target.unit_id, "direction": {"dx": 0, "dy": 1}})
+        self.assertAlmostEqual(target.current_hp, 9.75)  # 攻3，举盾减1，守3
+
     def test_excel_roster_lao_mage_cloak_equip_and_detach(self) -> None:
         battle = create_battle("excel_r033", "bard")
         lao = primary_hero(battle, 1)
@@ -8151,23 +8245,23 @@ class HeroBatchH12Tests(unittest.TestCase):
         self.assertEqual(len(living_unicycles), 1)
         self.assertNotEqual(living_unicycles[0].summoner_id, removed_bicycle_id)
 
-    def test_ring_taunt_deals_piercing_damage_to_both_sides_before_applying_contract(self) -> None:
+    def test_ring_taunt_pierces_both_sides_without_damage_before_applying_contract(self) -> None:
         battle = create_battle(["excel_r206", "fire_funeral"], "bard")
         boxer = next(unit for unit in battle.hero_units(1) if unit.hero_code == "excel_r206")
         ally = next(unit for unit in battle.hero_units(1) if unit.hero_code == "fire_funeral")
         bard = primary_hero(battle, 2)
-        boxer.position = Position(4, 4)
-        ally.position = Position(4, 5)
-        bard.position = Position(5, 4)
+        boxer.position, ally.position, bard.position = Position(4, 4), Position(4, 5), Position(5, 4)
         ally.max_health = ally.current_hp = 10
         bard.max_health = bard.current_hp = 10
-        bard.shields = 1
+        bard.shields = ally.shields = boxer.shields = 1
+        boxer_hp = boxer.current_hp
 
-        skill_by_code(boxer, "ring_taunt").execute(battle, boxer, {})
-
-        self.assertEqual(bard.shields, 0)
-        self.assertLess(bard.current_hp, 10)
-        self.assertLess(ally.current_hp, 10)
+        with mock.patch.object(battle, "resolve_damage", wraps=battle.resolve_damage) as damage:
+            skill_by_code(boxer, "ring_taunt").execute(battle, boxer, {})
+        damage.assert_not_called()
+        self.assertEqual((bard.shields, ally.shields, boxer.shields), (0, 0, 1))
+        self.assertEqual((bard.current_hp, ally.current_hp, boxer.current_hp), (10, 10, boxer_hp))
+        self.assertIsNone(boxer.get_status("擂台嘲讽"))
         self.assertIsNotNone(bard.get_status("擂台嘲讽"))
         self.assertIsNotNone(ally.get_status("擂台嘲讽"))
 
@@ -8248,7 +8342,7 @@ class HeroBatchH12Tests(unittest.TestCase):
         roll.assert_called_once()
         self.assertEqual(bard.shields, 0)
         self.assertLess(bard.current_hp, 10)
-        self.assertTrue(any("赤之随机破魔" in line and "成功" in line for line in battle.logs))
+        self.assertTrue(any("判定破魔成功" in line and "特性" in line for line in battle.logs))
         self.assertFalse(hasattr(red, "_red_random_pierce_active"))
 
     def test_red_random_pierce_result_remains_public_when_area_contains_stealthed_target(self) -> None:
@@ -8265,15 +8359,15 @@ class HeroBatchH12Tests(unittest.TestCase):
         dark.position = Position(4, 2)
         path = skill_by_code(red, "iron_chain_path")
         pattern = next(cells for cells in path.patterns(battle, red) if dark.position in cells)
-        before = sum("赤之随机破魔" in line for line in battle.logs)
+        before = sum("判定破魔" in line for line in battle.logs)
 
         with mock.patch("wujiang.tactical.heroes.excel_roster.random.random", return_value=0.0):
             battle.perform_action(
                 {"type": "skill", "unit_id": red.unit_id, "skill_code": "iron_chain_path", "cells": [cell.to_dict() for cell in pattern]}
             )
 
-        self.assertEqual(sum("赤之随机破魔" in line for line in battle.logs), before + 1)
-        self.assertTrue(any("赤之随机破魔" in line and "成功" in line for line in battle.logs))
+        self.assertEqual(sum("判定破魔" in line for line in battle.logs), before + 1)
+        self.assertTrue(any("判定破魔成功" in line and "特性" in line for line in battle.logs))
 
     def test_iron_chain_path_is_free_once_moves_to_anchor_and_buffs_next_damage(self) -> None:
         battle = create_battle("excel_r291", "bard")

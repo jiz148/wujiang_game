@@ -5,8 +5,9 @@ from typing import Optional
 
 from wujiang.platform.id_sequence import IdSequence
 
-from wujiang.tactical.engine.core import HeroUnit, Stats
+from wujiang.tactical.engine.core import HeroUnit, Stats, Trait
 from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
+from wujiang.tactical.heroes.trait_sources import printed_traits, trait_original
 
 
 _unit_counter = IdSequence(1)
@@ -29,6 +30,9 @@ class AbstractHero(HeroUnit, ABC):
     raw_skill_text = ""
     raw_trait_text = ""
     max_health = 1.0
+
+    def original_trait_text(self, trait: Trait) -> str:
+        return trait_original(self.hero_code, self.raw_trait_text, trait.name, trait.source_fragment)
 
     def __init__(
         self,
@@ -54,3 +58,6 @@ class AbstractHero(HeroUnit, ABC):
             is_summon=is_summon,
             is_clone=is_clone,
         )
+        if self.raw_trait_text and self.raw_trait_text != "无":
+            self._printed_traits = printed_traits(
+                self.hero_code, self.raw_trait_text, tuple((t.name, t.source_fragment) for t in self.traits))

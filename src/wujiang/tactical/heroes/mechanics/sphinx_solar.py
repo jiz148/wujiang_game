@@ -117,6 +117,8 @@ class SphinxCannonSummon(AbstractHero):
 
 
 class SphinxCannonSkill(Skill):
+    public_summon_type = SphinxCannonSummon
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.shared.sphinx_cannon_score(context)
 
@@ -199,7 +201,7 @@ class SolarJudgmentSkill(Skill):
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
         cells = self.chosen_cells(battle, actor, payload)
-        for target in list(battle.units_at_cells(cells)):
+        for target in battle.effect_units_at_cells(cells):
             battle.resolve_damage(
                 DamageContext(
                     source=actor,
@@ -222,7 +224,7 @@ class SolarJudgmentSkill(Skill):
         preview.update({
             "target_unit_ids": [
                 unit.unit_id
-                for unit in battle.all_units()
+                for unit in battle.effect_units(battle.all_units())
                 if any(position_key(cell) in all_cells for cell in battle.unit_cells(unit))
             ],
             "secondary_cells": [],
@@ -234,7 +236,7 @@ class SolarJudgmentSkill(Skill):
         return self.chosen_cells(battle, actor, payload)
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
-        return list(battle.units_at_cells(self.chosen_cells(battle, actor, payload)))  # type: ignore[return-value]
+        return battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))  # type: ignore[return-value]
 
     def half_ignores_shield_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
         return True

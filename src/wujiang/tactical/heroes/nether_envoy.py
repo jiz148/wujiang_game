@@ -162,6 +162,7 @@ class NetherSeedDeathHealTrait(Trait):
 
 
 class NetherSeedSkill(SummonFollowerSkill):
+    public_summon_type = NetherSeed
     ai_nonhostile_throttle_exempt = True
     simple_repeatable_limit = 2
 

@@ -13,13 +13,14 @@ class JoeCommonAudit(LucunChoices):
             unit.current_hp = unit.max_health = 8
             unit.current_mana = 0
             unit.base_stats.defense = 3
+        prep.shields = 1
         remote = [Position(x, y).to_dict() for y in range(2, 9) for x in range(7)]
         fan = self.skill(joe, 'joe_feather_fan', cells=remote)
         queued = board.build_queued_action(fan)
         self.assertEqual(queued.target_unit_ids, [prep.unit_id])
         self.play(board, fan)
-        self.assertEqual((prep.current_hp, joe.current_mana, joe.get_skill('joe_feather_fan').uses_this_turn),
-                         (7.5, 4, 1))
+        self.assertEqual((prep.current_hp, prep.total_shields(), joe.current_mana,
+                          joe.get_skill('joe_feather_fan').uses_this_turn), (8, 0, 4, 1))
         self.assertFalse(joe.get_skill('joe_feather_fan').can_use(board, joe, fan)[0])
         self.assertEqual(joe.attacks_used, 0)
         return board
@@ -41,7 +42,7 @@ class JoeCommonAudit(LucunChoices):
         self.assertCountEqual(board.build_queued_action(double).target_unit_ids, [near.unit_id, far.unit_id])
         self.assertEqual(board.build_queued_action(single).target_unit_ids, [south.unit_id])
         self.assertEqual(board.build_queued_action(last).target_unit_ids, [west.unit_id])
-        self.save_board(board, joe, '真实羽毛扇已在独立西区结算，未伤本例目标。东线能双杀物免，南线合法仅一杀，普通攻击对近敌无伤。')
+        self.save_board(board, joe, '羽毛扇已在独立西区破盾，未造成伤害。东线能双杀物免，南线合法仅一杀，普通攻击对近敌无伤。')
 
         basic = self.restore()
         self.play(basic, self.strike(joe, near))

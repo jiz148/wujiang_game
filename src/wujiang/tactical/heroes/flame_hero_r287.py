@@ -129,6 +129,7 @@ def _resolve_fist_line(battle: Battle, actor: Unit, queued: QueuedAction) -> Non
 
 
 class FlameFlyingFistSkill(Skill):
+    public_summon_type = FlameFlyingFist
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

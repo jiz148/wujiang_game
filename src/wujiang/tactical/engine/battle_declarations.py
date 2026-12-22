@@ -2,10 +2,107 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Optional, Protocol
+
+
+class TurnTargetRule(Protocol):
+    """A target component may restrict a source's subsequent declarations this turn."""
+    owner: Unit | None
+
+    def can_be_attack_target(self, battle: Battle, actor: Unit) -> tuple[bool, str]: ...
+
+    def skill_target_exclusion(self, battle: Battle, actor: Unit, skill: Skill, payload: dict[str, Any]) -> str: ...
+
 
 class BattleDeclarationMixin:
     """A cohesive Battle responsibility with no independent state."""
+
+    def register_turn_target_rule(self, actor: Unit, rule: TurnTargetRule) -> None:
+        """Index a recipient's restriction at declaration, without applying a dispellable status."""
+        turn, rules = getattr(self, "_turn_target_rules", (None, {}))
+        if turn != self.turn_number:
+            rules = {}
+        self._turn_target_rules = self.turn_number, {**rules, actor.unit_id: (*rules.get(actor.unit_id, ()), rule)}
+
+    def turn_target_rules(self, actor: Unit) -> tuple[TurnTargetRule, ...]:
+        index = getattr(self, "_turn_target_rules", None)
+        return index[1].get(actor.unit_id, ()) if index and index[0] == self.turn_number else ()
+
+    def excluded_skill_targets(self, actor: Unit, skill: Skill, payload: dict[str, Any]) -> dict[str, str]:
+        """Consult only rules registered by this actor's earlier targets this turn."""
+        excluded = {}
+        for rule in self.turn_target_rules(actor):
+            target = rule.owner
+            if (target is None or not target.alive or target.banished or target.position is None
+                    or self.units.get(target.unit_id) is not target
+                    or rule not in target.iter_components()):
+                continue
+            reason = rule.skill_target_exclusion(self, actor, skill, payload)
+            if reason:
+                excluded[target.unit_id] = reason
+        return excluded
+
+    def skill_target_rejection(self, actor: Unit, skill: Skill, payload: dict[str, Any],
+                               recipients: list[str] | None = None) -> str:
+        """Reject direct locks and areas with no other recipient before charging the skill."""
+        if not self.turn_target_rules(actor):
+            return ""
+        excluded = self.excluded_skill_targets(actor, skill, payload)
+        if not excluded:
+            return ""
+        if not skill.target_unit_is_anchor:
+            primary = payload.get("target_unit_id")
+            if primary and str(primary) in excluded:
+                return excluded[str(primary)]
+            for uid in self.payload_target_unit_ids(payload):
+                if uid in excluded:
+                    return excluded[uid]
+        if (recipients is None and payload.get("cells") and skill.selection_cells_are_effect_cells
+                and not skill.target_cells_are_geometry_only):
+            recipients = [u.unit_id for u in self.effect_units_at_cells(self.payload_positions(payload, "cells"))]
+        if recipients and all(uid in excluded for uid in recipients):
+            return excluded[recipients[0]]
+        return ""
+
+    def declared_reaction_recipients(self, actor: Unit, skill: Skill, payload: dict[str, Any]) -> list[Unit]:
+        """The source of the triggering action need not be hit by the response."""
+        ids = self.payload_target_unit_ids(payload)
+        targets = [self.units[uid] for uid in ids if uid in self.units]
+        cells = self.payload_positions(payload, "reaction_effect_cells")
+        if not cells and skill.selection_cells_are_effect_cells and skill.target_mode == "cell":
+            cells = self.payload_positions(payload, "cells")
+        if cells:
+            targets.extend(self.effect_units_at_cells(cells))
+        return list({u.unit_id: u for u in targets if not (skill.excludes_caster_from_effect and u is actor)
+                     and not (skill.excludes_allies_from_effect and u.player_id == actor.player_id)}.values())
+
+    def restricted_skill_preview(self, actor: Unit, skill: Skill, preview: dict[str, Any],
+                                 excluded: dict[str, str]) -> dict[str, Any]:
+        """Prune only complete patterns whose visible recipients are all excluded."""
+        selection = preview.get("selection") or {}
+        if (selection.get("mode") != "pattern_cells" or not skill.selection_cells_are_effect_cells
+                or skill.target_cells_are_geometry_only):
+            return preview
+        blocked_cells = {(cell.x, cell.y) for uid in excluded if self.unit_can_be_selected(self.units[uid], actor=actor)[0]
+                         for cell in self.unit_cells(self.units[uid])}
+        if not blocked_cells:
+            return preview
+        patterns = selection.get("patterns") or []
+        legal = []
+        for pattern in patterns:
+            if any((cell["x"], cell["y"]) in blocked_cells for cell in pattern):
+                cells = self.payload_positions({"cells": pattern}, "cells")
+                units = self.effect_units_at_cells(cells, ignore=actor if skill.excludes_caster_from_effect else None)
+                visible = [unit for unit in units if not (skill.excludes_allies_from_effect and unit.player_id == actor.player_id)
+                           and self.unit_can_be_selected(unit, actor=actor)[0]]
+                if visible and all(unit.unit_id in excluded for unit in visible):
+                    continue
+            legal.append(pattern)
+        if len(legal) == len(patterns):
+            return preview
+        valid_cells = {(cell["x"], cell["y"]) for pattern in legal for cell in pattern}
+        return {**preview, "selection": {**selection, "patterns": legal},
+                "cells": [cell for cell in preview.get("cells", ()) if (cell["x"], cell["y"]) in valid_cells]}
 
     def resolving_active_skill_from(self, source: Unit) -> bool:
         """Whether this effect comes from the declared active skill or one of its segments."""
@@ -162,6 +259,11 @@ class BattleDeclarationMixin:
                 suppress_logs=actor.is_stealthed(),
             )
         if action_type == "attack":
+            # Check the declared identity before a rider is redirected to a mount
+            # or a special attack expands the chosen unit into an area.
+            target = self.units.get(str(payload.get("target_unit_id") or ""))
+            if target is not None and self.is_prohibited_self_attack(actor, target, queued_payload):
+                raise ActionError("不能普攻自己。")
             for key in ("attack_cost", "attack_power_override", "attack_bonus"):
                 queued_payload.pop(key, None)
             queued_payload.pop("attack_cells", None)
@@ -219,7 +321,7 @@ class BattleDeclarationMixin:
                 declared_area_targets = (queued_payload.get("declared_area_target_ids")
                                          if queued_payload.get("restrict_area_attack_to_declared_targets") else None)
                 target_units = []
-                for unit in self.effect_units_at_cells(area_cells):
+                for unit in self.basic_attack_units_at_cells(actor, area_cells, queued_payload):
                     if declared_area_targets is not None and unit.unit_id not in declared_area_targets:
                         continue
                     if (
@@ -242,6 +344,11 @@ class BattleDeclarationMixin:
                     ok, reason = effect.can_attack_area(self, actor, target_units)
                     if not ok:
                         raise ActionError(reason)
+                if target_units and (rules := self.turn_target_rules(actor)):
+                    blocked = {rule.owner.unit_id for rule in rules if rule.owner in target_units
+                               and rule in rule.owner.iter_components() and not rule.can_be_attack_target(self, actor)[0]}
+                    if all(unit.unit_id in blocked for unit in target_units):
+                        raise ActionError("本回合不能再次攻击该区域内的单位。")
                 if not target_units and (
                     declared_area_targets is not None or not queued_payload.get("allow_empty_attack_cell")
                 ):
@@ -317,6 +424,12 @@ class BattleDeclarationMixin:
             )
         if action_type == "skill":
             skill = actor.get_skill(payload["skill_code"])
+            normalized = self.mounted_skill_payload(actor, skill, payload)
+            if normalized is not payload:
+                payload = normalized
+                for key in ("target_unit_id", "target_unit_ids"):
+                    if key in payload:
+                        queued_payload[key] = payload[key]
             selected_effect_source_id = str(payload.get("effect_source_unit_id") or "")
             if selected_effect_source_id and not any(
                 source.unit_id == selected_effect_source_id
@@ -333,10 +446,7 @@ class BattleDeclarationMixin:
             queued_payload.pop("target_cells_are_geometry_only", None)
             if skill.target_cells_are_geometry_only:
                 queued_payload["target_cells_are_geometry_only"] = True
-            queued_payload["target_mounted_rider_directly"] = any(
-                component.can_skill_target_mounted_rider_directly(self, actor, skill)
-                for component in actor.iter_components()
-            )
+            queued_payload["target_mounted_rider_directly"] = self.skill_targets_riders_directly(actor, skill)
             queued_payload["resolves_from_current_position"] = skill.resolves_from_current_position
             if actor.position is not None:
                 queued_payload["declared_source_x"] = actor.position.x
@@ -385,7 +495,11 @@ class BattleDeclarationMixin:
             ]
             target_cells = list(skill.get_target_cells_for_payload(self, actor, queued_payload))
             targets: list[str] = []
-            raw_targets = [*target_units, *([] if skill.target_cells_are_geometry_only
+            if (queued_payload["target_mounted_rider_directly"] and declared_targets
+                    and target_units and skill.target_mode in {"unit", "enemy", "ally", "multi_unit"}):
+                # A direct lock picks a body, not every other occupant of its square.
+                queued_payload["target_cells_are_geometry_only"] = True
+            raw_targets = [*target_units, *([] if queued_payload.get("target_cells_are_geometry_only")
                                            else self.units_at_cells(target_cells))]
             if queued_payload["target_mounted_rider_directly"]:
                 recipients = [unit for unit in raw_targets
@@ -398,7 +512,11 @@ class BattleDeclarationMixin:
                     continue
                 if unit.unit_id not in targets:
                     targets.append(unit.unit_id)
-            if queued_payload["target_mounted_rider_directly"]:
+            reason = self.skill_target_rejection(actor, skill, queued_payload, targets)
+            if reason:
+                raise ActionError(reason)
+            if queued_payload["target_mounted_rider_directly"] and any(
+                    getattr(component, "pierces_mounted_riders", False) for component in actor.iter_components()):
                 queued_payload["piercing_target_unit_ids"] = [
                     unit_id for unit_id in targets
                     if self.get_unit(unit_id).mounted_on_unit_id

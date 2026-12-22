@@ -1,3 +1,7 @@
+export function combatDuration(ms) {
+  return globalThis.WujiangBattleFeedback?.duration?.(ms) ?? ms;
+}
+
 // A snapshot gives us net HP, not a damage log. Use a matching attack only
 // for the timing and direction of the hit, never to infer a health change.
 function impactBeat(loss, beats) {
@@ -15,7 +19,7 @@ function lifeFraction(unit) {
 
 // Repeated hits resume from the visible bars, even after a full board repaint.
 export function sampleHealth(track, now) {
-  const elapsed = now - track.at;
+  const elapsed = (now - track.at) / (track.tempo || 1);
   if (elapsed < 0 && track.previous) return {...sampleHealth(track.previous, now), done:false};
   const progress = (delay, duration) => Math.min(1, Math.max(0, (elapsed - delay) / duration));
   const live = track.to + (track.from - track.to) * (1 - progress(0, track.healing ? 310 : 130)) ** 3;
@@ -68,12 +72,12 @@ export function createHealthTrails() {
       visible.add(unit.id);
       if (to === from) continue;
       const existing = tracks.get(unit.id);
-      const at = now + Math.min(420, pending.get(unit.id) || 0);
+      const at = now + Math.min(combatDuration(420), pending.get(unit.id) || 0);
       const last = existing ? sampleHealth(existing, at) : {live:from, echo:from};
       const healing = to > from;
       tracks.set(unit.id, {
         // Finish the preceding hit while the next projectile travels.
-        at, previous:at > now ? existing : null,
+        at, tempo:combatDuration(1), previous:at > now ? existing : null,
         from:healing ? Math.min(from, last.live) : last.live,
         trail:last.echo, to, healing,
       });
@@ -142,20 +146,22 @@ export function nudgePiece(stage, id, angle, distance, windup = 0) {
   const piece = [...stage.querySelectorAll('.board-piece[data-unit-id]')].find(item => item.dataset.unitId === String(id));
   const ring = piece?.querySelector('.piece-ring');
   if (!ring?.animate) return;
+  if (windup && ring.offsetWidth) distance = Math.min(distance, ring.offsetWidth * .2);
   const offset = factor => (Math.cos(angle) * distance * factor) + 'px ' + (Math.sin(angle) * distance * factor) + 'px';
-  const duration = windup ? windup + 135 : 235;
+  const duration = windup ? windup + combatDuration(135) : combatDuration(235);
+  const contact = windup ? windup / duration : .14;
   ring.animate([
     {translate:offset(0), offset:0},
     ...(windup ? [{translate:offset(-.45), offset:windup * .38 / duration}] : []),
-    {translate:offset(1), offset:windup ? windup / duration : .14, filter:windup ? 'none' : 'brightness(1.65)'},
-    {translate:offset(-.18), offset:.74, filter:'none'},
+    {translate:offset(1), offset:contact, filter:windup ? 'none' : 'brightness(1.65)'},
+    {translate:offset(-.18), offset:Math.max(contact, .74), filter:'none'},
     {translate:offset(0), offset:1},
   ], {duration, easing:'linear'});
 }
 
-export function attackWindup(stage, event, flight, mirror = false) {
-  const source = event.source_cell, target = event.target_cells?.[0];
-  if (!flight || !source || !target) return;
+export function attackWindup(stage, event, motion, flight, mirror = false) {
+  if (!flight || motion?.kind !== 'melee') return;
+  const {source, target} = motion;
   const angle = Math.atan2(target.y - source.y, (target.x - source.x) * (mirror ? -1 : 1));
-  nudgePiece(stage, event.actor_id, angle, 4, flight);
+  nudgePiece(stage, event.actor_id, angle, 9, flight);
 }

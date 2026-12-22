@@ -40,6 +40,129 @@ class DirectAIPerformanceTests(unittest.TestCase):
         if load_kernel() is None:
             self.skipTest('Optional native query module is not built')
 
+    def test_move_tree_preserves_every_path_and_the_order_of_cells_after_geometry_changes(self):
+        b, a, other = self.battle, self.actor, self.enemy
+        b.blocked_cells.update({(4, 2), (2, 4)})
+
+        def queries():
+            def route(x, y, exact=None):
+                try:
+                    path = b.find_path(a, Position(x, y), max_distance=4,
+                                       use_movement_cost=True, exact_distance=exact)
+                    self.assertIs(path[0], a.position)
+                    return path
+                except core.ActionError as exc:
+                    return str(exc)
+            return ([b.reachable_positions(a, max_distance=4, use_movement_cost=True, exact_distance=n)
+                     for n in (None, 1, 2, 4)],
+                    [route(x, y) for y in range(6) for x in range(6)], route(5, 2, 4))
+
+        with ai.ai_enemy_view(b, 1):
+            for variant in ("tie", "moved", "wall", "large"):
+                if variant == "moved":
+                    other.position = Position(4, 1)
+                elif variant == "wall":
+                    b.blocked_cells.clear()
+                elif variant == "large":
+                    a.set_footprint_offsets(((0, 0), (1, 0), (0, 1), (1, 1)))
+                with self.subTest(variant=variant):
+                    with mock.patch.dict(os.environ, WUJIANG_AI_MOVE_TREES="0"):
+                        expected = queries()
+                    self.assertEqual(queries(), expected)
+            first = b.find_path(a, Position(1, 2), max_distance=4, use_movement_cost=True)
+            first.clear()
+            self.assertEqual(b.find_path(a, Position(1, 2), max_distance=4, use_movement_cost=True),
+                             [a.position, Position(1, 2)])
+
+    def test_move_tree_rechecks_hooks_even_after_a_cache_hit(self):
+        from wujiang.tactical.placement_queries import ordinary_move_tree, unrestricted_move_destinations
+        b, a = self.battle, self.actor
+        trait = core.Trait("test", "").bind(a)
+        a.traits.append(trait)
+        self.assertIsNone(ordinary_move_tree(b, a, 4))
+        with ai.ai_enemy_view(b, 1):
+            first = ordinary_move_tree(b, a, 4)
+            self.assertIs(ordinary_move_tree(b, a, 4), first)
+            with mock.patch.object(b, "terrain_step_allowed", return_value=False):
+                self.assertIsNone(ordinary_move_tree(b, a, 4))
+                self.assertEqual(b.reachable_positions(a, max_distance=4, use_movement_cost=True), [])
+            with mock.patch.object(b, "all_units", return_value=[]):
+                self.assertIsNone(ordinary_move_tree(b, a, 4))
+            with mock.patch.object(trait, "normal_movement_step_cost", return_value=3):
+                self.assertIsNone(ordinary_move_tree(b, a, 4))
+                self.assertNotIn(Position(2, 4), b.reachable_positions(a, max_distance=4, use_movement_cost=True))
+            with mock.patch.object(trait, "normal_move_destination_allowed", return_value=False):
+                self.assertFalse(unrestricted_move_destinations(b, a))
+                self.assertEqual(b.action_snapshot_for(a)["move_targets"], [])
+            with mock.patch.object(self.enemy, "is_mount", True):
+                self.assertIsNone(ordinary_move_tree(b, a, 4))
+            b.special_terrain_cells.add((2, 2))
+            self.assertIsNone(ordinary_move_tree(b, a, 4))
+            b.special_terrain_cells.clear()
+            field = core.BattleFieldEffect("test", "")
+            field.allows_movement_step = lambda *args: False
+            b.field_effects.append(field)
+            self.assertIsNone(ordinary_move_tree(b, a, 4))
+            b.field_effects.clear()
+            status = core.StatusEffect("test", "")
+            status.allows_unit_position = lambda *args: False
+            a.statuses.append(status.bind(a))
+            self.assertIsNone(ordinary_move_tree(b, a, 4))
+
+    def test_move_queries_fall_back_without_native_proof_or_in_legacy_mode(self):
+        from wujiang.tactical.placement_queries import ordinary_move_tree, unrestricted_move_destinations
+        b, a = self.battle, self.actor
+        expected = b.reachable_positions(a, max_distance=4, use_movement_cost=True)
+        for fallback in (mock.patch("wujiang.platform.ai_prediction_native.load_kernel", return_value=None),
+                         prediction.prediction_rules(False)):
+            with fallback, ai.ai_enemy_view(b, 1):
+                self.assertIsNone(ordinary_move_tree(b, a, 4))
+                self.assertFalse(unrestricted_move_destinations(b, a))
+                self.assertEqual(b.reachable_positions(a, max_distance=4, use_movement_cost=True), expected)
+
+    def test_player_preview_and_pass_through_keep_original_search(self):
+        b, a = self.battle, self.actor
+        with ai.ai_enemy_view(b, 1), mock.patch("wujiang.tactical.placement_queries.ordinary_move_tree",
+                                                side_effect=AssertionError("unexpected tree")):
+            costs = {}
+            b.reachable_positions(a, max_distance=4, use_movement_cost=True, step_costs=costs)
+            self.assertIn("2,2", costs)
+            self.assertTrue(b.find_path(a, Position(5, 2), max_distance=4,
+                                        use_movement_cost=True, ignore_units=True))
+            b.reachable_positions(a, max_distance=4, use_movement_cost=True, straight_only=True)
+
+    def test_move_tree_preserves_actual_choices_all_candidate_scores_and_rng(self):
+        for code in ("excel_r120", "elite_soldier", "jade"):
+            with self.subTest(hero=code):
+                b = core.Battle(width=6, height=5)
+                b.chess_rng = random.Random(247)
+                a, other = create_hero(code, 1), create_hero("elite_soldier", 2)
+                b.add_unit(a, Position(1, 2))
+                b.add_unit(other, Position(4, 2))
+                b.configure_turn_order([a.unit_id, other.unit_id])
+                b.start_battle()
+                b.blocked_cells.add((2, 2))
+
+                def state():
+                    return pickle.dumps(b), random.getstate(), b.chess_rng.getstate()
+
+                def decide(flag):
+                    reports = []
+                    with mock.patch.dict(os.environ, WUJIANG_AI_MOVE_TREES=flag), prediction.prediction_observer(reports.append):
+                        action, actor = ai.choose_turn_bundle_action(b, [a], "standard")
+                    self.assertEqual(state(), before)
+                    self.assertTrue(reports[0]["candidates"])
+                    return (action, actor, reports[0]["candidates"]), reports[0]["statistics"]
+
+                before = state()
+                reference, _ = decide("0")
+                current, stats = decide("1")
+                self.assertEqual(current, reference)
+                if code == "excel_r120":
+                    from wujiang.platform.ai_prediction_native import load_kernel
+                    if load_kernel() is not None:
+                        self.assertGreater(stats.get("ordinary_move_tree_hits", 0), 0)
+
     def test_missing_native_module_uses_complete_original_rollback(self):
         self.actor.add_status(SynergyStatus('attribute', '雷', 2))
         before = pickle.dumps(self.battle), random.getstate()

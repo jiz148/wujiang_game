@@ -311,9 +311,9 @@ class BlindManaMovementTrait(Trait):
             return
         cost = max(0, len(ctx.path) - 1)
         if owner.current_mana + 1e-9 < cost:
-            raise ActionError("以魔代步的魔不足。")
+            raise ActionError(f"魔力不足。每走一格消耗 1 魔，这条路线需要 {cost} 魔。")
         spent = owner.spend_mana(cost)
         if spent:
-            battle.log(f"{owner.name} 以魔代步，消耗 {spent:g} 点魔。")
+            battle.log(f"{owner.name} 移动 {cost} 格，消耗 {spent:g} 点魔。")
 
 

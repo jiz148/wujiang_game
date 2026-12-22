@@ -31,6 +31,9 @@ class ReiWhirlSkill(Skill):
         super().__init__("rei_whirl", "回旋", "费2魔；对完整身体周围所有敌方单位造成当前攻的技能伤害。",
                          mana_cost=2, target_mode="self")
 
+    def directly_damages_on_use(self) -> bool:
+        return True
+
     def area_cells(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Position]:
         if "declared_area_cells" in payload:
             return battle.payload_positions(payload, "declared_area_cells")
@@ -130,6 +133,9 @@ class ReiTargetSkill(Skill):
     ai_payload_value_owned = True
     requires_direct_unit_target_line = False
 
+    def directly_damages_on_use(self) -> bool:
+        return False
+
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.all_units() if _present(unit)
                 and battle.unit_can_be_selected(unit, actor=actor)[0]]
@@ -178,7 +184,8 @@ class ReiTargetSkill(Skill):
 
 class ReiEvilGazeSkill(ReiTargetSkill):
     def __init__(self) -> None:
-        super().__init__("rei_evil_gaze", "邪恶视线", "2轮一次；选场上任意单位，破魔命中后其接下来两次本人轮初在本体5×5外则当轮速-1。",
+        super().__init__("rei_evil_gaze", "邪恶视线",
+                         "2轮一次；选择场上任意单位，破魔，没有伤害。目标接下来2个本人回合开始时，若在雷伊周围5×5外，则当回合速-1，最低为1。",
                          cooldown_turns=2, target_mode="unit")
 
     def ignores_shield_for_payload(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> bool:
@@ -189,7 +196,9 @@ class ReiEvilGazeSkill(ReiTargetSkill):
             target = self.target(battle, actor, payload)
         except ActionError:
             return -1000.0
-        if target.player_id == actor.player_id or target.magic_immunity or target.stat("speed") <= 1:
+        target = battle.effect_recipient(target)
+        if (target.player_id == actor.player_id or target.magic_immunity or target.stat("speed") <= 1
+                or target.direct_effects_blocked() or target.skill_non_damage_effects_blocked()):
             return -1000.0
         return (35.0 if _in_square(battle, target, actor) else 55.0) + 9.0 * min(5.0, target.stat("speed"))
 
@@ -228,7 +237,8 @@ class ReiReferenceSkill(ReiTargetSkill):
 
 class ReiKillerPowerSkill(ReiReferenceSkill):
     def __init__(self) -> None:
-        super().__init__("rei_killer_power", "杀人鬼之力", "2轮一次；选一敌人，接下来两次本人轮初在其5×5外则当轮速+1。",
+        super().__init__("rei_killer_power", "杀人鬼之力",
+                         "2轮一次；选择场上一名敌人，没有伤害。雷伊接下来2个本人回合开始时，若在该敌人周围5×5外，则当回合速+1。",
                          cooldown_turns=2, target_mode="enemy")
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
@@ -309,7 +319,8 @@ class ReiMurderStepStatus(StatusEffect):
 
 class ReiMurderStepSkill(ReiReferenceSkill):
     def __init__(self) -> None:
-        super().__init__("rei_murder_step", "杀人微步", "2轮一次；选敌人，持续当前和下一本人轮；真实位移经过其5×5时在轨迹合法格召一只分身。",
+        super().__init__("rei_murder_step", "杀人微步",
+                         "2轮一次；选择一名敌人，没有伤害。当前和下个本人回合，雷伊每次位移经过该敌人周围5×5时，可在范围内的轨迹合法格召唤一个分身。",
                          cooldown_turns=2, target_mode="enemy")
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:

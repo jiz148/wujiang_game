@@ -14,7 +14,7 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import KnockbackSkill
-from wujiang.tactical.heroes.mechanics.clone_split import link_clone_health, maybe_swap_new_clones
+from wujiang.tactical.heroes.mechanics.clone_split import link_clone_health
 
 
 def _visible(battle: Battle, observer: Unit, target: Unit) -> bool:
@@ -27,6 +27,8 @@ def _public_copy(component: BattleComponent, owner: Unit) -> BattleComponent:
     """Give a copied public component independent identity without cloning the battle graph."""
     replica = copy(component)
     BattleComponent.__init__(replica, component.name, component.description)
+    if isinstance(replica, Trait):
+        replica.inherit_source_text(component)
     replica.bind(owner)
     return replica
 
@@ -228,6 +230,7 @@ class ManaMindReadSkill(Skill):
 
 class ThoughtSketchCopy(AbstractHero):
     hero_code = "thought_sketch_clone"
+    is_unit_copy = True
     sync_health_with_source = True
 
     def __init__(self, player_id: int, source: Unit, unit_id: str) -> None:
@@ -247,7 +250,7 @@ class ThoughtSketchCopy(AbstractHero):
         self.footprint_offsets = list(source.footprint_offsets)
         self.stat_minimums = dict(source.stat_minimums)
         self.max_health = source.max_health
-        super().__init__(player_id, unit_id=unit_id, is_summon=True, is_clone=True)
+        super().__init__(player_id, unit_id=unit_id, is_summon=True)
         self.current_hp = source.current_hp
         self.current_mana = source.current_mana
         self.mana_points = source.mana_points
@@ -257,22 +260,21 @@ class ThoughtSketchCopy(AbstractHero):
         self.magic_immunity = source.magic_immunity
         self.physical_immunity = source.physical_immunity
         self.has_flying = source.has_flying
-        self.cannot_attack = False
-        self.cannot_use_skills = False
         self.statuses = [_public_copy(status, self) for status in source.statuses
                          if not getattr(status, "hidden", False)]
         del self._sketch_source
 
     def build_skills(self) -> list[Skill]:
-        return [_public_copy(skill, self) for skill in self._sketch_source.skills
+        # An action such as 米帕！ may ask the finished mirror for a fresh kit.
+        # Use its own public snapshot after releasing the original reference.
+        template = getattr(self, "_sketch_source", self)
+        return [_public_copy(skill, self) for skill in template.skills
                 if not getattr(skill, "hidden", False)]
 
     def build_traits(self) -> list[Trait]:
-        return [_public_copy(trait, self) for trait in self._sketch_source.traits
+        template = getattr(self, "_sketch_source", self)
+        return [_public_copy(trait, self) for trait in template.traits
                 if not getattr(trait, "hidden", False)]
-
-    def has_independent_clone_actions(self, battle: Battle) -> bool:
-        return True
 
 
 class ManaThoughtSketchSkill(Skill):
@@ -289,7 +291,7 @@ class ManaThoughtSketchSkill(Skill):
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [target for target in battle.all_units() if target is not actor
                 and target.alive and target.position is not None and not target.banished
-                and (not target.is_summon or target.is_clone)
+                and (not target.is_summon or target.is_clone or getattr(target, "is_unit_copy", False))
                 and battle.unit_can_be_selected(target, actor=actor)[0]
                 and battle.unit_target_in_range_and_line(actor, target, actor.targeting_range())
                 and self.destinations(battle, actor, target)]
@@ -418,6 +420,9 @@ class ManaThoughtSketchSkill(Skill):
         clone.current_hp = 0
         clone.alive = False
         battle.remove_unit(clone)
+        # Copies made by this action may have died with their HP template.
+        if any(not unit.alive for unit in battle.units.values()):
+            battle.cleanup_dead_units()
         battle.log_public_event(f"思想速写镜像{clone.name}完成一次行动后破坏。", source=clone)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
@@ -442,8 +447,6 @@ class ManaThoughtSketchSkill(Skill):
             return
         battle.summon_unit(clone, destination, summoner=actor)
         link_clone_health(battle, target, clone)
-        if target.player_id == actor.player_id:
-            maybe_swap_new_clones(battle, target, [clone])
         options = self._clone_actions(battle, clone)
         if not options:
             self._remove_clone(battle, clone)

@@ -55,6 +55,7 @@ def own_giants(battle: Battle, actor: Unit) -> list[Unit]:
 
 
 class SummonFlameGiantSkill(Skill):
+    public_summon_type = FlameGiantUnit
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
@@ -311,7 +312,7 @@ class TeamHealSkill(Skill):
                          max_uses_per_battle=1, target_mode="self")
 
     def allies(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.player_units(actor.player_id)
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id))
                 if unit.alive and not unit.banished and unit.position is not None]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:

@@ -299,6 +299,7 @@ class HellGoldHoleField(BattleFieldEffect):
         if source is None or active_unit is None:
             return
         deferred = getattr(self, "deferred_recipients", None)
+        active_unit = battle.mount_or_self(active_unit)
         if deferred:
             deferred.discard(active_unit.unit_id)
         if not self._affected(battle, active_unit):

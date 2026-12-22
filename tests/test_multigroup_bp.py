@@ -4,6 +4,7 @@ import sys
 import unittest
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -12,6 +13,28 @@ from wujiang.tactical.rooms.multiplayer import GameRoom, RoomError, bp_tier_roun
 
 
 class MultigroupDraftTests(unittest.TestCase):
+    def post_choice(self, room, token, code, step, *, status=400):
+        from wujiang.platform.http import runtime
+        from wujiang.platform.http.context import RequestContext
+        from wujiang.tactical import api
+
+        payload = {"room_id": room.room_id, "player_token": token, "hero_code": code, **step}
+        ctx = RequestContext(SimpleNamespace(headers={}), "POST", "/api/rooms/bp/choose", payload=payload)
+        with (patch.object(api.ROOMS, "get_room", return_value=room),
+              patch.object(runtime.MATCH_HISTORY_STORE, "bp_rates", return_value={}),
+              patch.object(api, "request_base_url", return_value=None),
+              patch.object(api, "json_response") as reply):
+            api.post_rooms_bp_choose(ctx)
+        reply.assert_called_once()
+        _, actual, result = reply.call_args.args
+        self.assertEqual(actual, status, result.get("error"))
+        return result
+
+    @staticmethod
+    def choice_step(bp):
+        return dict(draft_id=bp["draft_id"], step_index=bp["step_index"],
+                    kind=bp["current_kind"], participant_id=bp["current_team_id"])
+
     def draft(self, teams, *, levels=(1, 10), mode="tier", size=3, rounds=2, level_cap=None):
         room = GameRoom("MULTIBP", mode="bp", seat_count=len(teams))
         tokens = {1: room.create_host("A")[1]}
@@ -56,6 +79,67 @@ class MultigroupDraftTests(unittest.TestCase):
         self.assertEqual(state["phase"], "review")
         room.open_bp_assign(tokens[1])
         self.assertEqual(room._bp_public_state()["draft_steps"], [])
+
+    def test_late_ban_cannot_become_a_second_ban_or_a_pick(self):
+        room, tokens = self.draft([1, 1, 2, 2], mode="full", size=5)
+        first = self.choice_step(room._bp_public_state())
+        slot = first["participant_id"]
+        token = tokens[slot]
+        target, other = room._bp_candidates("ban", slot)[:2]
+        # One tab advances, the other is still displaying the first ban.
+        result = self.post_choice(room, token, other, first, status=200)
+        self.assertEqual(result["room"]["bp"]["step_index"], 1)
+        for index, kind in [(1, "ban"), (8, "pick")]:
+            while len(room.bp_actions) < index:
+                _, current = room._bp_sequence()[len(room.bp_actions)]
+                code = next(c for c in room._bp_candidates("ban", current) if c != target)
+                room.bp_choose(tokens[current], code)
+            self.assertEqual(room._bp_sequence()[index], (kind, slot))
+            self.assertIn(target, room._bp_candidates(kind, slot))
+            result = self.post_choice(room, token, target, first)
+            self.assertIn("步骤已变化", result["error"])
+            latest = result["state"]["room"]["bp"]
+            self.assertEqual((latest["step_index"], latest["current_kind"]), (index, kind))
+            self.assertEqual(len(room.bp_actions), index)
+            self.assertFalse(room.bp_choice_samples)
+        self.post_choice(room, token, target, self.choice_step(latest), status=200)
+        self.assertEqual(room._bp_picks(slot), [target])
+
+    def test_http_requires_the_exact_step_and_authorized_seat(self):
+        room, tokens = self.draft([2, 1], levels=(5,), rounds=1)
+        bp = room._bp_public_state()
+        step = self.choice_step(bp)
+        slot = step["participant_id"]
+        captain = bp["captains"][slot]
+        self.assertNotEqual(captain, slot)
+        target = room._bp_candidates(step["kind"], slot)[0]
+        for stale in ({}, {**step, "kind": "pick"}, {**step, "participant_id": 3 - slot},
+                      {**step, "step_index": False}, {**step, "step_index": "0"}):
+            self.post_choice(room, tokens[captain], target, stale)
+        self.post_choice(room, tokens[slot], target, step)
+        self.assertFalse(room.bp_actions)
+        self.post_choice(room, tokens[captain], target, step, status=200)
+
+    def test_reconnect_preserves_draft_but_same_room_rematch_rejects_old_page(self):
+        with patch("secrets.choice", side_effect=lambda choices: choices[0]):
+            room, tokens = self.draft([1, 2], mode="full")
+            first = self.choice_step(room._bp_public_state())
+            room = GameRoom.from_checkpoint_bytes(room.checkpoint_bytes())
+            self.assertEqual(self.choice_step(room._bp_public_state()), first)
+            room._begin_bp()
+        new = self.choice_step(room._bp_public_state())
+        self.assertNotEqual(first["draft_id"], new["draft_id"])
+        self.assertEqual({**first, "draft_id": new["draft_id"]}, new)
+        target = room._bp_candidates("ban", 1)[0]
+        result = self.post_choice(room, tokens[1], target, first)
+        self.assertIn("新的禁选", result["error"])
+        self.assertEqual(result["state"]["room"]["bp"]["draft_id"], new["draft_id"])
+        self.assertFalse(room.bp_actions)
+        del room.bp_draft_id
+        restored = GameRoom.from_checkpoint_bytes(room.checkpoint_bytes())
+        resumed = self.choice_step(restored._bp_public_state())
+        self.assertTrue(resumed["draft_id"])
+        self.post_choice(restored, tokens[1], target, resumed, status=200)
 
     def test_level_one_and_ten_have_enough_unique_picks_even_with_legacy_repeat_flag(self):
         known = hero_lookup()

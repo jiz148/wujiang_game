@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import (
-    Battle, DamageContext, Position, QueuedAction, Skill, TargetContext, Trait, Unit,
+    Battle, DamageContext, Position, QueuedAction, Skill, Trait, Unit,
 )
 from wujiang.tactical.heroes.ancient_dragon_family import StationaryDragonDiscount, ancient_dragon_origin
 from wujiang.tactical.heroes.common import positions_to_dict
@@ -200,8 +200,6 @@ class DragonSmashSkill(Skill):
 
 
 class HammerRoarStatus(DragonGuardStatus):
-    half_pierce_damage_skills_only = True
-
     def __init__(self, *, self_cast: bool) -> None:
         super().__init__(self_cast=self_cast)
         self.name = "锤星龙吼"
@@ -209,10 +207,6 @@ class HammerRoarStatus(DragonGuardStatus):
         self.defense_delta = 2
         self.speed_delta = 2
         self.duration = 5 if self_cast else 4
-
-    def on_targeted(self, battle: Battle, ctx: TargetContext) -> None:
-        if ctx.actor is self.owner and (ctx.damage_target or "attack" in ctx.tags):
-            ctx.half_ignore_shield = True
 
 
 class HammerDragonRoarSkill(Skill):

@@ -498,7 +498,7 @@ class AISupportScoring:
                 resolved.update(attack_cells=self.services.positions_to_payload(cells), area_attack=True)
                 affects_allies = all(component.basic_attack_area_affects_allies(battle, actor, resolved)
                                       for component in actor.iter_components())
-                targets = [target for target in battle.effect_units_at_cells(cells)
+                targets = [target for target in battle.basic_attack_units_at_cells(actor, cells, resolved)
                            if target.player_id != actor.player_id or affects_allies]
             else:
                 target = battle.units.get(str(payload.get("target_unit_id") or ""))

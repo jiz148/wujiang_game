@@ -163,6 +163,7 @@ class OgreCallSacrifice(StatusEffect):
 
 class OgreCallSkill(Skill):
     """Choose a stat and friendly recipient, then its landing via owned prompt."""
+    public_option_text = "本场自身{choice}，将另一名友军移到自己周围的合法格。"
 
     is_displacement_skill = True
     requires_damage_choice = True
@@ -373,6 +374,18 @@ class OgreTargetSkill(Skill):
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
+    def directly_damages_on_use(self) -> bool:
+        return False
+
+    def ai_control_recipient(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> Unit | None:
+        try:
+            target = battle.effect_recipient(self.selected(battle, actor, payload))
+        except ActionError:
+            return None
+        if target.magic_immunity or target.direct_effects_blocked() or target.skill_non_damage_effects_blocked():
+            return None
+        return target
+
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.enemy_units(actor.player_id)
                 if _present(unit) and battle.unit_can_be_selected(unit, actor=actor)[0]
@@ -449,15 +462,12 @@ class OgreEyeSkill(OgreTargetSkill):
 
     def __init__(self) -> None:
         super().__init__("ogre_eye", "食人魔的魔眼",
-                         "本场一次；破魔；命中敌人后令其三个本人轮不能使用技能。",
+                         "本场一次，破魔，没有伤害。命中的敌人三个本人回合内不能使用技能。",
                          max_uses_per_battle=1, target_mode="unit")
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        try:
-            target = self.selected(battle, actor, payload)
-        except ActionError:
-            return -1000.0
-        if target.magic_immunity or target.has_status("食人魔魔眼封技"):
+        target = self.ai_control_recipient(battle, actor, payload)
+        if target is None or target.has_status("食人魔魔眼封技"):
             return -1000.0
         usable = sum(skill.timing in {"active", "passive", "reaction", "instant"}
                      for skill in target.action_skills())
@@ -488,7 +498,7 @@ class OgreTripwireLock(StatusEffect):
 class OgreTripwireSkill(OgreTargetSkill):
     def __init__(self) -> None:
         super().__init__("ogre_tripwire", "绊马索",
-                         "每3本人轮一次；破魔且追踪回避；命中后至目标下个本人轮结束前不能移动。",
+                         "每三个本人回合一次，破魔，追踪回避，没有伤害。命中后至目标下个本人回合结束前不能移动。",
                          cooldown_turns=3, target_mode="unit")
 
     def queued_payload_metadata(self, battle: Battle, actor: Unit,
@@ -511,11 +521,8 @@ class OgreTripwireSkill(OgreTargetSkill):
             battle.log_public_event(f"{actor.name} 的绊马索追踪 {target.name} 的回避落点。", source=actor, target=target)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        try:
-            target = self.selected(battle, actor, payload)
-        except ActionError:
-            return -1000.0
-        if target.magic_immunity or target.cannot_move or target.has_status("绊马索禁移"):
+        target = self.ai_control_recipient(battle, actor, payload)
+        if target is None or target.cannot_move or target.has_status("绊马索禁移"):
             return -1000.0
         return 24.0 + 6.0 * target.stat("speed")
 

@@ -2,6 +2,7 @@ import { $ } from '../core/dom.js';
 import { state } from '../core/state.js';
 import { bpChoose, openBpAssign, setBpTeamAi, startRoomBattle } from './room-api.js';
 import { hideHeroHover, renderHeroDetails } from './hero-hover.js';
+import { traitLines } from './trait-text.js';
 
 function element(tag, text, className = '') {
   const node = document.createElement(tag);
@@ -27,6 +28,10 @@ function selectedRates(bp) {
 
 function rateText(numerator, denominator) {
   return denominator ? `${(100 * numerator / denominator).toFixed(1)}%` : "—";
+}
+
+function winRateLabel(row) {
+  return `胜率 ${rateText(row?.wins, row?.picks)}`;
 }
 
 const rateScope = {lineup: "各方阵容相同", overall: "全部对局综合"};
@@ -74,7 +79,7 @@ function rateControls(bp, draft, matrix) {
 function baseStats(hero) {
   const strip = element("div", "", "bp-base-stats");
   strip.setAttribute("aria-label", "基础数值");
-  for (const [key, label] of [["attack_range", "射程"], ["speed", "速度"], ["attack", "攻击"], ["defense", "防御"], ["mana", "魔力"]]) {
+  for (const [key, label] of [["attack", "攻"], ["defense", "守"], ["speed", "速"], ["attack_range", "范"], ["mana", "魔"]]) {
     const entry = element("span", "");
     entry.append(element("small", label), element("strong", String(hero.stats?.[key] ?? "—")));
     strip.append(entry);
@@ -82,8 +87,9 @@ function baseStats(hero) {
   return strip;
 }
 
-function abilitySummary(hero, expanded) {
+function abilityInfo(hero, view) {
   const box = element("div", "", "bp-abilities");
+  const expanded = view !== "summary";
   const skills = Object.entries(hero.skill_costs || {});
   const line = element("div", "", "bp-costs");
   if (skills.length) {
@@ -95,14 +101,24 @@ function abilitySummary(hero, expanded) {
       line.append(entry);
     }
     if (!expanded && skills.length > 3) line.append(element("small", `另 ${skills.length - 3} 项`));
-  } else {
+    box.append(line);
+  } else if (view !== "full" && hero.raw_trait_text && hero.raw_trait_text !== "无") {
     line.append(element("small", "技能"), element("span", hero.raw_skill_text || "无"));
+    box.append(line);
   }
-  box.append(line);
-  const trait = hero.raw_trait_text && hero.raw_trait_text !== "无" ? hero.raw_trait_text : "";
-  const summary = element("p", "", "bp-ability-text");
-  summary.append(element("small", trait ? "特性" : "技能"), element("span", trait || hero.raw_skill_text || "无"));
-  box.append(summary);
+  if (view === "full") {
+    const raw = element("div", "", "bp-hero-raw");
+    renderHeroDetails(raw, hero);
+    box.append(raw);
+    return box;
+  }
+  const traits = traitLines(hero);
+  const lines = traits[0][1] === "无" ? [["技能", hero.raw_skill_text || "无"]] : traits;
+  for (const [label, text] of lines) {
+    const summary = element("p", "", "bp-ability-text");
+    summary.append(element("small", label), element("span", text));
+    box.append(summary);
+  }
   return box;
 }
 
@@ -116,7 +132,11 @@ function createHeroDetails(bp, draft, unavailable) {
   panel.setAttribute("aria-label", "武将信息");
   const header = element("div", "", "bp-profile-head");
   const body = element("div", "", "bp-hero-details__body");
-  panel.append(header, body);
+  // Keep confirmation outside the changing preview. It must not be replaced
+  // between pointerdown and click, even when crossing another card.
+  const decision = element("div", "", "bp-decision");
+  decision.append(header);
+  panel.append(decision, body);
   let activeAnchor = null;
   const control = (label, style, run) => {
     const button = element("button", label, style);
@@ -127,7 +147,7 @@ function createHeroDetails(bp, draft, unavailable) {
   const removePin = (hero, compact = false) => {
     const button = control("", "bp-unpin", () => {
       draft.pins = draft.pins.filter(code => code !== hero.code);
-      draft.view = "summary";
+      draft.view = "full";
       restore();
     });
     if (!compact) button.append(element("span", hero.name));
@@ -138,7 +158,7 @@ function createHeroDetails(bp, draft, unavailable) {
   };
   const compare = (pins) => {
     const close = control("返回资料", "bp-compare-close", () => {
-      draft.view = "summary";
+      draft.view = "full";
       restore();
     });
     header.append(element("strong", "武将对比", "hero-hover__title"),
@@ -148,15 +168,16 @@ function createHeroDetails(bp, draft, unavailable) {
       const title = element("div", "", "bp-comparison__title");
       title.append(element("strong", hero.name), removePin(hero, true));
       const meta = [`${hero.level} 点`, heroProfile(hero), unavailable(hero)].filter(Boolean).join(" · ");
-      card.append(title, element("small", meta), baseStats(hero), abilitySummary(hero, true));
+      card.append(title, element("small", meta), baseStats(hero), abilityInfo(hero, "compare"));
       body.append(card);
     }
   };
   const show = (anchor, hero) => {
-    if (anchor && draft.view !== "summary") return;
+    if (anchor && draft.view === "compare") return;
     if (anchor && anchor === activeAnchor) return;
     activeAnchor = anchor;
-    panel.scrollTop = 0;
+    if (anchor && !draft.previewing) draft.detailsScroll = panel.scrollTop;
+    draft.previewing = Boolean(anchor);
     const pins = draft.pins.map(heroByCode).filter(Boolean);
     const comparing = draft.view === "compare" && pins.length === 2;
     const expanded = draft.view === "full" && Boolean(hero);
@@ -165,10 +186,17 @@ function createHeroDetails(bp, draft, unavailable) {
     panel.classList.toggle("is-full", expanded);
     header.replaceChildren();
     body.replaceChildren();
+    panel.scrollTop = 0;
     if (comparing) return compare(pins);
-    const selected = hero && hero.code === draft.selectedCode;
+    const selected = hero && hero.code === draft.inspectedCode;
     const heading = element("div", "", "bp-profile-name");
-    heading.append(element("strong", hero?.name || "武将资料", "hero-hover__title"));
+    const title = element("strong", "", "hero-hover__title");
+    if (hero && bp.phase === "draft") {
+      const armed = hero.code === draft.selectedCode;
+      title.append(element("span", armed ? "已选中" : "预览", armed ? "bp-view is-chosen" : "bp-view"));
+    }
+    title.append(element("span", hero?.name || "武将资料"));
+    heading.append(title);
     if (hero) {
       const meta = [`${hero.level} 点`, heroProfile(hero), unavailable(hero)].filter(Boolean).join(" · ");
       heading.append(element("small", meta));
@@ -184,7 +212,7 @@ function createHeroDetails(bp, draft, unavailable) {
       if (selected && !draft.pins.includes(hero.code)) {
         header.append(control(pins.length ? "加入对比" : "固定对比", "bp-pin", () => {
           draft.pins.push(hero.code);
-          draft.view = draft.pins.length === 2 ? "compare" : "summary";
+          if (draft.pins.length === 2) draft.view = "compare";
           restore();
         }));
       }
@@ -193,29 +221,37 @@ function createHeroDetails(bp, draft, unavailable) {
       body.append(element("p", pins.length === 1 ? "再点选一名武将，加入对比。" : "点选武将看技能，可固定两名武将对比。"));
       return;
     }
-    if (selected) header.append(control(expanded ? "收起" : "详情", "bp-profile-more", () => {
-      draft.view = expanded ? "summary" : "full";
-      restore();
-    }));
+    if (selected) {
+      const toggle = control(expanded ? "收起" : "详情", "bp-profile-more", () => {
+        draft.view = expanded ? "summary" : "full";
+        restore();
+      });
+      toggle.setAttribute("aria-expanded", String(expanded));
+      header.append(toggle);
+    }
     const overview = element("div", "", "bp-overview");
-    overview.append(baseStats(hero), abilitySummary(hero, expanded));
+    overview.append(baseStats(hero), abilityInfo(hero, draft.view));
     body.append(overview);
-    const raw = element("div", "", "bp-hero-raw");
-    renderHeroDetails(raw, hero);
-    raw.hidden = !expanded;
-    body.append(raw);
     if (bp.phase === "draft") {
       const row = selectedRates(bp)[hero.code] || {};
       const metrics = element("div", "", "bp-hero-rates");
       const side = bp.current_kind === "ban" ? "对手选取" : "当前方选取";
       metrics.append(element("strong", `选取率 ${rateText(row.picks, row.available)}`),
-        element("strong", `胜率 ${rateText(row.wins, row.picks)}`),
-        element("small", row.available ? `${side} · ${rateScope[row.scope] || rateScope.overall} · 可选 ${row.available} 次 · 选取 ${row.picks} 次 · 获胜 ${row.wins} 次` : "当前条件暂无样本"));
+        element("strong", winRateLabel(row)));
+      if (row.available) {
+        metrics.append(element("small", `${side} · ${rateScope[row.scope] || rateScope.overall}`),
+          element("small", `可选 ${row.available} 次 · 选取 ${row.picks} 次 · 获胜 ${row.wins} 次`));
+      } else {
+        metrics.append(element("small", "当前条件暂无样本"));
+      }
       body.append(metrics);
     }
   };
   // 悬停和键盘预览不改动待确认的武将，也不替换已固定的对比。
-  const restore = () => show(null, heroByCode(draft.selectedCode));
+  const restore = () => {
+    show(null, heroByCode(draft.inspectedCode));
+    panel.scrollTop = draft.detailsScroll || 0;
+  };
   const bind = (anchor, hero) => {
     const reveal = () => show(anchor, hero);
     const leave = () => { if (activeAnchor === anchor) restore(); };
@@ -224,7 +260,7 @@ function createHeroDetails(bp, draft, unavailable) {
     anchor.addEventListener("mouseleave", leave);
     anchor.addEventListener("blur", leave);
   };
-  return { panel, bind, restore };
+  return { panel, decision, bind, restore };
 }
 
 function heroByCode(code) {
@@ -267,18 +303,24 @@ function draftColumns(participants) {
 }
 
 function syncBpSelection(room, bp) {
-  const identity = JSON.stringify([room.room_id, room.viewer_player_id]);
+  const identity = JSON.stringify([room.room_id, room.viewer_player_id, bp.draft_id]);
   const step = JSON.stringify([bp.phase, bp.step_index, bp.current_kind, bp.current_team_id]);
   const sameRoom = activeDraft?.identity === identity;
   if (sameRoom && activeDraft.step === step) return activeDraft;
-  const keepPins = sameRoom && bp.phase !== "assign" && Number(bp.step_index) >= activeDraft.index;
+  const index = Number(bp.step_index);
+  const previous = sameRoom && bp.phase !== "assign" && index >= activeDraft.index ? activeDraft : null;
+  const browse = bp.phase === "draft" ? previous : null;
+  const newLevel = browse && bp.format === "tier" && bp.current_level !== browse.level;
+  // Browsing belongs to the player. Permission to commit is for one step only.
   activeDraft = {
-    identity, step, selectedCode: "", query: "", pending: false,
-    index: Number(bp.step_index), all: false, collapsedLevels: new Set(),
-    pins: keepPins ? activeDraft.pins : [],
-    view: keepPins && activeDraft.view === "compare" ? "compare" : "summary",
+    identity, step, index, level: bp.current_level, selectedCode: "", pending: false,
+    inspectedCode: browse?.inspectedCode || "", query: browse?.query || "",
+    scrollTop: newLevel ? 0 : browse?.scrollTop || 0, all: Boolean(browse?.all),
+    locateLevel: newLevel && browse.all, collapsedLevels: new Set(browse?.collapsedLevels),
+    pins: previous?.pins || [], view: previous?.view === "compare" ? "compare" : browse?.view || "full",
     alert: element("p", "", "bp-error"),
   };
+  if (newLevel) activeDraft.collapsedLevels.delete(Number(bp.current_level));
   activeDraft.alert.setAttribute("role", "alert");
   activeDraft.alert.hidden = true;
   return activeDraft;
@@ -331,6 +373,7 @@ function sideColumn(player, bp, select) {
     for (const action of actions) {
       const tag = element("button", action.hero_name || heroName(action.hero_code), `bp-tag is-${kind}`);
       tag.type = "button";
+      tag.dataset.step = String(bp.actions.indexOf(action));
       tag.addEventListener("click", () => select(action.hero_code));
       row.append(tag);
     }
@@ -413,6 +456,15 @@ function heroSearch(bp, draft, board, groups, cells, select) {
         const outside = query && (state.heroes || []).some(hero => !cells.has(hero.code) && matches(keywords(hero)));
         empty.append(element("span", outside ? "匹配的武将不在本局武将池" : "没有匹配的武将"));
       }
+      if (query) {
+        const clear = element("button", "清除筛选", "bp-search-clear");
+        clear.type = "button";
+        clear.addEventListener("click", () => {
+          search.value = draft.query = "";
+          change(false);
+        });
+        empty.append(clear);
+      }
     }
     if (cells.get(draft.selectedCode)?.cell.hidden) select("");
   };
@@ -470,16 +522,21 @@ function heroBoard(bp, draft, details, commit) {
       const entry = cells.get(draft.selectedCode);
       return mine && entry && !entry.cell.hidden && legal(entry.hero) ? entry.hero : null;
     };
+    const verb = kind === "ban" ? "确认禁用" : "确认选取";
+    commit.dataset.verb = verb;
     draft.syncControls = () => {
       const hero = candidate();
-      const verb = kind === "ban" ? "确认禁用" : "确认选取";
       commit.hidden = !mine;
       commit.disabled = !hero || draft.pending || Boolean(state.connectionLostAt);
-      commit.textContent = hero ? `${verb} ${hero.name}` : verb;
+      const label = hero ? `${verb} ${hero.name}` : verb;
+      if (commit.textContent !== label) {
+        commit.textContent = label;
+        commit.setAttribute("aria-label", label);
+      }
     };
     commit.addEventListener("click", () => {
       const hero = candidate();
-      if (hero && !commit.disabled) void submit(draft, () => bpChoose(hero.code));
+      if (hero && !commit.disabled) void submit(draft, () => bpChoose(hero.code, bp));
     });
   }
   const mark = (code, selected) => {
@@ -488,12 +545,15 @@ function heroBoard(bp, draft, details, commit) {
     cell.classList.toggle("is-selected", selected);
     cell.setAttribute("aria-pressed", String(selected));
   };
-  const select = (code, restore = false) => {
-    if (!restore && draft.pending && code) return;
-    if (!restore) draft.view = "summary";
+  const select = code => {
+    if (draft.pending && code) return;
+    draft.view = "full";
+    draft.detailsScroll = 0;
     mark(draft.selectedCode, false);
-    draft.selectedCode = code;
-    mark(code, true);
+    draft.inspectedCode = code;
+    const entry = cells.get(code);
+    draft.selectedCode = mine && entry && !entry.cell.hidden && legal(entry.hero) ? code : "";
+    mark(draft.selectedCode, true);
     draft.syncControls?.();
     details.restore();
   };
@@ -532,13 +592,13 @@ function heroBoard(bp, draft, details, commit) {
       cell.type = "button";
       cell.dataset.code = hero.code;
       const reason = unavailableReason(bp, hero);
-      const profile = [hero.role, hero.stats?.attack_range != null ? `射 ${hero.stats.attack_range}` : "",
-        hero.stats?.speed != null ? `速 ${hero.stats.speed}` : ""].filter(Boolean).join(" · ");
+      const stat = selectedRates(bp)[hero.code];
+      const profile = [hero.role, bp.phase === "draft" ? winRateLabel(stat) : ""].filter(Boolean).join(" · ");
       cell.dataset.profile = profile;
+      if (bp.phase === "draft" && stat?.picks) cell.dataset.winRate = winRateLabel(stat);
       cell.title = [hero.name, profile, reason].filter(Boolean).join(" · ");
       cell.setAttribute("aria-label", cell.title);
       cell.setAttribute("aria-pressed", "false");
-      const stat = selectedRates(bp)[hero.code];
       if (heatVisible && stat?.picks && legal(hero) && tone !== "is-picked") {
         const intensity = (stat.picks / stat.available + stat.wins / stat.picks) / 2;
         cell.classList.add(`bp-heat-${Math.min(3, Math.floor(4 * intensity))}`);
@@ -552,7 +612,9 @@ function heroBoard(bp, draft, details, commit) {
     board.append(block);
   });
   const tools = heroSearch(bp, draft, board, groups, cells, select);
-  select(draft.selectedCode, true);
+  mark(draft.selectedCode, true);
+  draft.syncControls?.();
+  details.restore();
   return { board, select, ...tools };
 }
 
@@ -667,7 +729,8 @@ function draftOrder(bp, players, draft, details) {
     updateControls();
   };
   const locate = () => {
-    const context = Math.floor(track.clientWidth / (3 * anchor.offsetWidth));
+    const visible = Math.floor(track.clientWidth / anchor.offsetWidth);
+    const context = Math.max(Math.floor(visible / 3), Math.min(draft.recent.length, visible - 1));
     scrollTo(cells[Math.max(0, current - Math.max(1, context))]?.offsetLeft || 0);
   };
   const button = (text, cls, label, click) => {
@@ -706,7 +769,8 @@ function draftOrder(bp, players, draft, details) {
         const left = draft.orderScroll;
         strip.classList.toggle("is-scrollable", false);
         strip.classList.toggle("is-scrollable", track.scrollWidth > track.clientWidth + 1);
-        if (left == null || home.disabled) locate();
+        if (left == null && reviewing && draft.recent.length) scrollTo(track.scrollWidth);
+        else if (left == null || home.disabled) locate();
         else scrollTo(left);
       };
       resize();
@@ -717,6 +781,35 @@ function draftOrder(bp, players, draft, details) {
       }
     },
   };
+}
+
+// Only mark new AI decisions. Never queue a server action or hold up the next turn.
+function recentBpAiSteps(bp, seats, previous, draft) {
+  if (previous && (draft.identity !== previous.identity || previous === draft)) return [];
+  const ai = new Set(seats.filter(seat => seat.is_ai).map(seat => Number(seat.player_id)));
+  const steps = [];
+  for (let i = previous?.index || 0; i < (bp.actions || []).length; i++) {
+    const action = bp.actions[i];
+    if (ai.has(Number(bp.captains?.[action.team_id]))) steps.push(i);
+    else if (!previous) return []; // Reconnecting mid-draft, not the opening sequence.
+  }
+  return steps;
+}
+
+function highlightBpAiSteps(panel, bp, steps) {
+  if (!steps.length || globalThis.WujiangBattleFeedback?.reducedMotion?.()
+      || globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  const interval = Math.min(220, 620 / Math.max(1, steps.length - 1));
+  steps.forEach((index, i) => {
+    const color = bp.actions[index].kind === "ban" ? "#ff8967" : "#74c5ff";
+    const selector = `.bp-tag[data-step="${index}"],.bp-order__step[data-index="${index}"] .bp-order__body`;
+    for (const item of panel.querySelectorAll?.(selector) || []) {
+      item.animate?.([
+        {boxShadow:`inset 0 0 0 2px ${color}, inset 0 0 28px ${color}66`, color:"#fff"},
+        {boxShadow:`inset 0 0 0 1px ${color}00, inset 0 0 0 ${color}00`},
+      ], {duration:500, delay:i * interval, easing:"ease-out"});
+    }
+  });
 }
 
 function renderDraftStage(panel, bp, seats, draft) {
@@ -736,7 +829,7 @@ function renderDraftStage(panel, bp, seats, draft) {
   const reviewLabel = state.room.viewer_is_host ? "禁选结束" : "禁选结束，等待房主进入分配";
   const line = element("p", reviewing ? reviewLabel : `${who}${kindLabel}${tier}`, "bp-phase__line");
   line.setAttribute("role", "status");
-  const commit = element("button", reviewing ? "进入分配" : "", "bp-commit");
+  const commit = element("button", reviewing ? "进入分配" : "", reviewing ? "bp-commit" : `bp-commit is-${kind}`);
   commit.type = "button";
   if (reviewing) {
     commit.hidden = !state.room.viewer_is_host;
@@ -755,7 +848,8 @@ function renderDraftStage(panel, bp, seats, draft) {
     });
     if (tags.children.length) banner.append(tags);
   }
-  banner.append(commit);
+  if (reviewing) banner.append(commit);
+  else details.decision.append(commit);
   appendDraftHeader(stage, banner, bp, draft);
   const players = draftParticipants(bp, seats);
   const order = draftOrder(bp, players, draft, details);
@@ -801,6 +895,11 @@ function renderDraftStage(panel, bp, seats, draft) {
     stage.querySelector?.(".bp-tier-schedule__round.is-current")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   board.scrollTop = draft.scrollTop ?? 0;
+  if (draft.locateLevel) {
+    const current = matrix.board.querySelector?.(".bp-level.is-current:not([hidden])");
+    if (current) board.scrollTop += current.getBoundingClientRect().top - toolbar.getBoundingClientRect().bottom;
+    draft.locateLevel = false;
+  }
   board.addEventListener("scroll", () => { draft.scrollTop = board.scrollTop; });
 }
 
@@ -896,6 +995,9 @@ export function renderBpPanel() {
   }
   const bp = room.bp || {};
   const previous = activeDraft;
+  if (previous && !previous.previewing) {
+    previous.detailsScroll = panel.querySelector?.(".bp-hero-details")?.scrollTop || 0;
+  }
   const draft = syncBpSelection(room, bp);
   // 下一次常规轮询会清空 roomError。在玩家重试或步骤改变之前保留失败原因。
   if (state.roomError) {
@@ -908,6 +1010,7 @@ export function renderBpPanel() {
     room.viewer_is_host,
     room.can_start,
     room.start_blocker,
+    bp.draft_id,
     bp.phase,
     bp.step_index,
     bp.step_count,
@@ -941,9 +1044,10 @@ export function renderBpPanel() {
     draft.syncControls?.();
     return;
   }
-  const search = previous === draft && panel.querySelector?.(".bp-search");
+  const sameDraft = previous?.identity === draft.identity && bp.phase === "draft";
+  const search = sameDraft && panel.querySelector?.(".bp-search");
   const resume = search && document.activeElement === search ? [search.selectionStart, search.selectionEnd] : null;
-  const detailsScroll = previous === draft ? panel.querySelector?.(".bp-hero-details")?.scrollTop : 0;
+  if (sameDraft) draft.detailsScroll = previous.detailsScroll;
   previous?.disconnectOrder?.();
   hideHeroHover();
   panel.replaceChildren();
@@ -951,13 +1055,15 @@ export function renderBpPanel() {
   if (bp.phase === "assign") {
     renderAssign(panel, bp, seats, draft);
   } else {
+    draft.recent = recentBpAiSteps(bp, seats, previous, draft);
     renderDraftStage(panel, bp, seats, draft);
+    highlightBpAiSteps(panel, bp, draft.recent);
     if (resume) {
       const field = panel.querySelector(".bp-search");
       field.focus({preventScroll: true});
       field.setSelectionRange(...resume);
     }
-    if (detailsScroll) panel.querySelector(".bp-hero-details").scrollTop = detailsScroll;
+    if (draft.detailsScroll) panel.querySelector(".bp-hero-details").scrollTop = draft.detailsScroll;
   }
   panel.dataset.bpPhaseKey = phaseKey;
 }

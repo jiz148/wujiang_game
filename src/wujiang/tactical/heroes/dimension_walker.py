@@ -7,7 +7,7 @@ from typing import Any
 from wujiang.tactical.engine.core import ActionError, Battle, Position, QueuedAction, Skill, Stats, StatusEffect, Trait, Unit
 from wujiang.tactical.heroes.ai_candidate_plan import TargetDestinationCandidates
 from wujiang.tactical.heroes.base import AbstractHero
-from wujiang.tactical.heroes.common import FlagStatus, StealthSkill, payload_position, positions_to_dict
+from wujiang.tactical.heroes.common import FlagStatus, InstantMoveReactionMixin, StealthSkill, payload_position, positions_to_dict
 from wujiang.tactical.heroes.kanzaki import SummonFollowerSkill
 from wujiang.tactical.heroes.mechanics.foundation import LargePierceSkill
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
@@ -143,6 +143,10 @@ class LargeDimensionPortal(AbstractHero):
 class PortalSummonSkill(SummonFollowerSkill):
     portal_type: type[Unit] = DimensionPortal
 
+    @property
+    def public_summon_type(self):
+        return self.portal_type
+
     def __init__(self) -> None:
         super().__init__()
         self.code = "dimension_portal"
@@ -265,7 +269,7 @@ class PortalTeleportBase(Skill):
             battle.log_public_event(f"{actor.name} 的{self.name}落格已失效。", source=actor)
 
 
-class WalkerTeleport(PortalTeleportBase):
+class WalkerTeleport(InstantMoveReactionMixin, PortalTeleportBase):
     def __init__(self) -> None:
         super().__init__("dimension_teleport", "传送",
                          "随时；每本人回合额外免费一次，其余每次0.5魔，瞬移到任一传送点旁。",
@@ -274,6 +278,11 @@ class WalkerTeleport(PortalTeleportBase):
 
     def _free(self, battle: Battle) -> bool:
         return self.last_free_turn != battle.turn_number and battle.unit_belongs_to_current_turn(self.owner)
+
+    def queued_reaction_payload_metadata(self, battle: Battle, actor: Unit,
+                                         payload: dict[str, Any]) -> dict[str, Any]:
+        self.selected(battle, actor, payload)
+        return {}
 
     def base_mana_cost_for_payload(self, battle: Battle, actor: Unit,
                                    payload: dict[str, Any] | None = None) -> float:

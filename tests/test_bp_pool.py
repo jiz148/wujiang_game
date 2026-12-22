@@ -53,18 +53,29 @@ function visible() {return byClass("cell").filter(n=>!n.hidden).map(n=>n.dataset
 function text(n) {return walk(n).map(child=>child.textContent || "").join(" ");}
 function search(q) {one("search").value=q; one("search").input();}
 state.heroes = [
-  {code:"a",name:"甲。风",role:"法师",level:5,skill_costs:{浮空:null,闪烁:0.5},stats:{attack_range:2,speed:4,mana:3}},
+  {code:"a",name:"甲。风",role:"法师",level:5,skill_costs:{浮空:null,闪烁:0.5},
+    stats:{attack:5,defense:0,attack_range:2,speed:4,mana:3},raw_skill_text:"闪烁（位移）",raw_trait_text:"疾风"},
   {code:"b",name:"乙",role:"剑士",level:5,skill_costs:{盾:"费 1 魔/目标"}},
   {code:"c",name:"丙",role:"法师",level:6},
   {code:"d",name:"丁",level:5},
   {code:"e",name:"戊",level:5}
 ];
-const bp = {phase:"draft", format:"tier", step_index:0, step_count:6, current_kind:"ban",
+const bp = {phase:"draft", draft_id:"game-1", format:"tier", step_index:0, step_count:6, current_kind:"ban",
+  rates:{overall:{a:{available:10,picks:4,wins:3},b:{available:6,picks:1,wins:0}},personal:{}},
   current_team_id:1, captains:{1:1,2:2}, current_level:5, legal_levels:[5],
   hero_pool_codes:["a","b","c","d"], actions:[{hero_code:"d",kind:"pick",team_id:2}]};
 state.room = {mode:"bp", status:"bp", room_id:"FIRST", viewer_player_id:1, bp};
 renderBpPanel();
 assert.equal(visible(),"a,b");
+const cell = code => byClass("cell").find(n => n.dataset.code === code);
+assert.equal(cell("a").dataset.profile,"法师 · 胜率 75.0%");
+assert.equal(cell("b").dataset.profile,"剑士 · 胜率 0.0%");
+assert.equal(cell("c").dataset.profile,"法师 · 胜率 —");
+cell("a").mouseenter();
+assert.match(text(one("profile-head")),/预览/);
+assert.match(text(one("hero-raw")),/闪烁（位移）.*疾风/);
+assert.ok(one("commit").disabled);
+cell("a").mouseleave();
 search("戊"); assert.match(text(one("search-empty")),/不在本局/);
 search("丙"); assert.equal(visible(),""); one("search-show").click(); assert.equal(visible(),"c");
 byClass("cell").find(n=>n.dataset.code==="c").click();
@@ -72,12 +83,24 @@ assert.ok(one("commit").disabled);
 one("pool-current").click();
 search("甲风 法师 闪烁"); assert.equal(visible(),"a");
 byClass("cell").find(n=>n.dataset.code==="a").click();
+assert.match(text(one("profile-head")),/已选中/);
+assert.ok(walk(one("decision")).includes(one("commit")));
+assert.ok(!walk(one("phase")).includes(one("commit")));
 assert.match(text(one("overview")),/依情况.*0.5魔/);
+assert.match(text(one("hero-raw")),/闪烁（位移）.*疾风/);
+assert.equal(one("profile-more")["aria-expanded"],"true");
+assert.deepEqual(one("base-stats").children.map(s=>text(s).trim()),["攻 5","守 0","速 4","范 2","魔 3"]);
+assert.match(text(one("hero-rates")),/选取率 40.0%.*胜率 75.0%/);
+one("profile-more").click();
+assert.equal(one("profile-more")["aria-expanded"],"false");
+assert.equal(byClass("hero-raw").length,0);
+one("profile-more").click();
 one("pin").click();
 search("乙"); assert.ok(one("commit").disabled);
 byClass("cell").find(n=>n.dataset.code==="b").click();
 one("pin").click();
 assert.equal(byClass("comparison").length,2);
+assert.ok(byClass("base-stats").every(row => row.children.map(s=>s.children[0].textContent).join("")==="攻守速范魔"));
 assert.match(text(byClass("comparison")[1]),/费 1 魔\/目标/);
 assert.equal(one("commit").textContent,"确认禁用 乙");
 const before = one("commit");
@@ -90,20 +113,42 @@ assert.equal(one("commit").textContent,"确认禁用 乙");
 bp.current_team_id=2; bp.step_index++;
 renderBpPanel();
 assert.equal(byClass("comparison").length,2);
-assert.equal(one("search").value,"");
+assert.equal(one("search").value,"乙");
 assert.ok(one("commit").hidden);
 one("compare-close").click();
 bp.current_kind="pick"; bp.current_team_id=1; bp.allow_same_hero=true; bp.step_index++;
 renderBpPanel();
+assert.equal(visible(),"b");
+assert.match(text(one("profile-head")),/预览.*乙/);
+assert.ok(one("commit").disabled);
+assert.equal(cell("b")["aria-pressed"],"false");
+search("不存在"); one("search-clear").click();
 // Even an older payload advertising duplicate picks cannot restore a claimed hero.
 assert.equal(visible(),"a,b");
 search("丁"); one("search-show").click();
 byClass("cell").find(n=>n.dataset.code==="d").click();
 assert.ok(one("commit").disabled);
-state.room.room_id="SECOND";
+bp.draft_id="game-2";
 renderBpPanel();
 assert.equal(byClass("compare-open").length,0);
 assert.equal(byClass("unpin").length,0);
+assert.equal(one("search").value,"");
+assert.ok(one("commit").disabled);
+const sent = [];
+state.playerToken = "isolated";
+// The pending mock never settles. Don't keep Node alive for the network timeout.
+globalThis.setTimeout = () => 0;
+globalThis.fetch = (url, options) => {
+  sent.push([url,JSON.parse(options.body)]);
+  return new Promise(()=>{});
+};
+cell("b").click();
+one("commit").click();
+one("commit").click();
+assert.deepEqual(sent, [["/api/rooms/bp/choose", {
+  room_id:"FIRST", player_token:"isolated", hero_code:"b", draft_id:"game-2",
+  step_index:2, kind:"pick", participant_id:1
+}]]);
 """
         result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT,
                                 capture_output=True, encoding="utf-8", timeout=5)

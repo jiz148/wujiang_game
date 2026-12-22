@@ -221,7 +221,7 @@ INDEPENDENT_AUDIT_METHODS = {
     'tests/hero_audit_mirror_scores.py': {
         'MirrorScoreAudit.saved_reaction_candidates_and_child_window',
         'MirrorScoreAudit.same_board_only_rewards_a_copy_that_denies_the_incoming_action',
-        'MirrorScoreAudit.available_enemy_protection_preserves_the_reliable_light_wall_choice',
+        'MirrorScoreAudit.enemy_speed_two_protection_cannot_answer_mirror',
     },
 }
 

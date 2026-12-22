@@ -20,7 +20,6 @@ from wujiang.tactical.heroes.ai_policy import AISkillCandidateContext
 from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.prediction import direct_scoring
 from wujiang.tactical.prediction import expected_local
-from wujiang.tactical.prediction import random
 
 
 class CloneHealthLinkStatus(StatusEffect):
@@ -85,7 +84,7 @@ def maybe_swap_new_clones(battle: Battle, actor: HeroUnit, clones: list[Unit],
                          if unit is not actor and unit.player_id == actor.player_id
                          and unit.name == actor.name and unit.alive and not unit.banished
                          and unit.position is not None
-                         and (unit.is_clone or getattr(unit, "counts_as_clone_for_swap", False))
+                         and unit.is_clone
                          and battle.can_place_unit(actor, unit.position, ignore=unit, mover=actor)
                          and battle.can_place_unit(unit, original, ignore=actor, mover=unit)
                          and can_exchange_into(actor, unit.position)
@@ -162,6 +161,7 @@ class StandardCloneSummon(AbstractHero):
 
 
 class SplitSkill(Skill):
+    placement_name = "分身"
     clone_count = 3
     ai_summon_base_bonus = 10.0
 
@@ -171,7 +171,7 @@ class SplitSkill(Skill):
         if not ok:
             return ok, reason
         if len(self.legal_destinations(battle, actor)) < self.clone_count:
-            return False, "没有足够的合法分身落格。"
+            return False, f"没有足够的合法{self.placement_name}落格。"
         return True, ""
 
     def ai_clone_placement_enemies(self, battle: Battle, actor: HeroUnit) -> list[Unit]:
@@ -220,10 +220,10 @@ class SplitSkill(Skill):
             target_mode="cell",
         )
 
-    def _clone_probe(self, actor: HeroUnit) -> StandardCloneSummon:
+    def _clone_probe(self, actor: HeroUnit) -> Unit:
         return StandardCloneSummon(actor.player_id, actor)
 
-    def _placement_probe(self, actor: HeroUnit) -> StandardCloneSummon:
+    def _placement_probe(self, actor: HeroUnit) -> Unit:
         with isolated_ids():
             return self._clone_probe(actor)
 
@@ -242,7 +242,7 @@ class SplitSkill(Skill):
     def selected_destinations(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Position]:
         raw_cells = payload.get("cells")
         if not isinstance(raw_cells, list):
-            raise ActionError(f"需要选择 {self.clone_count} 个合法的分身位置。")
+            raise ActionError(f"需要选择 {self.clone_count} 个合法的{self.placement_name}位置。")
         selected: list[Position] = []
         seen: set[tuple[int, int]] = set()
         legal_keys = {(cell.x, cell.y) for cell in self.legal_destinations(battle, actor)}
@@ -250,21 +250,21 @@ class SplitSkill(Skill):
         occupied: set[tuple[int, int]] = set()
         for raw in raw_cells:
             if not isinstance(raw, dict) or raw.get("x") is None or raw.get("y") is None:
-                raise ActionError("分身位置不合法。")
+                raise ActionError(f"{self.placement_name}位置不合法。")
             cell = Position(int(raw["x"]), int(raw["y"]))
             key = (cell.x, cell.y)
             if key in seen:
-                raise ActionError("分身位置不能重复。")
+                raise ActionError(f"{self.placement_name}位置不能重复。")
             if key not in legal_keys:
-                raise ActionError("分身位置不合法。")
+                raise ActionError(f"{self.placement_name}位置不合法。")
             footprint_keys = {(footprint.x, footprint.y) for footprint in battle.unit_cells_at(probe, cell)}
             if occupied & footprint_keys:
-                raise ActionError("分身位置不能互相重叠。")
+                raise ActionError(f"{self.placement_name}位置不能互相重叠。")
             occupied.update(footprint_keys)
             seen.add(key)
             selected.append(cell)
         if len(selected) != self.clone_count:
-            raise ActionError(f"需要选择 {self.clone_count} 个合法的分身位置。")
+            raise ActionError(f"需要选择 {self.clone_count} 个合法的{self.placement_name}位置。")
         return selected
 
     def queued_payload_metadata(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> dict[str, Any]:

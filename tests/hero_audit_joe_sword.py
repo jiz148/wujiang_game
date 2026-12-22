@@ -61,7 +61,7 @@ class JoeSwordChoice(JoeCommonAudit):
         self.assertCountEqual(board.build_queued_action(free).target_unit_ids, [near.unit_id, far.unit_id])
         self.assertEqual(board.build_queued_action(rending).target_unit_ids, [near.unit_id])
         self.assertEqual(board.build_queued_action(spare).target_unit_ids, [ward.unit_id])
-        self.save_board(board, joe, '真实三剑士含乔本人。羽毛扇已实际打过独立高血目标，当前零魔。免费穿刺可双杀，普攻无伤，撕裂只有一杀。')
+        self.save_board(board, joe, '真实三剑士含乔本人。羽毛扇已在独立西区无伤破盾，当前零魔。免费穿刺可双杀，普攻无伤，撕裂只有一杀。')
 
         ordinary = self.restore()
         self.play(ordinary, self.strike(joe, near))

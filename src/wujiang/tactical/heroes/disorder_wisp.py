@@ -182,7 +182,7 @@ class PoltergeistSkill(Skill):
                          cooldown_turns=2, target_mode="self")
 
     def get_target_units_for_payload(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> list[Unit]:
-        return [unit for unit in battle.all_units() if _present(unit) and unit.player_id != actor.player_id]
+        return [unit for unit in battle.effect_units(battle.enemy_units(actor.player_id)) if _present(unit)]
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         for target in self.get_target_units_for_payload(battle, actor, payload):

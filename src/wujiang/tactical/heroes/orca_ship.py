@@ -68,6 +68,9 @@ class OrcaShellMovement(Trait):
     def _base(self, actor: Unit) -> int:
         return max(0, int(actor.stat("speed")))
 
+    def move_preview_constraints(self, actor: Unit) -> dict[str, int | bool]:
+        return {"turn_budget": self._base(actor), "no_straight": bool(actor.attacks_used)}
+
     def normal_move_bonus_path(self, battle: Battle, actor: Unit,
                                destination: Position) -> list[Position] | None:
         if actor is not self.owner or actor.position is None or actor.attacks_used:
@@ -192,6 +195,10 @@ class OrcaMK2(OrcaCraft):
 
 
 class OrcaSummonSkill(SummonFollowerSkill):
+    @property
+    def public_summon_type(self):
+        return self.craft_type
+
     ai_optional_choice_owned = True
     requires_choice_replay_when_used = True
     craft_type: type[OrcaCraft]

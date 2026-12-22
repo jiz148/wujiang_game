@@ -16,11 +16,13 @@ class JoeTouchdownAI(LucunChoices):
     def use_fan_on_separate_foe(self, board, joe, target):
         target.current_hp = target.max_health = 8
         target.current_mana, target.base_stats.defense = 0, 3
+        target.shields = 1
         fan = self.skill(joe, 'joe_feather_fan', cells=[dict(x=x, y=y)
                          for x in range(7) for y in range(joe.position.y + 2, joe.position.y + 9)])
         self.assertEqual(board.build_queued_action(fan).target_unit_ids, [target.unit_id])
         self.play(board, fan)
-        self.assertEqual((target.current_hp, joe.get_skill('joe_feather_fan').uses_this_turn), (7.5, 1))
+        self.assertEqual((target.current_hp, target.total_shields(),
+                          joe.get_skill('joe_feather_fan').uses_this_turn), (8, 0, 1))
 
     def store_friendly_cast(self, board, joe, donor, command, cost):
         start_hp = joe.current_hp

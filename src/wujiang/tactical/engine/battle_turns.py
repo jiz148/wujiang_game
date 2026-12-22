@@ -7,6 +7,17 @@ from typing import Any, Optional
 class BattleTurnMixin:
     """A cohesive Battle responsibility with no independent state."""
 
+    # Existing battles and standalone engine fixtures have a per-action limit.
+    round_limit: int = 0
+    _pending_round_limit: bool = False
+
+    def use_skirmish_round_limit(self) -> None:
+        from wujiang.tactical.engine.core import SKIRMISH_ROUND_LIMIT
+
+        self.round_limit = SKIRMISH_ROUND_LIMIT
+        self.turn_timeout_limit = 0
+        self.turn_timeout_winner = 0
+
     def required_turn_attack(self, actors, *, preferred=None) -> tuple[Optional[dict[str, Any]], Optional[Unit]]:
         for actor in actors:
             if not actor.can_take_turn_actions(self):
@@ -30,11 +41,13 @@ class BattleTurnMixin:
         command_count = len([unit for unit in self.all_units() if not unit.is_summon and not is_army_soldier(unit)])
         self.initial_hero_count = command_count
         configured_limit = int(getattr(self, "turn_timeout_limit", 0) or 0)
-        self.turn_timeout_limit = configured_limit if configured_limit > 0 else DEFAULT_HERO_TURN_LIMIT
+        self.turn_timeout_limit = 0 if self.round_limit else (
+            configured_limit if configured_limit > 0 else DEFAULT_HERO_TURN_LIMIT
+        )
         teams = tuple(sorted({unit.player_id for unit in self.all_units()}))
         if len(teams) >= 2 and teams != self.team_ids:
             self.team_ids = teams
-        if len(self.team_ids) > 2:
+        if self.round_limit or len(self.team_ids) > 2:
             self.turn_timeout_winner = 0
         elif int(getattr(self, "turn_timeout_winner", 0) or 0) not in self.team_ids:
             self.turn_timeout_winner = self.team_ids[-1]
@@ -434,6 +447,40 @@ class BattleTurnMixin:
         return any(unit.can_take_turn_actions(self) for unit in self.current_turn_bundle_units())
 
 
+    def _finish_at_round_limit(self) -> None:
+        """Count bodies on the board after all final actions, rescues and eliminations."""
+        from wujiang.tactical.engine.core import random
+        from wujiang.tactical.rooms.postgame import TEAM_NAMES
+
+        if self.winner is not None:
+            return
+        self.cleanup_dead_units()
+        if self.winner is not None:
+            return
+        if self.pending_chain is not None or self.pending_followup_actions:
+            # A round-end trigger can still open a normal reaction window.
+            self._pending_round_limit = True
+            self.advance_followup_actions()
+            return
+        # Mirror auto chess's live_units, allowing nonstandard and multiple factions.
+        teams = self.living_teams() or tuple(team for team in self.team_ids if team not in self.surrendered_teams)
+        counts = dict.fromkeys(teams, 0)
+        for unit in self.all_units():
+            if unit.player_id in counts and unit.alive and not unit.banished and unit.position is not None:
+                counts[unit.player_id] += 1
+        high = max(counts.values())
+        leaders = tuple(team for team, count in counts.items() if count == high)
+        self.winner = leaders[0] if len(leaders) == 1 else random.choice(leaders)
+        self.win_reason_code = "round_limit"
+        score = "、".join(f"{TEAM_NAMES[team]} {count}" for team, count in counts.items())
+        verdict = "最高数量并列，在并列队伍中随机判胜" if len(leaders) > 1 else "数量最多者胜"
+        self.win_reason_text = f"第 {self.round_limit} 轮结束，在场存活单位数为{score}。{verdict}。"
+        self.log(f"{TEAM_NAMES[self.winner]}获胜。{self.win_reason_text}")
+        self._append_summary_event("match_end", actor_unit_id=None, actor_name="系统",
+                                   actor_player_id=self.winner, target_name="", action_name="轮数上限判定",
+                                   turn_index=max(1, self.completed_turns), detail=self.win_reason_text, amount=0)
+        self._emit_replay_checkpoint("match_end")
+
     def advance_turn_slot_index(self) -> None:
         pending = getattr(self, "_pending_exclusive_turn_unit_id", None)
         self._pending_exclusive_turn_unit_id = None
@@ -446,14 +493,22 @@ class BattleTurnMixin:
         if not self.turn_order_unit_ids:
             self.active_turn_unit_id = None
             return
-        previous_index = self.turn_slot_index
-        self.turn_slot_index = (self.turn_slot_index + 1) % len(self.turn_order_unit_ids)
-        if self.turn_slot_index <= previous_index:
-            self.round_number += 1
+        next_index = (self.turn_slot_index + 1) % len(self.turn_order_unit_ids)
+        wrapped = next_index <= self.turn_slot_index
+        final_round = wrapped and self.round_limit and self.round_number >= self.round_limit
+        # Run final round effects but never publish a phantom turn in the next round.
+        if not final_round:
+            self.turn_slot_index = next_index
+        if wrapped:
+            if not final_round:
+                self.round_number += 1
             for effect in list(self.field_effects):
                 hook = getattr(effect, "on_round_complete", None)
                 if callable(hook):
                     hook(self)
+            if final_round:
+                self._finish_at_round_limit()
+                return
         self.turn_number += 1
         self.active_turn_unit_id = self.turn_order_unit_ids[self.turn_slot_index]
 
@@ -492,7 +547,7 @@ class BattleTurnMixin:
             return slots
         destroyed = {unit.unit_id for unit in self.destroyed_units}
         unseen = getattr(self, "_ai_has_unseen_enemies", False)
-        round_cap = int(getattr(self, "chess_round_cap", 0) or 0)
+        round_cap = self.round_limit or int(getattr(self, "chess_round_cap", 0) or 0)
         for step in range(1, len(order) * limit + 1):
             if len(slots) >= limit:
                 break
@@ -508,6 +563,14 @@ class BattleTurnMixin:
         return slots
 
 
+    def _open_turn_status_windows(self, units: list[Unit]) -> None:
+        # Arm existing observers before any unit's turn-start effects can deal damage.
+        for unit in units:
+            for status in tuple(unit.statuses):
+                hook = getattr(status, "on_owner_turn_open", None)
+                if hook is not None:
+                    hook(self)
+
     def start_current_turn(self) -> None:
         from wujiang.tactical.engine.core import (
             living_army_units,
@@ -515,7 +578,7 @@ class BattleTurnMixin:
             resolve_army_phase,
         )
         self.ensure_turn_order()
-        if self.winner is not None or not self.turn_order_unit_ids:
+        if self.winner is not None or self._pending_round_limit or not self.turn_order_unit_ids:
             return
         attempts = 0
         while attempts < len(self.turn_order_unit_ids):
@@ -548,6 +611,7 @@ class BattleTurnMixin:
                 self.active_turn_unit_id = hero_id
                 self.active_player = army_player_id
                 army_units = living_army_units(self, army_player_id)
+                self._open_turn_status_windows(army_units)
                 for effect in list(self.field_effects):
                     effect.on_turn_position_snapshot(self, army_units)
                 if self.completed_turns > 0 and self.has_command_hero_slots():
@@ -563,6 +627,8 @@ class BattleTurnMixin:
             hero = self._hero_for_action_slot(hero_id)
             if hero is None:
                 self.advance_turn_slot_index()
+                if self.winner is not None or self._pending_round_limit:
+                    return
                 attempts += 1
                 continue
             self.active_turn_unit_id = hero.unit_id
@@ -570,6 +636,7 @@ class BattleTurnMixin:
             self._turn_control_completed_players = set()
             self.pending_respawn_unit_ids = []
             bundle_units = self.turn_bundle_units(hero, include_banished=True)
+            self._open_turn_status_windows(bundle_units)
             for effect in list(self.field_effects):
                 effect.on_turn_position_snapshot(self, bundle_units)
             for unit in bundle_units:
@@ -685,6 +752,11 @@ class BattleTurnMixin:
         # Responses to turn-end effects can grant shields after the first cleanup.
         # They still belong to the turn that is ending.
         for unit in self.all_units():
+            # Both immediate and queued turn-end effects have finished at this point.
+            for status in tuple(unit.statuses):
+                hook = getattr(status, "on_owner_turn_effects_complete", None)
+                if hook is not None and self.unit_belongs_to_current_turn(unit):
+                    hook(self)
             if unit.total_shields() > 0 or unit.protection_shields > 0:
                 unit.clear_end_of_turn_shields()
         self._resolving_turn_end_player_id = None

@@ -65,6 +65,7 @@ class IceBear(AbstractHero):
 
 
 class SummonIceBearsSkill(Skill):
+    public_summon_type = IceBear
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     bear_count = 2

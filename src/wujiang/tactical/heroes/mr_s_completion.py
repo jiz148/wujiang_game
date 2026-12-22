@@ -336,6 +336,7 @@ class MrSStoryBreakField(BattleFieldEffect):
 
 
 class MrSStoryBreakSkill(Skill):
+    public_option_text = "直到你下次回合开始，双方均不能使用「{choice}」。"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

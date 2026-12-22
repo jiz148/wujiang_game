@@ -1,5 +1,5 @@
 // 只读公开战斗帧。文字停留时间独立于弹道、轮询和行动时限。
-import { nudgePiece } from './combat-impact.js';
+import { combatDuration, nudgePiece } from './combat-impact.js';
 import { battleTeamLabel } from './teams.js';
 
 const defenseNames = {
@@ -63,18 +63,52 @@ export function combatLosses(before, after) {
   return losses;
 }
 
+// Missing a unit in the next frame can mean hidden or banished. Only a
+// public defeat record (or explicit death) can shatter a piece's outline.
+export function unitTransitions(before, after, beats = []) {
+  if (!before?.units?.length || !after?.units) return [];
+  const prior = new Map(before.units.map(unit => [unit.id, unit]));
+  const current = new Map(after.units.map(unit => [unit.id, unit]));
+  const fallen = new Map((after.destroyed_units || []).map(unit => [unit.id, unit]));
+  const visible = unit => unit?.position && !unit.banished && !unit.destroyed && unit.alive !== false
+    && (unit.stealth_revealed || !unit.statuses?.some(s => s.name === '隐身' || s === '隐身'));
+  const transitions = [];
+  for (const unit of prior.values()) {
+    if (!visible(unit)) continue;
+    const next = current.get(unit.id);
+    const death = next ? (next.destroyed || next.alive === false) : fallen.has(unit.id);
+    if (!death || next?.banished) continue;
+    const cell = next?.last_position || fallen.get(unit.id)?.last_position || unit.position;
+    const beat = beats.find(({event}) => ['attack','skill'].includes(event.kind)
+      && (event.target_unit_ids?.includes(unit.id) ||
+        event.target_cells?.some(p => p.x === cell.x && p.y === cell.y)));
+    transitions.push({kind:'fallen', actorId:unit.id, cell, delay:beat?.delay || 0});
+  }
+  for (const unit of current.values()) {
+    if (!unit.is_summon || prior.has(unit.id) || !visible(unit)) continue;
+    const cell = unit.position;
+    const beat = beats.find(({event}) => event.kind === 'skill'
+      && event.target_cells?.some(p => p.x === cell.x && p.y === cell.y));
+    transitions.push({kind:'summon', actorId:unit.id, cell, delay:beat?.delay || 0});
+  }
+  return transitions;
+}
+
 // 两种战场共用布局；浮字层独立于每次换帧都会重建的自走棋棋盘。
 const cueLayers = new Map();
+function dropCue(id, entries, entry) {
+  window.clearTimeout(entry.timer);
+  if (entry.contactTimer) window.clearTimeout(entry.contactTimer);
+  entry.node.remove();
+  if (!entry.transition) entry.marker.remove();
+  entries.delete(entry);
+  if (!entries.size) cueLayers.delete(id);
+}
+
 export function clearCombatCues(id) {
   const entries = cueLayers.get(id);
   if (!entries) return;
-  for (const entry of entries) {
-    window.clearTimeout(entry.timer);
-    if (entry.contactTimer) window.clearTimeout(entry.contactTimer);
-    entry.node.remove();
-    entry.marker?.remove();
-  }
-  cueLayers.delete(id);
+  for (const entry of entries) dropCue(id, entries, entry);
 }
 
 function cueSpan(className, text) {
@@ -82,6 +116,36 @@ function cueSpan(className, text) {
   span.className = className;
   span.textContent = text;
   return span;
+}
+
+// Share the board's camera-aware anchor and cleanup. These are decorative
+// outlines only, with no extra text, hit area or duplicate unit markup.
+export function showUnitTransitions(id, before, after, beats, mirror = false) {
+  if (globalThis.WujiangBattleFeedback?.reducedMotion() || document.visibilityState === 'hidden') return;
+  const layer = document.getElementById(id);
+  if (!layer?.append) return;
+  const updates = unitTransitions(before, after, beats);
+  if (!updates.length) return;
+  const entries = cueLayers.get(id) || new Set();
+  cueLayers.set(id, entries);
+  for (const data of updates) {
+    const node = document.createElement('i');
+    node.className = 'combat-transition is-' + data.kind;
+    node.setAttribute('aria-hidden', 'true');
+    const duration = combatDuration(data.kind === 'summon' ? 650 : 560);
+    node.style.setProperty('--life-duration', duration + 'ms');
+    node.style.setProperty('--life-delay', data.delay + 'ms');
+    for (const angle of [0, 60, 120, 180, 240, 300]) {
+      const spark = document.createElement('i');
+      spark.style.rotate = angle + 'deg';
+      node.append(spark);
+    }
+    const entry = {data, node, marker:node, mirror, transition:true};
+    entries.add(entry);
+    layer.append(node);
+    entry.timer = window.setTimeout(() => dropCue(id, entries, entry), duration + data.delay);
+  }
+  positionCombatCues(id);
 }
 
 function mountCue(id, data, duration, mirror, loss, delay = 0) {
@@ -95,6 +159,11 @@ function mountCue(id, data, duration, mirror, loss, delay = 0) {
     node.className = 'battle-loss';
     if (data.hp) node.append(cueSpan('battle-loss__hp', '血 −' + data.hp));
     if (data.mana) node.append(cueSpan('battle-loss__mana', '魔 −' + data.mana));
+    for (const [i, text] of (data.changes || []).entries()) {
+      const line = cueSpan('battle-loss__change', text);
+      if (data.trends?.[i]) line.dataset.trend = data.trends[i];
+      node.append(line);
+    }
     node.setAttribute('aria-label', data.actor + ' ' + node.textContent);
   } else {
     node.className = 'battle-action-cue is-' + data.kind;
@@ -103,15 +172,20 @@ function mountCue(id, data, duration, mirror, loss, delay = 0) {
     node.append(cueSpan('battle-action-cue__name', data.action));
   }
   const entry = {node, data, mirror, loss};
+  entries.add(entry);
   // 同一个单位的连续动作都保留文字，只描一层轮廓。
   for (const old of entries) {
-    if (old.data.actorId === data.actorId && old.loss === loss) old.marker?.remove();
+    if (old === entry || old.data.actorId !== data.actorId || old.loss !== loss) continue;
+    // At high playback speeds a new status balance supersedes the previous
+    // one. Never discard a damage or mana receipt with it.
+    if (data.changes && old.data.changes && !old.data.hp && !old.data.mana) dropCue(id, entries, old);
+    else old.marker.remove();
   }
   const marker = document.createElement('i');
   marker.className = 'combat-focus ' + (loss ? (data.hp ? 'is-hit' : 'is-mana') : 'is-acting');
+  if (loss && !data.hp && !data.mana) marker.hidden = true;
   if (delay) node.style.animationDelay = marker.style.animationDelay = delay + 'ms';
   entry.marker = marker;
-  entries.add(entry);
   layer.append(marker, node);
   if (loss && data.impact) {
     const {angle, strength, sound} = data.impact;
@@ -138,12 +212,7 @@ function mountCue(id, data, duration, mirror, loss, delay = 0) {
     if (delay) entry.contactTimer = window.setTimeout(contact, delay);
     else contact();
   }
-  entry.timer = window.setTimeout(() => {
-    node.remove();
-    marker.remove();
-    entries.delete(entry);
-    if (!entries.size) cueLayers.delete(id);
-  }, duration + delay);
+  entry.timer = window.setTimeout(() => dropCue(id, entries, entry), duration + delay);
 }
 
 export function showCombatAction(id, event, battle, duration, mirror = false, focusSide = null) {
@@ -152,7 +221,7 @@ export function showCombatAction(id, event, battle, duration, mirror = false, fo
 }
 
 export function showCombatLosses(id, losses, duration, mirror = false) {
-  for (const loss of losses) mountCue(id, loss, duration, mirror, true, loss.delay || 0);
+  for (const loss of losses) mountCue(id, loss, loss.changes ? 2450 : duration, mirror, true, loss.delay || 0);
   if (losses.length) positionCombatCues(id);
 }
 
@@ -169,7 +238,17 @@ export function positionCombatCues(id) {
   const pieces = new Map([...stage.querySelectorAll('.board-piece[data-unit-id]')]
     .map(piece => [piece.dataset.unitId, piece.getBoundingClientRect()]));
   const occupied = [...pieces.values()];
-  const placed = [];
+  // A lingering cue from the previous hit should give the upcoming landing
+  // cell the same clearance as a piece, without cutting its reading time.
+  const landing = id === 'battle-readouts' && stage.querySelector('.cell.is-ai-current');
+  if (landing) occupied.push(landing.getBoundingClientRect());
+  // A status tag can extend beyond its unit's ring. Reserve its actual
+  // unscaled rectangle, along with any controls the player may be reading.
+  const placed = id === 'battle-readouts' ? [...stage.querySelectorAll(
+    '#action-wheel, #selection-tools, #turn-advice, .unit-mark-group, .chain-badge, .mount-health-badge, .field-inspector'
+  ), document.getElementById('chain-response')]
+    .map(node => node?.getBoundingClientRect?.())
+    .filter(box => box?.width && box.height) : [];
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
   const overlaps = (a, b) => a.left < b.right + 3 && a.right > b.left - 3 &&
     a.top < b.bottom + 3 && a.bottom > b.top - 3;
@@ -183,7 +262,8 @@ export function positionCombatCues(id) {
     }
     return {...entry, rect, w:node.offsetWidth, h:node.offsetHeight};
   }).reverse();
-  for (const {rect, node, marker, loss, w, h} of measured) {
+  let currentAction = true;
+  for (const {rect, node, marker, transition, loss, w, h} of measured) {
     const visible = rect && rect.bottom > bounds.top && rect.top < bounds.bottom &&
       rect.right > bounds.left && rect.left < bounds.right;
     marker.style.visibility = node.style.visibility = visible ? 'visible' : 'hidden';
@@ -192,6 +272,7 @@ export function positionCombatCues(id) {
     const cy = rect.top + rect.height / 2;
     Object.assign(marker.style, {left:rect.left - host.left + 'px', top:rect.top - host.top + 'px',
       width:rect.width + 'px', height:rect.height + 'px'});
+    if (transition) continue;
     const ideal = cx - w / 2;
     let best;
     const consider = (left, top, edge, cost) => {
@@ -213,15 +294,23 @@ export function positionCombatCues(id) {
       consider(rect.right + 9, top, 'right', 3 + Math.abs(shift) / h);
       consider(rect.left - w - 9, top, 'left', 3 + Math.abs(shift) / h);
     }
-    // 只有写着名字的动作可以移到第二排；数值必须紧贴受影响的单位。
+    // Named actions can use a second row or a clear strip beside a dense
+    // group. Anonymous numbers must stay next to the affected piece.
     if (!loss && (!best || best.score >= 6)) {
       const x = clamp(ideal, bounds.left + 4, bounds.right - w - 4);
       consider(x, rect.top - 2 * h - 16, 'stacked', 5);
       consider(x, rect.bottom + h + 16, 'stacked', 5);
+      const y = clamp(cy - h / 2, bounds.top + 4, bounds.bottom - h - 4);
+      consider(rect.left - w - rect.width - 16, y, 'stacked', 5);
+      consider(rect.right + rect.width + 16, y, 'stacked', 5);
     }
-    if (!best || best.score >= 100) {
+    if (!best || best.score >= 100 || (!loss && !currentAction && best.score >= 6)) {
       node.style.visibility = 'hidden';
       continue;
+    }
+    if (!loss) {
+      node.classList.toggle('is-prior', !currentAction);
+      currentAction = false;
     }
     placed.push(best);
     node.dataset.edge = best.edge;

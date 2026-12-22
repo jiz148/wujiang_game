@@ -32,6 +32,9 @@ class GiantFreeBreath(RemoteDragonBreathSkill):
         self.name = "远程龙息"
         self.description = "每本人轮第一次免费，之后费2魔；每轮最多2次，范内选2×2区域。"
 
+    def directly_damages_on_use(self) -> bool:
+        return True
+
     def base_mana_cost_for_payload(self, battle: Battle, actor: Unit,
                                    payload: dict[str, Any] | None = None) -> float:
         self.sync_turn_scope(battle)
@@ -84,6 +87,7 @@ class GiantFreeBreath(RemoteDragonBreathSkill):
 
 class DragonGuardStatus(StatModifierStatus):
     all_damage_half_pierce = True
+    half_pierce_damage_skills_only = True
 
     def __init__(self, *, self_cast: bool) -> None:
         super().__init__("龙吼。守", defense_delta=1, speed_delta=1,
@@ -95,7 +99,7 @@ class DragonGuardStatus(StatModifierStatus):
         return {"half_ignore_shield": True} if actor is self.owner else {}
 
     def on_targeted(self, battle: Battle, ctx: TargetContext) -> None:
-        if ctx.actor is self.owner and (ctx.is_skill or "attack" in ctx.tags):
+        if ctx.actor is self.owner and (ctx.damage_target or "attack" in ctx.tags):
             ctx.half_ignore_shield = True
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
@@ -184,8 +188,11 @@ class GiantRegenerationSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("giant_regeneration", "超强再生能力",
-                         "自身血-1/4；给范内一名单位（可选自身）4本人轮额外自然回血和回魔。",
+                         "消耗自身1/4血，选择范内一名单位（可选自身），没有伤害。目标接下来4个本人回合开始时额外回血1/4、回魔1。",
                          target_mode="unit")
+
+    def directly_damages_on_use(self) -> bool:
+        return False
 
     def _targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.all_units()
@@ -219,7 +226,8 @@ class GiantRegenerationSkill(Skill):
                                      is_hostile=actor.player_id != target.player_id)
         if ctx.cancelled or actor.current_hp <= 0.25:
             return
-        actor.take_damage_fraction(0.25)
+        # The caster pays HP even when targeting itself. This is not a damage event.
+        actor.current_hp = round(actor.current_hp - 0.25, 4)
         old = target.get_status("超强再生能力")
         if old is not None:
             target.remove_status(old, battle)
@@ -271,7 +279,7 @@ class GiantProtectionAura(BattleFieldEffect):
 
     def consume_extra_turn_skill_use(self, battle: Battle, actor: Unit, skill: Skill) -> None:
         self.used_turn_by_unit[actor.unit_id] = battle.turn_number
-        battle.log_public_event(f"{actor.name} 借巨龙护卫免费额外使用保护。", source=actor)
+        battle.log_public_event(f"{actor.name} 在巨龙周围，额外免费使用一次保护。", source=actor)
 
 class GiantProtectionTrait(Trait):
     def __init__(self) -> None:

@@ -20,13 +20,13 @@ class CounterBoxerTauntTrigger(CounterBoxerChoices, BoxerRingContracts):
             target.current_hp = target.max_health = 10
             target.current_mana = 0
             target.base_stats.defense = 2
-        ally.base_stats.attack = 3
+        ally.base_stats.attack, ally.current_hp = 3, 9
         ring = self.skill(boxer, 'ring_taunt')
         self.assertCountEqual(board.build_queued_action(ring).target_unit_ids, [ally.unit_id])
         self.play(board, ring)
         taunt = ally.get_status('擂台嘲讽')
         self.assertIsNotNone(taunt)
-        self.assertEqual(ally.current_hp, 9)
+        self.assertEqual((ally.current_hp, boxer.current_hp), (9, 10))
         self.assertFalse(taunt.forces_attack_target(board))
         end = {'type': 'end_turn'}
         self.play(board, end)
@@ -67,14 +67,14 @@ class CounterBoxerTauntTrigger(CounterBoxerChoices, BoxerRingContracts):
             unit.current_hp = unit.max_health = 10
             unit.current_mana = 0
             unit.base_stats.defense = 2
-        innate.shields = 1
+        innate.shields, target.current_hp = 1, 9
         self.assertTrue(innate.magic_immunity)
         cast = self.skill(boxer, 'ring_taunt')
         self.assertCountEqual(board.build_queued_action(cast).target_unit_ids, [target.unit_id, innate.unit_id])
         self.play(board, cast)
         self.assertEqual((innate.current_hp, innate.total_shields(), innate.has_status('擂台嘲讽')),
                          (10, 1, False))
-        self.assertEqual(target.current_hp, 9)
+        self.assertEqual((target.current_hp, target.total_shields()), (9, 0))
         taunt = target.get_status('擂台嘲讽')
         self.assertIsNotNone(taunt)
         self.advance(board, prohibitor)
@@ -111,7 +111,7 @@ class CounterBoxerTauntTrigger(CounterBoxerChoices, BoxerRingContracts):
         boxer.current_hp, boxer.current_mana = 0.5, 0
         striker.current_mana, striker.base_stats.attack = 0, 5
         other.current_mana, other.base_stats.defense = 0, 2
-        other.current_hp = other.max_health = 10
+        other.current_hp, other.max_health = 9, 10
         self.play(board, self.skill(boxer, 'ring_taunt'))
         taunt = other.get_status('擂台嘲讽')
         self.assertIsNotNone(taunt)

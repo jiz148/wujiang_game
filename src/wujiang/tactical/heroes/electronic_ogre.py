@@ -128,6 +128,7 @@ def _network(actor: Unit) -> OgreShieldNetwork | None:
 
 
 class FlyingShieldSkill(Skill):
+    public_summon_type = ElectronicShield
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
@@ -274,4 +275,4 @@ class ElectronicOgreTwoSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         actor.traits.append(OgrePowerTrait().bind(actor))
-        battle.log_public_event(f"{actor.name} 获得电子食人魔2特性。", source=actor)
+        battle.log_public_event(f"{actor.name} 使用【电子食人魔2】，获得{actor.traits[-1].display_label()}。", source=actor)

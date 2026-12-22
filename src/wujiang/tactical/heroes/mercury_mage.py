@@ -111,6 +111,7 @@ class MercuryUnit(AbstractHero):
 
 
 class SummonMercurySkill(Skill):
+    public_summon_type = MercuryUnit
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

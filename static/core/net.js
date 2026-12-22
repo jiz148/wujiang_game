@@ -13,7 +13,7 @@ export async function fetchJson(url, options = {}) {
   if (roomWrite && (state.connectionLostAt || state.reconcilingAction)) {
     throw {error: "请等待房间重新同步后再操作。"};
   }
-  const { timeoutMs = roomWrite ? 15000 : 0, ...rest } = options;
+  const { timeoutMs = roomWrite ? 15000 : 0, abortOnOffline = false, ...rest } = options;
   const headers = {
     "Content-Type": "application/json",
     ...(state.authToken ? { Authorization: `Bearer ${state.authToken}` } : {}),
@@ -21,6 +21,9 @@ export async function fetchJson(url, options = {}) {
   };
   const controller = timeoutMs ? new AbortController() : null;
   const timer = timeoutMs ? setTimeout(() => controller.abort(), timeoutMs) : 0;
+  // Don't keep the reconnect poll blocked behind a read from the old network.
+  const offline = abortOnOffline && controller && !roomWrite && !rest.signal ? () => controller.abort() : null;
+  if (offline) globalThis.addEventListener?.("offline", offline, {once:true});
   try {
     const response = await fetch(url, {
       ...rest,
@@ -47,11 +50,12 @@ export async function fetchJson(url, options = {}) {
     const fault = error?.name === "AbortError" ? {error: "请求超时。", transport: true}
       : error?.name === "TypeError" ? {error: "连接中断，请检查网络。", transport: true} : error;
     if (fault?.transport && roomWrite && state.room?.room_id === roomId) {
-      markConnectionLost({uncertain: true});
+      markConnectionLost({uncertain: true, timeout:error?.name === "AbortError"});
     }
     throw fault;
   } finally {
     if (timer) clearTimeout(timer);
+    if (offline) globalThis.removeEventListener?.("offline", offline);
   }
 }
 
@@ -115,6 +119,7 @@ export function viewerHasTurn() {
 export function canInteract() {
   return Boolean(
     state.battle
+      && !state.room?.tutorial?.completed_at
       && !state.battleSubmitting && !state.connectionLostAt && !state.reconcilingAction
       && state.screen === "battle"
       && !isGameOver()
@@ -255,9 +260,13 @@ export function visibleUnitAt(x, y) {
 
 function primaryVisibleOccupant(occupants) {
   const visible = occupants.filter((unit) => !unitIsStealthed(unit));
-  return visible.find((unit) => unit.ridden_by_unit_id
+  // A bound unit shares the host's cell, but has a separate inspect button.
+  // Keep the existing mount and terrain priorities among the remaining bodies.
+  const bodies = visible.length > 1 ? visible.filter(unit => !attachmentHost(unit, visible)) : visible;
+  return bodies.find((unit) => unit.ridden_by_unit_id
     && visible.some((rider) => rider.id === unit.ridden_by_unit_id))
-    || visible.find((unit) => !unit.standable_terrain)
+    || bodies.find((unit) => !unit.standable_terrain)
+    || bodies[0]
     || visible[0] || occupants[0] || null;
 }
 
@@ -288,6 +297,49 @@ export function boardPieceZIndex(unit) {
   if (unit.ridden_by_unit_id) return 5;
   if (unit.mounted_on_unit_id) return 7;
   return 6;
+}
+
+// Keep the face and movement reference on a real square, even when the
+// centre of a scattered body is empty or occupied by another unit.
+export function sharedBodyCell(unit, units = boardUnits()) {
+  const body = unitOccupiedCells(unit);
+  if (body.length < 2 || unit.standable_terrain) return null;
+  const occupied = new Set();
+  for (const other of units) {
+    if (!other.position || other.banished || other.standable_terrain || other.id === unit.id) continue;
+    const cells = unitOccupiedCells(other);
+    if (cells.length === 1 || other.mounted_on_unit_id === unit.id) {
+      for (const p of cells) occupied.add(p.x + "," + p.y);
+    }
+  }
+  const free = body.filter(p => !occupied.has(p.x + "," + p.y));
+  if (!free.length) return null;
+  const {minX, maxX, minY, maxY, width, height} = unitFootprintBounds(unit);
+  if (free.length === body.length && width * height === body.length) return null;
+  const distance = p => (2 * p.x - minX - maxX) ** 2 + (2 * p.y - minY - maxY) ** 2;
+  return free.sort((a, b) => distance(a) - distance(b) || a.y - b.y || a.x - b.x)[0];
+}
+
+// Resolve only public, co-located links. A missing or stale carrier id must
+// never hide a piece, and an ordinary shared square isn't an attachment.
+export function attachmentHost(unit, units = allUnits()) {
+  const carrierId = unit?.statuses?.find(status => status.carrier_id)?.carrier_id;
+  if (!carrierId || !unit.position || unit.banished || unit.id === carrierId) return null;
+  const host = units.find(other => other.id === carrierId && other.position && !other.banished);
+  if (!host || unitIsStealthed(host) || unitIsStealthed(unit)) return null;
+  const {x, y} = unit.position;
+  return unitOccupiedCells(host).some(p => p.x === x && p.y === y) ? host : null;
+}
+
+export function attachmentLinks(unit, units = allUnits()) {
+  const host = attachmentHost(unit, units);
+  const links = host ? [{id:host.id, role:"宿主", name:host.name}] : [];
+  for (const other of units) {
+    if (attachmentHost(other, units)?.id === unit.id) {
+      links.push({id:other.id, role:"附身者", name:other.name});
+    }
+  }
+  return links;
 }
 
 function unitFootprintSize(unit) {
@@ -380,6 +432,8 @@ export function inspectedUnit() {
 }
 
 export function inspectBoardUnit(unit, { openInfo = true, adoptIfControllable = false } = {}) {
+  // Choosing a skill target must not replace an explicitly opened dossier.
+  if (!openInfo && !state.rightRailCollapsed && state.battleDockTab === "info" && unitById(state.inspectedUnitId)) return;
   if (!unit) {
     state.inspectedUnitId = "";
     return;
@@ -425,7 +479,7 @@ export function stagedBackstepTargetId(action = selectedAction()) {
   return String(state.stagedPayload?.targetUnitId || "").trim();
 }
 
-function setStagedBackstepTargetId(targetUnitId) {
+export function setStagedBackstepTargetId(targetUnitId) {
   const retreatCell = stagedBackstepRetreatCell();
   const nextTargetUnitId = String(targetUnitId || "").trim();
   if (!retreatCell && !nextTargetUnitId) {

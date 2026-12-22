@@ -286,7 +286,9 @@ def _skill_from_preview(battle: Battle, actor: Unit, action: dict[str, Any]) -> 
                                "skill_code": str(action.get("code") or ""), "x": cell.x, "y": cell.y}
                               for cell in _positions(preview.get("cells"))]
         scored = [(owned_skill.ai_payload_value(battle, actor, payload), payload)
-                  for payload in candidates]
+                  for candidate in candidates
+                  for payload in (battle.mounted_skill_payload(actor, owned_skill, candidate),)
+                  if not battle.skill_target_rejection(actor, owned_skill, payload)]
         viable = [(value, payload) for value, payload in scored if value is not None and value > 0]
         return max(viable, key=lambda item: item[0])[1] if viable else None
     area_targeting = getattr(getattr(actor, "ai_policy", None), "simple_area_targeting", None)

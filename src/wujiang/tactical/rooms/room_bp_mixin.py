@@ -495,20 +495,11 @@ class RoomBPMixin:
 
     def _choose_bp_ai(self, kind, team, captain):
         from wujiang.platform.http import runtime
-        candidates = self._bp_candidates(kind, team)
-        context = self._bp_context(team, banning=kind == "ban")
-        store = runtime.MATCH_HISTORY_STORE
-        contextual = store.bp_rates(context[1], context[2], fallback=True)
-        broad = store.bp_results()
-
-        def score(code):
-            prior = broad.get(code, {})
-            baseline = (prior.get("wins", 0) + 2) / (prior.get("picks", 0) + 4)
-            local = contextual.get(code, {})
-            return (local.get("wins", 0) + 4 * baseline) / (local.get("picks", 0) + 4)
-
-        best = max(map(score, candidates))
-        code = secrets.choice([code for code in candidates if score(code) == best])
+        from wujiang.tactical.rooms.bp_draft_ai import draft_choice
+        from wujiang.tactical.rooms.multiplayer import hero_lookup
+        known = hero_lookup()
+        candidates = self._bp_candidates(kind, team, known=known)
+        code = draft_choice(self, kind, team, candidates, known, runtime.MATCH_HISTORY_STORE)
         self._commit_bp_choice(kind, team, code, captain, candidates)
 
     def _commit_bp_choice(self, kind, team, code, captain, candidates=None):
@@ -561,6 +552,9 @@ class RoomBPMixin:
         self._sync_default_captains()
         self.bp_allow_same_hero = False
         self.bp_skipped_bans.clear()
+        # Battle match IDs are issued only after BP. Even a rematch in this
+        # room with an identical first step must invalidate the old page.
+        self.bp_draft_id = secrets.token_hex(12)
         if self.bp_format == BP_FORMAT_TIER:
             self._begin_tier_bp()
             self._advance_bp_ai()
@@ -650,7 +644,7 @@ class RoomBPMixin:
             self.touch()
 
 
-    def bp_choose(self, token: str, hero_code: str) -> None:
+    def bp_choose(self, token: str, hero_code: str, *, expected_step: Optional[dict[str, Any]] = None) -> None:
         from wujiang.tactical.rooms.multiplayer import RoomError
         with self._lock:
             seat = self.require_seat(token)
@@ -660,6 +654,19 @@ class RoomBPMixin:
             if self._bp_phase() != "draft":
                 raise RoomError("这一步已经没有可选武将。")
             kind, team = self._bp_sequence()[len(self.bp_actions)]
+            # The HTTP endpoint always supplies the step the user saw. Check
+            # it under the commit lock, including two consecutive bans by one seat.
+            if expected_step is not None:
+                if not expected_step.get("draft_id"):
+                    raise RoomError("页面缺少禁选信息，请刷新页面后重新确认。")
+                if expected_step["draft_id"] != self.bp_draft_id:
+                    raise RoomError("本房间已开始新的禁选，本次操作未生效。请查看新一局的进度。")
+                if (type(expected_step.get("step_index")) is not int
+                        or expected_step["step_index"] != len(self.bp_actions)
+                        or expected_step.get("kind") != kind
+                        or type(expected_step.get("participant_id")) is not int
+                        or expected_step["participant_id"] != team):
+                    raise RoomError("禁选步骤已变化，本次操作未生效。请查看当前步骤后重新确认。")
             if self.bp_captains.get(team) != seat.player_id:
                 raise RoomError("当前轮到其他玩家操作。" if self._bp_individual() else "当前轮到另一队队长操作。")
             error = self._bp_choice_error(kind, team, hero_code)
@@ -830,6 +837,7 @@ class RoomBPMixin:
             "rule_pool": list(self.bp_rule_pool),
             "rule_catalog": special_mode_catalog(),
             "legal_levels": self._bp_legal_levels(),
+            "draft_id": self.bp_draft_id if self.status == "bp" else None,
             "step_index": index,
             "step_count": len(sequence),
             "draft_steps": draft_steps,

@@ -66,7 +66,7 @@ class YashaRules(MirrorCommonAudit):
         rider, ally = create_hero('excel_r213', 1), create_hero('bard', 1)
         target = YashaFourLegShip(2)
         reserve = create_hero('bard', 2)
-        target.base_stats.defense = 5
+        target.base_stats.defense = 4
         target.max_health = target.current_hp = 10
         board, ship, _ = self.board_with_ship(rider, [(rider, 4, 4), (target, 8, 5),
                                                      (ally, 7, 4), (reserve, 13, 7)], (rider, reserve))
@@ -99,10 +99,10 @@ class YashaRules(MirrorCommonAudit):
                      (corner, 10, 7), (friendly, 9, 6)]
         board, ship, entrance_ms = self.board_with_ship(rider, locations, (rider, mage, land_target))
         self.assertEqual((rider.stat('attack'), rider.stat('defense'), rider.stat('speed'),
-                          rider.targeting_range(), rider.current_mana), (4, 3, 3, 1, 4))
+                          rider.targeting_range(), rider.current_mana), (3, 3, 3, 1, 4))
         for target in (land_target, sea_target, corner, friendly):
             target.current_hp = target.max_health = 8
-            target.base_stats.defense = 5
+            target.base_stats.defense = 4
         witness = CannonWitness()
         sea_target.traits.append(witness.bind(sea_target))
         land_target.shields = 1
@@ -119,7 +119,7 @@ class YashaRules(MirrorCommonAudit):
         self.play(board, weather)
         self.assertTrue(board.unit_in_weather('大海', ship))
         self.advance(board, rider)
-        self.assertEqual((ship.stat('speed'), ship.stat('attack')), (7, 5))
+        self.assertEqual((ship.stat('speed'), ship.stat('attack')), (7, 4))
         sea_target.shields = 1
         at_sea = cannon(ship, 8, 5)
         queued = board.build_queued_action(at_sea)
@@ -225,7 +225,7 @@ class YashaRules(MirrorCommonAudit):
         board, ship, _ = self.board_with_ship(rider, [(rider, 4, 5), (upper, 2, 4), (lower, 2, 7),
                                                      (target, 8, 5)], (upper, lower, rider, target))
         target.current_hp = target.max_health = 8
-        target.base_stats.defense = 6
+        target.base_stats.defense = 5
         for mage, cells in [(upper, [(x, y) for x in range(2, 7) for y in range(3, 8)]),
                             (lower, [(x, y) for x in range(3, 8) for y in range(4, 9)])]:
             if board.current_turn_unit() is not mage:
@@ -260,10 +260,10 @@ class YashaRules(MirrorCommonAudit):
         rider, mage = create_hero('excel_r213', 1), create_hero('excel_r272', 1)
         obstacle, foreign, paid_target = (create_hero('bard', team) for team in (1, 2, 2))
         foreign.skills.append(PierceSkill().bind(foreign))
-        foreign.base_stats.attack = 6
+        foreign.base_stats.attack = 5
         for unit in (paid_target, foreign):
             unit.current_hp = unit.max_health = 8
-        paid_target.base_stats.defense = 4
+        paid_target.base_stats.defense = 3
         board, ship, _ = self.board_with_ship(rider, [(rider, 4, 5), (mage, 2, 3), (obstacle, 6, 5),
                                                      (paid_target, 3, 5), (foreign, 4, 8)],
                                              (mage, foreign, rider, paid_target))

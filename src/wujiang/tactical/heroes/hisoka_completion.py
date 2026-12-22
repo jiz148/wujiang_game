@@ -15,7 +15,7 @@ from wujiang.tactical.heroes.base import build_unit_id
 from wujiang.tactical.heroes.ai_policy import AIReactionScoreContext
 from wujiang.tactical.heroes.common import payload_position, positions_to_dict
 from wujiang.tactical.heroes.hisoka_r156 import HisokaControlSkill, _present
-from wujiang.tactical.heroes.mechanics.clone_split import CloneHealthLinkStatus, maybe_swap_new_clones
+from wujiang.tactical.heroes.mechanics.clone_split import CloneHealthLinkStatus, link_clone_health
 
 
 def _copy_bound_component(component: Any) -> Any:
@@ -535,7 +535,7 @@ class HisokaMirageUnit(AbstractHero):
     """A real acting copy; mana is resolved through the original body."""
 
     hero_code = "hisoka_mirage"
-    counts_as_clone_for_swap = True
+    is_unit_copy = True
     sync_health_with_source = True
 
     def __init__(self, source: Unit, root_id: str, *, probe: bool = False) -> None:
@@ -647,6 +647,7 @@ class HisokaMirageLink(BattleFieldEffect):
                             copy.current_mana = mana
                         copy.summoner_id = caster.summoner_id
                         copy.is_summon = caster.is_summon
+                        copy.is_unit_copy = getattr(caster, "is_unit_copy", False)
                         battle.replace_hero_turn_slot(caster.unit_id, copy.unit_id)
                     victim.alive = False
                     victim.current_hp = 0
@@ -671,7 +672,7 @@ class HisokaCircusMirageSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("hisoka_circus_mirage", "马戏幻影",
-                         "每3个本人回合一次；当前范内选合法落格生成行动分身，魔共用；三本人回合末选毁一体。",
+                         "每3个本人回合一次；当前范内选合法落格生成可行动的复制体，魔共用；三本人回合末选毁一体。",
                          cooldown_turns=3, target_mode="cell")
 
     def _root_id(self, actor: Unit) -> str:
@@ -726,15 +727,14 @@ class HisokaCircusMirageSkill(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cell = payload_position(payload)
         if cell not in self.legal_cells(battle, actor, observer_view=False):
-            battle.log_public_event("马戏幻影落格被占，未生成分身。", source=actor)
+            battle.log_public_event("马戏幻影落格被占，未生成复制体。", source=actor)
             return
         copy = HisokaMirageUnit(actor, self._root_id(actor))
         battle.summon_unit(copy, cell, summoner=actor)
         copy.turn_ready = True
         battle.add_field_effect(HisokaMirageLink(actor, copy))
-        swapped = maybe_swap_new_clones(battle, actor, [copy])
-        battle.log_public_event(f"{actor.name} 在 ({cell.x},{cell.y}) 生成行动幻影，与本体共魔"
-                                + ("，并与己方同名幻影换位。" if swapped else "。"),
+        link_clone_health(battle, actor, copy)
+        battle.log_public_event(f"{actor.name} 在 ({cell.x},{cell.y}) 生成行动幻影，与本体共魔。",
                                 source=actor, target=copy)
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,

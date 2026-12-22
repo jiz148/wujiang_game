@@ -32,7 +32,7 @@ class NinjaExtraCastTrait(Trait):
     def consume_extra_turn_skill_use(self, battle: Battle, actor: Unit, skill: Skill) -> None:
         self._sync(battle)
         self.charges[skill.code] -= 1
-        battle.log(f"{actor.name} 以【忍法连施】免费重用【{skill.name}】，剩余 {self.charges[skill.code]} 次。")
+        battle.log(f"{actor.name} 凭{self.display_label()}免费重用【{skill.name}】，剩余 {self.charges[skill.code]} 次。")
 
     def on_own_skill_prepaid(self, battle: Battle, actor: Unit, skill: Skill,
                              *, used_extra_turn_use: bool) -> None:
@@ -79,7 +79,7 @@ class NinjaExplosiveShurikenSkill(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cells = battle.payload_positions(payload, "declared_area_cells")
         cell = cells[0] if cells else self.target_cell(battle, actor, payload)
-        for target in list(battle.units_at(cell)):
+        for target in battle.effect_units_at_cells([cell]):
             if not _present(target):
                 continue
             ctx = battle.resolve_damage(DamageContext(
@@ -97,7 +97,8 @@ class NinjaExplosiveShurikenSkill(Skill):
     def ai_effect_units(self, battle: Battle, actor: Unit,
                         payload: dict[str, Any]) -> list[Unit]:
         try:
-            return [unit for unit in battle.units_at(self.target_cell(battle, actor, payload)) if _present(unit)]
+            cell = self.target_cell(battle, actor, payload)
+            return [unit for unit in battle.effect_units_at_cells([cell]) if _present(unit)]
         except (ActionError, KeyError, TypeError, ValueError):
             return []
 
@@ -159,7 +160,7 @@ class NinjaMagicFluteSkill(Skill):
                          max_uses_per_battle=1, target_mode="self")
 
     def beneficiaries(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.all_units()
+        return [unit for unit in battle.effect_units(battle.all_units())
                 if unit is not actor and unit.player_id == actor.player_id
                 and _present(unit) and getattr(unit, "role", "") == "刺客"]
 

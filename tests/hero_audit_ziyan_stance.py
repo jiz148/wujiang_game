@@ -96,7 +96,7 @@ class ZiyanStanceAudit(MirrorCommonAudit):
             self.assertTrue(source.has_status('阴谋之盾'))
             area_hit(world, source, attacker, 19)
             self.assertEqual((source.current_hp, source.has_status('阴谋之盾')), (.375, False))
-            dice = [line for line in world.logs if '紫炎血骰掷出' in line]
+            dice = [line for line in world.logs if '特性4掷出' in line]
             self.assertEqual(len(dice), 2)
             self.assertIn('掷出 1', dice[0])
             self.assertIn('掷出 6', dice[1])

@@ -6,28 +6,16 @@ from typing import Any
 
 from wujiang.tactical.engine.core import (
     ActionError, Battle, BattleFieldEffect, DamageContext, HealContext,
-    HeroUnit, Position, Skill, Stats, StatusEffect, Trait, Unit,
+    HeroUnit, Position, Skill, Stats, Trait, Unit,
 )
 from wujiang.tactical.heroes.base import AbstractHero
-from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.foundation import NaturalHealTrait
-from wujiang.tactical.heroes.mechanics.status_replacement import replace_status_by_name
+from wujiang.tactical.heroes.mechanics.knight_mount import owned_mount, start_mount_cooldown, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 
 
 def _present(unit: Unit | None) -> bool:
     return bool(unit is not None and unit.alive and unit.position is not None and not unit.banished)
-
-
-def _owned_horse(battle: Battle, rider: Unit) -> Unit | None:
-    return next((unit for unit in battle.all_units()
-                 if _present(unit) and unit.hero_code == "commander_royal_horse"
-                 and unit.summoner_id == rider.unit_id), None)
-
-
-class RoyalHorseCooldown(StatusEffect):
-    def __init__(self, duration: int) -> None:
-        super().__init__("皇家马召回冷却", "坐骑被破坏后隔一本人轮才能再召。",
-                         duration=duration, tick_scope="owner_turn_end")
 
 
 class RoyalHorseRideTrait(Trait):
@@ -35,12 +23,7 @@ class RoyalHorseRideTrait(Trait):
         super().__init__("可乘骑", "骑士可乘骑皇家马。")
 
     def on_owner_removed(self, battle: Battle) -> None:
-        horse = self.owner
-        rider = battle.units.get(str(horse.mount_owner_id or "")) if horse is not None else None
-        if not _present(rider):
-            return
-        duration = 2 if battle.unit_belongs_to_current_turn(rider) else 1
-        replace_status_by_name(battle, rider, RoyalHorseCooldown(duration))
+        start_mount_cooldown(battle, self.owner, RoyalHorseSkill.cooldown_name)
 
 
 class RoyalHorse(AbstractHero):
@@ -66,74 +49,31 @@ class RoyalHorse(AbstractHero):
         return [RoyalHorseRideTrait(), NaturalHealTrait()]
 
 
-def _make_horse(rider: Unit) -> RoyalHorse:
-    horse = RoyalHorse(rider.player_id)
-    horse.summoner_id = rider.unit_id
-    horse.mount_owner_id = rider.unit_id
-    horse.is_mount = True
-    horse.can_act_on_entry_turn = True
-    horse.turn_ready = True
-    return horse
-
-
 class RoyalHorseStartTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("骑士开场皇家马", "按骑士通则开场已召出皇家马并乘骑。")
+        super().__init__("骑士开场坐骑", "出场时已召唤出自己的皇家马，并已乘骑。坐骑纵向占1×2格。")
 
     def on_enter_battle(self, battle: Battle) -> None:
-        owner = self.owner
-        if not _present(owner) or _owned_horse(battle, owner) is not None:
-            return
-        horse = _make_horse(owner)
-        battle.add_unit(horse, owner.position)
-        battle.set_mounted_state(owner, horse)
+        if self.owner is not None:
+            start_mounted(battle, self.owner, RoyalHorse(self.owner.player_id))
 
 
-class RoyalHorseSkill(Skill):
+class RoyalHorseSkill(KnightRecallSkill):
+    mount_type = RoyalHorse
+    cooldown_name = "皇家马召回冷却"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__("royal_horse", "皇家马", "召唤并骑乘守4速5的皇家马；默认1×2，攻1范1魔0，自然回血。",
+        super().__init__("royal_horse", "皇家马",
+                         "皇家马（攻1守4速5范1魔0，自然回血）被破坏后隔一个本人回合可在脚下重召并乘骑。",
                          target_mode="self")
-
-    def can_use(self, battle: Battle, actor: Unit,
-                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if _owned_horse(battle, actor) is not None:
-            return False, "场上已经有自己的皇家马。"
-        if actor.has_status("皇家马召回冷却"):
-            return False, "皇家马仍在召回冷却中。"
-        if actor.position is None or not battle.can_place_unit(_make_horse(actor), actor.position):
-            return False, "当前位置无法放置皇家马。"
-        return True, ""
-
-    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        return {"cells": positions_to_dict(battle.unit_cells(actor)),
-                "target_unit_ids": [actor.unit_id], "secondary_cells": [],
-                "requires_target": False}
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code}]
-
-    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
-        return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         return 75.0 if self.can_use(battle, actor, payload)[0] else -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
-
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionError("当前位置不能召唤皇家马。")
-        horse = _make_horse(actor)
-        battle.summon_unit(horse, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, horse)
 
 
 class MeleeWarfareWeather(BattleFieldEffect):
@@ -215,7 +155,7 @@ class MeleeWarfareSkill(Skill):
                 return 0.0
             value = 0.0
             for skill in unit.skills:
-                if skill is self or (skill.code == "royal_horse" and _owned_horse(battle, unit)):
+                if skill is self or (skill.code == "royal_horse" and owned_mount(battle, unit, RoyalHorse.hero_code)):
                     continue
                 if skill.cooldown_remaining > 0 or (skill.max_uses_per_battle is not None
                         and skill.uses_this_battle >= skill.max_uses_per_battle):

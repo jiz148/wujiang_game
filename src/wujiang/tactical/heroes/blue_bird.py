@@ -252,6 +252,8 @@ class ThornCannonSkill(DeclaredAreaSkillMixin, Skill):
 
 
 class FeatherChainSkill(Skill):
+    pulls_mount = True
+    target_cells_are_geometry_only = True
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
@@ -262,12 +264,15 @@ class FeatherChainSkill(Skill):
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.all_units() if unit is not actor and _present(unit)
+                and battle.mounted_unit_for(unit) is None
                 and battle.unit_target_in_range_and_line(actor, unit, actor.targeting_range())
                 and battle.unit_can_be_selected(unit, actor=actor)[0]]
 
     def target(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> Unit:
         unit_id = str(payload.get("target_unit_id") or "")
         target = battle.units.get(unit_id)
+        if target is not None:
+            target = battle.mount_or_self(target)
         if target not in self.targets(battle, actor):
             raise ActionError("羽毛锁链目标不合法。")
         return target

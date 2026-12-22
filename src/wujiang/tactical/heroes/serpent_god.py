@@ -169,7 +169,7 @@ class BlackSnakeDisease(Skill):
                          max_uses_per_turn=1, target_mode="self")
 
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.enemy_units(actor.player_id) if present(unit)]
+        return [unit for unit in battle.effect_units(battle.enemy_units(actor.player_id)) if present(unit)]
 
     def can_use(self, battle: Battle, actor: Unit,
                 payload: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -243,6 +243,7 @@ class BlackSnakeDisease(Skill):
 
 
 class SummonGreatSnake(Skill):
+    public_summon_type = GreatSnake
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     summons_units_on_use = True

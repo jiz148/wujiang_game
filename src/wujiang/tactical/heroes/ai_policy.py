@@ -9,6 +9,14 @@ if TYPE_CHECKING:
     from wujiang.tactical.engine.core import Battle, Position, QueuedAction, Unit
 
 
+def action_success_probability(unit: Unit) -> float:
+    """Combine independent action checks without rolling during planning."""
+    chance = 1.0
+    for status in unit.statuses:
+        chance *= getattr(status, "ai_action_success_probability", 1.0)
+    return chance
+
+
 def optional_choice_actor(battle: Battle, unit_id: str) -> Unit | None:
     """A return choice may belong to a body still in the destroyed roster."""
     return battle.units.get(unit_id) or next(

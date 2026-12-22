@@ -8,6 +8,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from wujiang.platform.match_profile import MatchProfile, seat_roster
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_MATCH_HISTORY_DB_PATH = PROJECT_ROOT / "var" / "match-history.sqlite3"
@@ -193,6 +195,23 @@ class MatchHistoryStore:
             """)
             return {row["hero"]: dict(row) for row in rows}
 
+    def bp_pick_counts(self, lineups):
+        """All-faction AI scores from one snapshot, without decoding eligibility lists."""
+        self._ensure_schema()
+        totals, exact = {}, {pair: {} for pair in lineups}
+
+        def add(bucket, hero, won):
+            row = bucket.setdefault(hero, {"picks": 0, "wins": 0})
+            row["picks"] += 1
+            row["wins"] += won
+
+        with closing(self._connect()) as connection:
+            for hero, won, allies, enemies in connection.execute("SELECT hero, won, allies, enemies FROM bp_choices"):
+                add(totals, hero, won)
+                if (allies, enemies) in exact:
+                    add(exact[allies, enemies], hero, won)
+        return totals, exact
+
     @staticmethod
     def _chess_stage(round_number: int) -> int:
         return 1 if round_number <= 3 else 2 if round_number <= 7 else 3
@@ -367,58 +386,58 @@ class MatchHistoryStore:
             "remaining": max(0, next_level[0] - normalized) if next_level else 0,
         }
 
-    @staticmethod
-    def _seat_roster(seats: list[dict[str, Any]], seat_id: int) -> list[dict[str, str]]:
-        seat = next((item for item in seats if int(item.get("player_id") or 0) == int(seat_id)), None)
-        if seat is None:
-            return []
-        roster: list[dict[str, str]] = []
-        for hero in seat.get("hero_roster") or []:
-            code = str(hero.get("code") or hero.get("hero_code") or "").strip()
-            if code:
-                roster.append({"code": code, "name": str(hero.get("name") or code)})
-        if roster:
-            return roster
-        names_by_code = {
-            str(hero.get("code") or ""): str(hero.get("name") or hero.get("code") or "")
-            for hero in seat.get("heroes") or []
-            if str(hero.get("code") or "")
-        }
-        return [
-            {"code": str(code), "name": names_by_code.get(str(code), str(code))}
-            for code, count in (seat.get("hero_counts") or {}).items()
-            if int(count or 0) > 0
-        ]
+    def profile(self, user_id: int, *, mode: str = "all", days: int | str = 0, hero: str = "",
+                result: str = "all", page: int | str = 1, page_size: int | str = 10) -> dict[str, Any]:
+        try:
+            days, page, page_size = int(days), int(page), int(page_size)
+        except (ValueError, TypeError) as exc:
+            raise MatchHistoryError("请检查战绩的时间范围和页码。") from exc
+        if days not in (0, 7, 30) or page < 1 or not 1 <= page_size <= 30:
+            raise MatchHistoryError("请检查战绩的时间范围和页码。")
+        if mode not in ("all", "classic", "random", "bp") or result not in ("all", "win", "loss"):
+            raise MatchHistoryError("请选择有效的对局模式和胜负结果。")
+        profile = MatchProfile(mode=mode, days=days, hero=hero.strip(), result=result, page=page, page_size=page_size)
+        progression = self._account_progression(user_id, profile)
+        return profile.payload(progression)
 
     def progression_overview(self, user_id: int) -> dict[str, Any]:
+        return self._account_progression(user_id)
+
+    def _account_progression(self, user_id: int, profile: MatchProfile | None = None) -> dict[str, Any]:
+        """Read mastery and optional profile data from a single consistent account snapshot."""
         self._ensure_schema()
+        fields = "history.*" if profile is not None else "history.finished_at, history.seats_json"
         with closing(self._connect()) as connection:
             rows = connection.execute(
-                """
-                SELECT history.match_id, history.finished_at, history.seats_json,
-                       participant.seat_id, participant.result
+                f"""
+                SELECT {fields}, participant.seat_id, participant.team_id, participant.result
                 FROM match_history AS history
                 JOIN match_participants AS participant ON participant.match_id = history.match_id
                 WHERE participant.user_id = ?
                 ORDER BY history.finished_at DESC, history.match_id DESC
                 """,
                 (int(user_id),),
-            ).fetchall()
+            )
+            return self._summarize_history(rows, profile)
 
+    def _summarize_history(self, rows: sqlite3.Cursor, profile: MatchProfile | None) -> dict[str, Any]:
         heroes: dict[str, dict[str, Any]] = {}
+        total_matches = 0
         total_wins = 0
         for row in rows:
+            total_matches += 1
             won = str(row["result"]) == "win"
             if won:
                 total_wins += 1
             try:
                 seats = json.loads(row["seats_json"])
-            except (TypeError, json.JSONDecodeError):
+            except (TypeError, ValueError):
                 seats = []
-            distinct_roster = {
-                hero["code"]: hero
-                for hero in self._seat_roster(seats if isinstance(seats, list) else [], int(row["seat_id"]))
-            }
+            seats = [s for s in seats if isinstance(s, dict)] if isinstance(seats, list) else []
+            seat = next((s for s in seats if str(s.get("player_id")) == str(row["seat_id"])), {})
+            distinct_roster = {hero["code"]: hero for hero in seat_roster(seat)}
+            if profile is not None:
+                profile.add(row, seats, distinct_roster)
             for code, hero in distinct_roster.items():
                 progress = heroes.setdefault(
                     code,
@@ -432,7 +451,8 @@ class MatchHistoryStore:
                         "last_played_at": 0.0,
                     },
                 )
-                progress["hero_name"] = hero["name"] or progress["hero_name"]
+                if progress["hero_name"] == code:
+                    progress["hero_name"] = hero["name"] or code
                 progress["matches"] += 1
                 progress["wins"] += 1 if won else 0
                 progress["losses"] += 0 if won else 1
@@ -500,7 +520,6 @@ class MatchHistoryStore:
                 "message": "完成第一场正式对局，开始积累武将熟练度。",
             }
 
-        total_matches = len(rows)
         return {
             "total_matches": total_matches,
             "total_wins": total_wins,

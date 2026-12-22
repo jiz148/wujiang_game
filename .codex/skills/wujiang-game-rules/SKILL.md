@@ -5,6 +5,14 @@ description: Always use this skill for any user request in the wujiang_game work
 
 # Wujiang Game Rules
 
+**修改武将必须同步维护战术提示（用户要求）**。新增、下架或调整武将、技能、特性、数值、消耗、时机、判定、共用机制或玩家可见规则时，同批检查所有受影响武将的「用法」和「应对」各三条，更新过时文案和局面触发条件。以最新规则和用户澄清为准，保留武将独有的用法与反制，避免性格台词。按公开 code 查 `static/tactical/advice/` 和 `catalog.js`。公用技能改动须逐一检查使用者，原文没变的行为修复也要人工核对。运行 `python -X utf8 tools/check_hero_advice.py`，逐将复核后仅为确认过的编码执行 `python -X utf8 tools/check_hero_advice.py --review <code> [<code> ...]`，提交更新后的 `docs/武将提示核对.json`，再跑普通检查和 `tests/test_hero_advice.py`。禁止批量刷新签名跳过复核。规则检查不能代替实际阅读两组文本。
+
+乘骑目标规则。除明确允许直击骑手的动作外，技能不能单独锁定其他骑手。玩家与 AI 候选、声明、连锁、伤害和附效都以符合条件的坐骑为受体，范围内同一坐骑去重。钩爪、锁链等按坐骑全身位移动并携带所有骑手，直击权限不等于拉下马。保留明文换骑、自用及骑手替坐骑连锁。详见《通用规则》乘骑条款。
+
+普攻目标规则（优先于旧记录）：除非词条明确允许，所有单位都不能普攻自己。友方支援普攻、受控普攻和追击同样适用。按实际攻击者和受体的单位 ID 判断，同名友军仍是其他单位。保留独立技能的自选规则和范围攻击的友伤。统一使用战斗引擎的 `is_prohibited_self_attack`，特例由规则组件 `allows_self_basic_attack` 声明。
+
+2026-12-19 用户更正优先于旧记录。词条「复制自己」「复制一个此单位」生成完整同名复制体，不套用普通分身的随机换位、伪装、技能即消散及行动限制。默认本体和各代复制体共用魔，只有明写不共用时才独立（D。龙骑）。按召唤入场规则处理行动，按各自词条处理次数及冷却，模板血量仍单向同步。参见 `docs/通用技能和特性说明.md` 的「复制自己」与 `heroes/mechanics/unit_copy.py`。米帕仅复制次数全队每回合共用一次，暗刺的部落大招按本体分组共用。未写每回合一次的技能不可擅加次数限制，劈斩司令「脱甲」每次按守和落点判断。
+
 2026-12-17 伤害单位按《通用规则》8.1–8.3 执行。造成、给予、受到 n 的伤害及「伤 n」按攻 n 对守换算，数值增减也作用于攻值。「伤 n 格」描述面积。「几分之一伤害」即使省略血字也按血量处理，攻值增减不改变该扣血。多次伤害逐次结算。武将自身的声明、连锁、执行和 AI 预估保持一致。修改后用 python -B tools/check_damage_units.py 检查，逐项核对新增的直接血量入口。
 
 Gameplay confirmation (2026-12-08): Follow explicit user instructions and unambiguous source text or confirmed common rules. If a gameplay behavior remains unspecified, record it as pending and ask about the concrete behavior before implementing it. Existing code and earlier design inferences describe what may happen today and do not confirm user intent. Continue work that does not depend on the answer.

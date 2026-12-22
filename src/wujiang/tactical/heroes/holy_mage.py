@@ -218,6 +218,7 @@ class CleverTrickSkill(Skill):
     def targets(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.player_units(actor.player_id)
                 if unit.position is not None and battle.unit_can_be_selected(unit, actor=actor)[0]
+                and battle.skill_can_select_rider(actor, self, unit)
                 and battle.distance_between_units(actor, unit) <= actor.targeting_range()]
 
     def destinations(self, battle: Battle, target: Unit) -> list[Position]:

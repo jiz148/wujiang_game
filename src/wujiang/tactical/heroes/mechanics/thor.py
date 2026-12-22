@@ -24,6 +24,8 @@ from wujiang.tactical.heroes.mechanics.next_five_effects import damage_followup_
 
 
 class BlindEvasionAttackResetTrait(Trait):
+    resets_attack_on_full_evasion = True
+
     def __init__(self) -> None:
         super().__init__("回避后重置普攻", "普攻被实际回避完整躲开后，本回合已用攻击次数归零。")
 

@@ -114,8 +114,13 @@ for (const change of [
 assert.deepEqual(sent, []);
 
 open();
-state.room.autochess.matches[0].battle = {round_number: 2};
+state.room.autochess.matches[0].battle = {round_number: 2, round_limit: 30, rounds_remaining: 29};
 render();
+const counter = nodes(panel).find(n => n.className === 'chess-round-counter');
+assert.equal(counter.dataset.roundLimit, '30');
+assert.match(counter.dataset.chessVerdict, /场上存活单位.*数量差扣血.*随机判胜.*扣 1 血/);
+assert.doesNotMatch(counter.dataset.chessVerdict, /镜像/);
+assert(!counter.title);
 choose('确认结算');
 await Promise.resolve();
 assert.equal(panel['aria-busy'], 'true');

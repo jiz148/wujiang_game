@@ -24,7 +24,8 @@ class YashaHudLeap(YashaNativeChoices):
         public = battle_state_for_viewer(board, rider.player_id)
         visible = {unit['id']: unit for unit in public['units']}
         rider_public, ship_public = visible[rider.unit_id], visible[ship.unit_id]
-        self.assertEqual(rider_public['base_stats'], dict(attack=4, defense=3, speed=3, attack_range=1, mana=4))
+        self.assertEqual(rider_public['base_stats'], dict(attack=3, defense=3, speed=3, attack_range=1, mana=4))
+        self.assertEqual(ship_public['base_stats'], dict(attack=4, defense=5, speed=3, attack_range=4, mana=0))
         self.assertEqual((rider_public['mounted_on_unit_id'], ship_public['ridden_by_unit_id']),
                          (ship.unit_id, rider.unit_id))
         self.assertEqual((len(rider_public['occupied_cells']), len(ship_public['occupied_cells'])), (1, 4))

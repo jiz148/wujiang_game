@@ -12,13 +12,6 @@ from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.racial_weather import SimpleGlobalWeatherEffect
 
 
-def _visible_skill_sources(battle: Battle, actor: Unit) -> list[Unit]:
-    return [unit for unit in battle.all_units()
-            if unit.alive and unit.position is not None and not unit.banished
-            and battle.unit_can_be_selected(unit, actor=actor)[0]
-            and any(skill.code for skill in unit.action_skills())]
-
-
 def _source_skill(source: Unit, code: str) -> Skill | None:
     return next((skill for skill in source.action_skills() if skill.code == code), None)
 
@@ -84,6 +77,7 @@ def _grant(actor: Unit) -> CabinetGrantStatus | None:
 
 
 class GoldenCabinetSkill(Skill):
+    public_grant_note = "本轮及下一本人轮内，额外免费使用一次"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
@@ -94,8 +88,15 @@ class GoldenCabinetSkill(Skill):
                          "每2本人轮一次：宣告场上一个公开技能，在本轮及下一本人轮额外免费使用一次。",
                          cooldown_turns=2, target_mode="self")
 
+    def visible_skill_sources(self, battle: Battle, actor: Unit) -> list[Unit]:
+        return [unit for unit in battle.all_units()
+                if unit.alive and unit.position is not None and not unit.banished
+                and battle.skill_can_select_rider(actor, self, unit)
+                and battle.unit_can_be_selected(unit, actor=actor)[0]
+                and any(skill.code for skill in unit.action_skills())]
+
     def choices(self, battle: Battle, actor: Unit) -> list[tuple[Unit, Skill]]:
-        return [(source, skill) for source in _visible_skill_sources(battle, actor)
+        return [(source, skill) for source in self.visible_skill_sources(battle, actor)
                 for skill in source.action_skills() if skill.code]
 
     def can_use(self, battle: Battle, actor: Unit,
@@ -114,7 +115,7 @@ class GoldenCabinetSkill(Skill):
         return True, ""
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        sources = _visible_skill_sources(battle, actor)
+        sources = self.visible_skill_sources(battle, actor)
         return {"cells": positions_to_dict([cell for source in sources for cell in battle.unit_cells(source)]),
                 "target_unit_ids": [source.unit_id for source in sources],
                 "secondary_cells": [], "requires_target": True,
@@ -179,6 +180,8 @@ class GoldenCabinetSkill(Skill):
         source = battle.units.get(source_id)
         if source is None:
             source = next((unit for unit in battle.destroyed_units if unit.unit_id == source_id), None)
+        elif not battle.skill_can_select_rider(actor, self, source):
+            raise ActionError("黄金柜不能直接宣告坐骑上单位的技能。")
         skill = _source_skill(source, code) if source is not None else None
         if skill is None:
             raise ActionError("黄金柜宣告的来源技能已不可辨认。")

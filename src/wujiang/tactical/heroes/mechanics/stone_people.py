@@ -121,6 +121,8 @@ class StoneOnEnemyAttackTrait(Trait):
 
 
 class MediumStoneSummon(AbstractHero):
+    public_skill_text = "小石块人（0魔；在身体周围且当前范内选择合法落点召唤小石块人，每本人轮一次。）"
+    public_trait_text = "敌方普攻实际命中后尽可能在周围召唤下一层石块人。"
     hero_code = "medium_stone"
     hero_name = "中石块人"
     role = "召唤物"
@@ -142,6 +144,10 @@ class MediumStoneSummon(AbstractHero):
 
 
 class StoneSummonSkill(Skill):
+    @property
+    def public_summon_type(self):
+        return SmallStoneSummon if self.small else MediumStoneSummon
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.stone_summon_score(self.code)
 

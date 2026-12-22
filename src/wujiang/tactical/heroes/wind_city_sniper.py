@@ -115,6 +115,7 @@ class HardBulletSkill(Skill):
 
 
 class WingGustSkill(Skill):
+    public_option_text = "周围 5×5 内其他己方飞行单位沿「{choice}」方向直线尽量移动，最多 5 格。"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
@@ -130,8 +131,8 @@ class WingGustSkill(Skill):
 
     def recipients(self, battle: Battle, actor: Unit) -> list[Unit]:
         area = set(self.area(battle, actor))
-        return [unit for unit in battle.player_units(actor.player_id)
-                if unit is not actor and _present(unit) and unit.has_flying
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id), ignore=actor)
+                if _present(unit) and unit.has_flying
                 and any(cell in area for cell in battle.unit_cells(unit))]
 
     def destination(self, battle: Battle, unit: Unit, direction: tuple[int, int]) -> Position | None:
@@ -213,11 +214,8 @@ class WingGustSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         direction = (int(payload["gust_dx"]), int(payload["gust_dy"]))
-        area = set(self.area(battle, actor))
-        recipients = [battle.units.get(unit_id) for unit_id in payload["gust_target_ids"]]
-        recipients = [unit for unit in recipients if _present(unit) and unit.player_id == actor.player_id
-                      and unit is not actor and unit.has_flying
-                      and any(cell in area for cell in battle.unit_cells(unit))]
+        declared = set(payload["gust_target_ids"])
+        recipients = [unit for unit in self.recipients(battle, actor) if unit.unit_id in declared]
         recipients.sort(key=lambda unit: unit.position.x * direction[0] + unit.position.y * direction[1],
                         reverse=True)
         for unit in recipients:

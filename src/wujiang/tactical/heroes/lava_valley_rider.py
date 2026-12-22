@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, Position, QueuedAction, Skill, Stats, StatusEffect, Trait, Unit
 from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import FlyingTrait, positions_to_dict
+from wujiang.tactical.heroes.mechanics.knight_mount import start_mount_cooldown, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
+
+
+HAWK_COOLDOWN = "龙鹰重召冷却"
 
 
 class LavaPoint(StatusEffect):
@@ -119,6 +125,10 @@ class LavaHawkRideable(Trait):
     def __init__(self) -> None:
         super().__init__("龙鹰可乘骑", "召唤者可通过正常乘骑动作乘骑龙鹰。")
 
+    def on_owner_removed(self, battle: Battle) -> None:
+        if self.owner is not None and not self.owner.from_sad_song:
+            start_mount_cooldown(battle, self.owner, HAWK_COOLDOWN)
+
 
 class LavaDragonHawk(AbstractHero):
     hero_code = "lava_dragon_hawk"
@@ -127,21 +137,34 @@ class LavaDragonHawk(AbstractHero):
     attribute = "火"
     race = "召唤物"
     level = 1
+    footprint_width = 1
+    footprint_height = 1
     base_stats = Stats(attack=3, defense=4, speed=4, attack_range=3, mana=0)
     stat_minimums = {"mana": 0.0}
     raw_skill_text = ""
     raw_trait_text = "占一格；可乘骑；飞行；普攻无伤，命中后放熔岩计数点。"
     ai_policy = LavaHawkAIPolicy()
 
-    def __init__(self, player_id: int) -> None:
+    def __init__(self, player_id: int, *, from_sad_song: bool = False) -> None:
         super().__init__(player_id, is_summon=True)
         self.is_mount = True
+        self.from_sad_song = from_sad_song
 
     def build_skills(self) -> list[Skill]:
         return []
 
     def build_traits(self) -> list[Trait]:
         return [FlyingTrait(), LavaHawkRideable(), LavaBasicHit(hawk=True)]
+
+
+class LavaHawkStartTrait(Trait):
+    def __init__(self) -> None:
+        super().__init__("骑士开场坐骑", "出场时已召唤出自己的龙鹰，并已乘骑。龙鹰占一格。")
+
+    def on_enter_battle(self, battle: Battle) -> None:
+        rider = self.owner
+        if rider is not None:
+            start_mounted(battle, rider, LavaDragonHawk(rider.player_id))
 
 
 def owned_lava_hawks(battle: Battle, rider: Unit) -> list[LavaDragonHawk]:
@@ -154,7 +177,8 @@ def lava_hawk_cells(battle: Battle, rider: Unit, *, observer: Unit | None = None
     """Return real legal cells, or cells legal from an observer's public view."""
     if rider.position is None:
         return []
-    sample = LavaDragonHawk(rider.player_id)
+    with isolated_ids():
+        sample = LavaDragonHawk(rider.player_id, from_sad_song=True)
     cells: list[Position] = []
     for cell in battle.neighbors(rider.position):
         if not battle.can_place_unit(sample, cell, mover=sample,
@@ -171,28 +195,76 @@ def lava_hawk_cells(battle: Battle, rider: Unit, *, observer: Unit | None = None
     return cells
 
 
-def summon_owned_lava_hawk(battle: Battle, rider: Unit, cell: Position, *,
-                           act_immediately: bool = False) -> LavaDragonHawk:
+def _summon_song_hawk(battle: Battle, rider: Unit, cell: Position) -> LavaDragonHawk:
     if cell not in lava_hawk_cells(battle, rider):
         raise ActionError("龙鹰落格已失效。")
-    hawk = LavaDragonHawk(rider.player_id)
+    hawk = LavaDragonHawk(rider.player_id, from_sad_song=True)
     hawk.summoner_id = rider.unit_id
     hawk.mount_owner_id = rider.unit_id
     battle.summon_unit(hawk, cell, summoner=rider)
-    if act_immediately:
-        hawk.turn_ready = True
+    # The song explicitly grants immediate action, including at turn start.
+    hawk.turn_ready = True
     return hawk
 
 
-class SummonLavaHawkSkill(Skill):
+def _nearest_visible_enemy(battle: Battle, actor: Unit, cell: Position) -> int:
+    return min((battle.unit_distance_to_cell(enemy, cell)
+                for enemy in battle.enemy_units(actor.player_id)
+                if enemy.alive and not enemy.banished and enemy.position is not None
+                and battle.unit_can_be_selected(enemy, actor=actor)[0]), default=10)
+
+
+class SummonLavaHawkSkill(KnightRecallSkill):
+    """Only the knight's primary hawk occupies the ordinary recall slot."""
+
+    mount_type = LavaDragonHawk
+    cooldown_name = HAWK_COOLDOWN
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
-    def __init__(self, *, code: str = "lava_dragon_eagle", name: str = "龙鹰",
-                 description: str = "在身边合法空格召唤一只可飞行、可乘骑的龙鹰。",
-                 max_uses_per_battle: int | None = None) -> None:
-        super().__init__(code, name, description, target_mode="cell",
-                         max_uses_per_battle=max_uses_per_battle)
+    def __init__(self) -> None:
+        super().__init__("lava_dragon_eagle", "龙鹰",
+                         "开场已乘骑占一格的龙鹰。坐骑被破坏后隔一本人回合，"
+                         "可在脚下重召并乘骑。悲歌额外召唤的龙鹰单独计算。", target_mode="self")
+
+    def owns_living_mount(self, battle: Battle, actor: Unit) -> bool:
+        return any(isinstance(unit, LavaDragonHawk) and unit.alive and not unit.from_sad_song
+                   and actor.unit_id in (unit.mount_owner_id, unit.summoner_id)
+                   for unit in battle.all_units())
+
+    def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
+        if not self.can_use(battle, actor, payload)[0]:
+            return -1000.0
+        return 80.0 - 4.0 * _nearest_visible_enemy(battle, actor, actor.position)
+
+    def ai_priority_score(self, context: Any) -> float:
+        return self.ai_payload_value(context.battle, context.actor, context.payload)
+
+
+class LavaSadSongSkill(Skill):
+    """The song's extra hawks use an adjacent cell and can act immediately."""
+
+    ai_payload_value_owned = True
+    ai_enemy_impact_requirement = False
+
+    def __init__(self) -> None:
+        super().__init__("lava_sad_song", "悲歌",
+                         "在身边召一只龙鹰，之后五次本人进攻回合开始时各再召一只。",
+                         target_mode="cell", max_uses_per_battle=1)
+
+    def on_owner_turn_start(self, battle: Battle) -> None:
+        super().on_owner_turn_start(battle)
+        rider = self.owner
+        if (rider is None or self.uses_this_battle == 0
+                or rider.banished or rider.position is None):
+            return
+        mounted = battle.mounted_unit_for(rider)
+        if not any(hawk is not mounted for hawk in owned_lava_hawks(battle, rider)):
+            self.uses_this_battle = 0
+            for status in list(rider.statuses):
+                if isinstance(status, LavaSadSongSpawnStatus):
+                    rider.remove_status(status, battle)
+            battle.log_public_event(f"{rider.name} 的悲歌已重置。", source=rider)
 
     def cells(self, battle: Battle, actor: Unit, *, public: bool = False) -> list[Position]:
         return lava_hawk_cells(battle, actor, observer=actor if public else None)
@@ -221,7 +293,10 @@ class SummonLavaHawkSkill(Skill):
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         cell = Position(int(payload["x"]), int(payload["y"]))
-        summon_owned_lava_hawk(battle, actor, cell)
+        hawk = _summon_song_hawk(battle, actor, cell)
+        actor.add_status(LavaSadSongSpawnStatus(), source=actor)
+        battle.log_public_event(f"{actor.name} 施放悲歌并召唤 {hawk.name}。",
+                                source=actor, target=hawk)
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -235,15 +310,12 @@ class SummonLavaHawkSkill(Skill):
                          payload: dict[str, Any]) -> float:
         if not self.can_use(battle, actor, payload)[0]:
             return -1000.0
-        count = len(owned_lava_hawks(battle, actor))
+        count = sum(hawk.from_sad_song for hawk in owned_lava_hawks(battle, actor))
         if count >= 3:
             return -40.0
         cell = Position(int(payload["x"]), int(payload["y"]))
-        enemy_distance = min((battle.unit_distance_to_cell(enemy, cell)
-                              for enemy in battle.enemy_units(actor.player_id)
-                              if enemy.alive and not enemy.banished and enemy.position is not None
-                              and battle.unit_can_be_selected(enemy, actor=actor)[0]), default=10)
-        return 80.0 / (1 + count) - 4.0 * enemy_distance
+        opening = 80.0 / (1 + count) - 4.0 * _nearest_visible_enemy(battle, actor, cell)
+        return opening + (22.0 if opening > 0 else 0.0)
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
@@ -287,10 +359,7 @@ class LavaSadSongSpawnStatus(StatusEffect):
         if choice not in codes:
             raise ActionError("请选择悲歌龙鹰的合法落格。")
         x, y = (int(part) for part in choice.split(",", 1))
-        hawk = summon_owned_lava_hawk(battle, rider, Position(x, y))
-        # The turn bundle was refreshed before this owner-turn-start prompt.
-        # Sad Song explicitly lets its new hawk act during this same turn.
-        hawk.turn_ready = True
+        hawk = _summon_song_hawk(battle, rider, Position(x, y))
         battle.log_public_event(f"{rider.name} 的悲歌召唤 {hawk.name}。",
                                 source=rider, target=hawk)
         self._finish_turn_start(battle)
@@ -307,50 +376,7 @@ class LavaSadSongSpawnStatus(StatusEffect):
         cell = Position(x, y)
         if cell not in lava_hawk_cells(battle, actor, observer=actor):
             return -1000.0
-        enemies = [enemy for enemy in battle.enemy_units(actor.player_id)
-                   if enemy.alive and not enemy.banished and enemy.position is not None
-                   and battle.unit_can_be_selected(enemy, actor=actor)[0]]
-        nearest = min((battle.unit_distance_to_cell(enemy, cell) for enemy in enemies), default=8)
-        return 32.0 - nearest * 3.0
-
-
-class LavaSadSongSkill(SummonLavaHawkSkill):
-    """Opening hawk and a five-owner-turn automatic summon program."""
-
-    def __init__(self) -> None:
-        super().__init__(code="lava_sad_song", name="悲歌",
-                         description="召一只龙鹰；之后五次本人进攻回合开始时各再召一只。",
-                         max_uses_per_battle=1)
-
-    def on_owner_turn_start(self, battle: Battle) -> None:
-        super().on_owner_turn_start(battle)
-        rider = self.owner
-        if (rider is None or self.uses_this_battle == 0
-                or rider.banished or rider.position is None):
-            return
-        mounted = battle.mounted_unit_for(rider)
-        if not any(hawk is not mounted for hawk in owned_lava_hawks(battle, rider)):
-            self.uses_this_battle = 0
-            for status in list(rider.statuses):
-                if isinstance(status, LavaSadSongSpawnStatus):
-                    rider.remove_status(status, battle)
-            battle.log_public_event(f"{rider.name} 的悲歌已重置。", source=rider)
-
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        cell = Position(int(payload["x"]), int(payload["y"]))
-        hawk = summon_owned_lava_hawk(battle, actor, cell, act_immediately=True)
-        actor.add_status(LavaSadSongSpawnStatus(), source=actor)
-        battle.log_public_event(f"{actor.name} 施放悲歌并召唤 {hawk.name}。",
-                                source=actor, target=hawk)
-
-    def ai_payload_value(self, battle: Battle, actor: Unit,
-                         payload: dict[str, Any]) -> float:
-        opening = super().ai_payload_value(battle, actor, payload)
-        if opening <= -1000:
-            return opening
-        # The future hawks have value only while the opening hawk survives;
-        # prefer a defensible first landing without counting five free bodies now.
-        return opening + (22.0 if opening > 0 else 0.0)
+        return 32.0 - _nearest_visible_enemy(battle, actor, cell) * 3.0
 
 
 class LavaSprayBonus(StatusEffect):
@@ -453,7 +479,7 @@ class LavaDetonateSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("lava_detonate", "引爆熔岩",
-                         "选择并取走任意枚自己龙鹰放置的熔岩点；每枚按放置者龙鹰的攻造成一次可连锁技能伤。",
+                         "在龙骑士本人的回合，选中龙骑士，逐枚选择自己龙鹰放置的熔岩点。每枚按放置它的龙鹰的攻造成一次可连锁技能伤害。",
                          target_mode="self")
 
     @staticmethod
@@ -470,11 +496,15 @@ class LavaDetonateSkill(Skill):
         return (True, "") if owned_lava_points(battle, actor) else (False, "场上没有自己的熔岩计数点。")
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        targets = {target.unit_id: target for target, _ in owned_lava_points(battle, actor)
+        points = owned_lava_points(battle, actor)
+        targets = {target.unit_id: target for target, _ in points
                    if battle.unit_can_be_selected(target, actor=actor)[0]}
+        # An enemy clone can display the same counters as its source. Count
+        # actual marks once, without identifying the genuine body in the label.
         return {"cells": positions_to_dict(cell for target in targets.values()
                                             for cell in battle.unit_cells(target)),
                 "target_unit_ids": list(targets), "secondary_cells": [],
+                "resource_label": f"{len(points)}枚",
                 "requires_target": False}
 
     def ai_payload_candidates(self, battle: Battle, actor: Unit,

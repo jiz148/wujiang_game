@@ -1,3 +1,5 @@
+import { traitLines } from './trait-text.js';
+
 let hoverCard = null;
 let activeAnchor = null;
 
@@ -90,7 +92,7 @@ function heroDetailNodes(hero, options = {}) {
     ...(hero.current_effects?.length ? [detail('生效状态', hero.current_effects.join('；'))] : []),
     ...(synergies.length ? [detail('羁绊', synergies.join('；'), 'is-synergy')] : []),
     detail('技能', hero.raw_skill_text),
-    detail('特性', hero.raw_trait_text),
+    ...traitLines(hero).map(([label, text]) => detail(label, text, 'hero-hover__trait')),
     ...(hero.weather_effect_text ? [detail('天气效果', hero.weather_effect_text)] : []),
     ...(hero.entry_companion ? [detail('开场召唤', hero.entry_companion)] : []),
   ];
@@ -142,4 +144,14 @@ export function bindHeroHover(anchor, hero) {
   anchor.addEventListener('mouseleave', () => hideHeroHover(anchor));
   anchor.addEventListener('focus', () => showHeroHover(hero, anchor));
   anchor.addEventListener('blur', () => hideHeroHover(anchor));
+  // The tooltip is pointer-transparent. Read a long card from its anchor
+  // without dragging the underlying roster or zooming the board.
+  anchor.addEventListener('wheel', event => {
+    if (activeAnchor !== anchor || !hoverCard || event.ctrlKey || event.metaKey || !event.deltaY) return;
+    if (hoverCard.scrollHeight <= hoverCard.clientHeight + 1) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const scale = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? hoverCard.clientHeight : 1;
+    hoverCard.scrollTop += event.deltaY * scale;
+  }, {passive:false});
 }

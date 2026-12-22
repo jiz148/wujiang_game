@@ -81,6 +81,10 @@ class GoblinElite(AbstractHero):
 
 
 class _GoblinSummonSkill(ManaPointCostSkill):
+    @property
+    def public_summon_type(self):
+        return self.summon_type
+
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True

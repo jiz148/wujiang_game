@@ -80,6 +80,7 @@ class MagusBeast(AbstractHero):
 
 
 class MagusBeastSkill(Skill):
+    public_summon_type = MagusBeast
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     ai_optional_choice_owned = True

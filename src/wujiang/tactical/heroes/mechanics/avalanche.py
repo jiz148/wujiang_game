@@ -109,7 +109,7 @@ class SnowAvalancheSkill(Skill):
         cells = match_payload_pattern(payload, self.patterns(battle, actor))
         return {
             "declared_area_cells": positions_to_dict(cells),
-            "declared_snow_target_ids": [unit.unit_id for unit in battle.units_at_cells(cells)],
+            "declared_snow_target_ids": [unit.unit_id for unit in battle.effect_units_at_cells(cells)],
         }
 
     def ignores_shield_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> bool:
@@ -141,7 +141,7 @@ class SnowAvalancheSkill(Skill):
         cell_keys = {(cell["x"], cell["y"]) for cell in preview["cells"]}
         targets = [
             unit.unit_id
-            for unit in battle.all_units()
+            for unit in battle.effect_units(battle.all_units())
             if any((cell.x, cell.y) in cell_keys for cell in battle.unit_cells(unit))
         ]
         preview.update({"target_unit_ids": targets, "secondary_cells": [], "requires_target": True})
@@ -151,7 +151,7 @@ class SnowAvalancheSkill(Skill):
         return self.chosen_cells(battle, actor, payload)
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[Unit]:
-        occupants = battle.units_at_cells(self.chosen_cells(battle, actor, payload))
+        occupants = battle.effect_units_at_cells(self.chosen_cells(battle, actor, payload))
         if "declared_snow_target_ids" not in payload:
             return occupants
         present = {unit.unit_id: unit for unit in occupants}

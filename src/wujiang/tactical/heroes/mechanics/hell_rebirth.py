@@ -102,7 +102,7 @@ class HellRebirthTrait(HellRespawnScoreMixin, Trait):
             status.is_skill_effect = False
             owner.add_status(status, source=owner)
         self.on_rebirth_bonus(battle)
-        battle.log(f"{owner.name} 的地狱再临强化开始。")
+        battle.log(f"{owner.name} 回场，{self.display_label()}的强化开始生效。")
 
     def rebirth_bonus_status(self) -> StatusEffect | None:
         if type(self) is HellRebirthTrait:
@@ -266,7 +266,7 @@ class HellAssassinRebirthTrait(HellRebirthTrait):
         owner.add_status(InvincibleUntilActionStatus(), source=owner)
         battle.enforce_sandstorm_stealth_rules()
         battle.clear_all_stealth_if_all_heroes_stealthed()
-        battle.log(f"{owner.name} 隐身地狱再临。")
+        battle.log(f"{owner.name} 回场后尝试进入隐身。")
 
     def on_hell_rescue(self, battle: Battle) -> None:
         if self.owner is not None:

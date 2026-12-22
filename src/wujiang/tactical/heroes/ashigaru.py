@@ -225,8 +225,8 @@ class AshigaruCheerSkill(Skill):
                          cooldown_turns=3, target_mode="self")
 
     def recipients(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.all_units()
-                if unit is not actor and present(unit) and named_clan(unit)
+        return [unit for unit in battle.effect_units(battle.all_units(), ignore=actor)
+                if present(unit) and named_clan(unit)
                 and battle.distance_between_units(actor, unit) <= 1]
 
     def can_use(self, battle: Battle, actor: Unit,

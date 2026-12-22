@@ -430,7 +430,7 @@ class NatsumeDispelSkill(Skill):
 
 class NatsumeAllyAttackManaTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("风壁赠予", "普攻己方单位时不造成伤害；目标魔 +1，并获得一个风壁计数点。")
+        super().__init__("风壁赠予", "普攻其他己方单位时不造成伤害，目标魔 +1，并获得一个风壁计数点。")
 
     def resolve_allied_basic_support(self, battle, actor, target):
         if self.owner is not actor or target.player_id != actor.player_id:

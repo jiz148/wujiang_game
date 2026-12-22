@@ -10,7 +10,7 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import payload_target_unit, positions_to_dict
-from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill, maybe_swap_new_clones
+from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill, link_clone_health
 
 
 def _present(unit: Unit | None) -> bool:
@@ -21,7 +21,7 @@ class DragonRiderCopy(AbstractHero):
     """An acting copy whose mana and skill use history are independent of its source."""
 
     hero_code = "dragon_rider_copy"
-    counts_as_clone_for_swap = True
+    is_unit_copy = True
     sync_health_with_source = True
     hero_name = "D。龙骑"
     base_stats = Stats(attack=4, defense=4, speed=4, attack_range=1, mana=5)
@@ -59,6 +59,7 @@ class DragonRiderCopy(AbstractHero):
 
 
 class DragonRiderSplitSkill(SplitSkill):
+    placement_name = "复制体"
     clone_count = 1
     ai_enemy_impact_requirement = False
     ai_payload_value_owned = True
@@ -82,9 +83,8 @@ class DragonRiderSplitSkill(SplitSkill):
             return
         copy = self._clone_probe(actor)
         battle.summon_unit(copy, destinations[0], summoner=actor)
-        swapped = maybe_swap_new_clones(battle, actor, [copy])
-        battle.log_public_event(f"{actor.name} 分裂出独立魔力的同名单位"
-                                + ("，并与己方同名分身换位。" if swapped else "。"), source=actor)
+        link_clone_health(battle, actor, copy)
+        battle.log_public_event(f"{actor.name} 分裂出独立魔力的同名单位。", source=actor)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         try:
@@ -166,7 +166,7 @@ class PhantomPursuitTrait(Trait):
 
 class EvilDragonCurseStatus(StatusEffect):
     def __init__(self, source_unit_id: str) -> None:
-        super().__init__("恶龙诅咒", "每次普攻失去至多1魔，施法后出现仅追猎自己的恶龙幻影。",
+        super().__init__("恶龙诅咒", "每次普攻自身魔-1，施术者魔+1。即使自身魔为0，施术者仍可回魔。使用主动技能后出现仅追猎自己的恶龙幻影。",
                          duration=2, tick_scope="owner_turn_end")
         self.source_unit_id = source_unit_id
 
@@ -179,10 +179,12 @@ class EvilDragonCurseStatus(StatusEffect):
         if not _present(source):
             return
         lost = actor.drain_mana(1)
-        if lost > 0:
-            source.gain_mana(lost)
-            battle.log_public_event(f"{actor.name} 因恶龙诅咒失去 {lost:g} 魔，{source.name} 得到等量魔。",
-                                    source=source, target=actor)
+        gained = source.gain_mana(1)
+        if lost > 0 or gained > 0:
+            battle.log_public_event(
+                f"【恶龙诅咒】{actor.name} 失去 {lost:g} 魔，{source.name} 回复 {gained:g} 魔。",
+                source=source, target=actor,
+            )
 
     def on_any_skill_declared(self, battle: Battle, actor: Unit, skill: Skill) -> None:
         if actor is not self.owner or skill.timing != "active":
@@ -206,7 +208,7 @@ class EvilDragonCurseSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("evil_dragon_curse", "恶龙诅咒",
-                         "每2本人轮一次；范6；破魔，目标2轮内攻击失魔、主动施法后召恶龙幻影；不可叠加。",
+                         "每2本人轮一次，范6，破魔，持续2轮，不可叠加。目标每次普攻时目标魔-1，施术者魔+1，两者独立结算。目标使用主动技能后召唤恶龙幻影。",
                          cooldown_turns=2, target_mode="enemy")
 
     def direct_unit_target_range(self, battle: Battle, actor: Unit,
@@ -277,32 +279,68 @@ class EvilDragonCurseSkill(Skill):
 
 class DragonRiderFollowupTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("龙骑追击", "攻击本将召唤链或己方同名单位本轮攻过的目标时普攻破魔。")
-        self._attacks_by_turn: dict[int, set[str]] = {}
+        super().__init__("龙骑追击", "己方同名单位及其召唤物共享本回合攻击记录。普攻追击同一目标时破魔。")
+        self._attack_scope: tuple[int, int, str] | None = None
+        self._attacked_ids: set[str] = set()
+
+    def _scope(self, battle: Battle) -> tuple[int, int, str]:
+        return battle.turn_number, self.owner.player_id, self.owner.name
+
+    def on_enter_battle(self, battle: Battle) -> None:
+        # A copy created after an attack missed that notification. Seed its own
+        # record without sharing mutable trait state or changing entry readiness.
+        owner = self.owner
+        if owner is None:
+            return
+        self._attack_scope = self._scope(battle)
+        self._attacked_ids = set()
+        for ally in battle.player_units(owner.player_id):
+            if ally is owner or ally.name != owner.name:
+                continue
+            for trait in ally.traits:
+                if isinstance(trait, DragonRiderFollowupTrait) and trait._attack_scope == self._attack_scope:
+                    self._attacked_ids.update(trait._attacked_ids)
+
+    def _shares_attacks(self, battle: Battle, actor: Unit) -> bool:
+        # Follow summoning, not the turn controller: a borrowed ally does not
+        # become a summon just because it acts on this hero's turn.
+        owner = self.owner
+        if owner is None:
+            return False
+        seen = set()
+        unit = actor
+        while unit is not None and unit.player_id == owner.player_id and unit.unit_id not in seen:
+            if unit.name == owner.name:
+                return True
+            seen.add(unit.unit_id)
+            unit = battle.units.get(unit.summoner_id or "")
+        return False
 
     def _qualifies(self, battle: Battle, target: Unit) -> bool:
-        owner = self.owner
-        return bool(owner is not None and target.unit_id in self._attacks_by_turn.get(battle.turn_number, set()))
+        return (self.owner is not None and self._attack_scope == self._scope(battle)
+                and target.unit_id in self._attacked_ids)
 
     def on_any_basic_attack_finished(self, battle: Battle, actor: Unit,
                                      payload: dict[str, Any], damage_contexts: list[DamageContext],
                                      missed: bool) -> None:
-        owner = self.owner
-        if owner is None or actor.player_id != owner.player_id:
+        if payload.get("basic_attack_cancelled") or not self._shares_attacks(battle, actor):
             return
-        if actor.name != owner.name and actor.summoner_id != owner.unit_id:
-            return
-        ids = {ctx.target.unit_id for ctx in damage_contexts}
-        ids.add(str(payload.get("target_unit_id") or ""))
-        self._attacks_by_turn.setdefault(battle.turn_number, set()).update(ids - {""})
-        for previous in list(self._attacks_by_turn):
-            if previous < battle.turn_number:
-                del self._attacks_by_turn[previous]
+        scope = self._scope(battle)
+        if self._attack_scope != scope:
+            self._attack_scope = scope
+            self._attacked_ids = set()
+        # A shield can absorb the entire attack. Record the recipient even
+        # then, but don't also mark a rider whose mount took the hit.
+        if damage_contexts:
+            self._attacked_ids.update(ctx.target.unit_id for ctx in damage_contexts)
+        elif target_id := payload.get("target_unit_id"):
+            self._attacked_ids.add(str(target_id))
 
     def on_targeted(self, battle: Battle, ctx: TargetContext) -> None:
         if ctx.actor is self.owner and not ctx.is_skill and self._qualifies(battle, ctx.target):
             ctx.ignore_shield = True
 
     def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        if ctx.source is self.owner and not ctx.is_skill and self._qualifies(battle, ctx.target):
+        if (ctx.source is self.owner and not ctx.is_skill and "attack" in ctx.tags
+                and self._qualifies(battle, ctx.target)):
             ctx.ignore_shield = True

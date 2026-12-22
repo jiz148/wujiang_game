@@ -10,7 +10,8 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import StatModifierStatus, payload_position, positions_to_dict
-from wujiang.tactical.heroes.mechanics.li import ChainPullSkill
+from wujiang.tactical.heroes.mechanics.knight_mount import start_mount_cooldown, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
 from wujiang.tactical.heroes.mechanics.status_replacement import replace_status_by_name
 
@@ -28,6 +29,9 @@ class IronHorseRideTrait(Trait):
                 and mount.player_id == rider.player_id
                 and len(battle.unit_cells(rider)) == 1 and battle.rider_for(mount) in (None, rider))
 
+    def on_owner_removed(self, battle: Battle) -> None:
+        start_mount_cooldown(battle, self.owner, IronHorseSkill.cooldown_name)
+
 
 class OperationalIronHorse(AbstractHero):
     hero_code = "operational_iron_horse"
@@ -36,7 +40,9 @@ class OperationalIronHorse(AbstractHero):
     attribute = "土"
     race = "召唤物"
     level = 1
-    base_stats = Stats(attack=1, defense=5, speed=5, attack_range=1, mana=0)
+    base_stats = Stats(attack=0, defense=5, speed=5, attack_range=0, mana=0)
+    stat_minimums = {"attack": 0, "attack_range": 0}
+    targeting_range_minimum = 0
     footprint_width = 1
     footprint_height = 2
     raw_skill_text = ""
@@ -53,47 +59,24 @@ class OperationalIronHorse(AbstractHero):
         return [IronHorseRideTrait()]
 
 
-class IronHorseSkill(Skill):
-    ai_enemy_impact_requirement = False
+class IronHorseStartTrait(Trait):
+    def __init__(self) -> None:
+        super().__init__("骑士开场坐骑", "出场时已召唤出自己的铁皮马，并已乘骑。坐骑纵向占1×2格。")
+
+    def on_enter_battle(self, battle: Battle) -> None:
+        rider = self.owner
+        if rider is not None and not rider.has_status(IronHorseSkill.cooldown_name):
+            start_mounted(battle, rider, OperationalIronHorse(rider.player_id))
+
+
+class IronHorseSkill(KnightRecallSkill):
+    mount_type = OperationalIronHorse
+    cooldown_name = "铁皮马重召冷却"
     ai_payload_value_owned = True
 
     def __init__(self) -> None:
-        super().__init__("iron_horse", "铁皮马", "在当前位置召唤守5速5的1×2铁皮马并乘骑。",
+        super().__init__("iron_horse", "铁皮马", "开场乘骑铁皮马（攻0、守5、速5、范0、魔0）。被破坏后隔一个本人回合，可在脚下重召并乘骑。",
                          target_mode="self")
-
-    @staticmethod
-    def _horse(actor: Unit) -> OperationalIronHorse:
-        horse = OperationalIronHorse(actor.player_id)
-        horse.summoner_id = actor.unit_id
-        horse.mount_owner_id = actor.unit_id
-        horse.can_act_on_entry_turn = True
-        horse.turn_ready = True
-        return horse
-
-    def can_use(self, battle: Battle, actor: Unit,
-                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if battle.mounted_unit_for(actor) is not None:
-            return False, "已经在乘骑中。"
-        if any(_present(unit) and unit.summoner_id == actor.unit_id
-               and unit.hero_code == OperationalIronHorse.hero_code for unit in battle.all_units()):
-            return False, "铁皮马仍在场上。"
-        if actor.position is None or not battle.can_place_unit(self._horse(actor), actor.position):
-            return False, "当前位置无法召唤铁皮马。"
-        return True, ""
-
-    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        return {"cells": positions_to_dict(battle.unit_cells(actor)),
-                "target_unit_ids": [actor.unit_id], "secondary_cells": [], "requires_target": False}
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code}]
-
-    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
-        return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         return 65.0 if self.can_use(battle, actor, payload)[0] else -1000.0
@@ -101,15 +84,10 @@ class IronHorseSkill(Skill):
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionError("铁皮马召唤位置已失效。")
-        horse = self._horse(actor)
-        battle.summon_unit(horse, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, horse)
-
 
 class OperationalRiderTargetTrait(Trait):
+    pierces_mounted_riders = True
+
     def __init__(self) -> None:
         super().__init__("骑手直击", "普攻和技能可直接以坐骑上的骑手为受体，命中该骑手时破魔。")
 
@@ -309,21 +287,6 @@ class KingOfRidingSkill(Skill):
                              allow_anywhere=True, tags={self.code})
         mount.add_status(status, source=actor)
         battle.log_public_event(f"{actor.name} 夺取并乘骑 {mount.name}。", source=actor, target=mount)
-
-
-class OperationalChainPull(ChainPullSkill):
-    """The knight's ordinary chain may choose the visible rider in a hit cell."""
-
-    def first_hit(self, battle: Battle, actor: Unit, cells: list[Position]) -> Unit | None:
-        for cell in cells:
-            occupants = [unit for unit in battle.units_at(cell) if unit is not actor]
-            riders = [unit for unit in occupants if unit.mounted_on_unit_id
-                      and battle.unit_can_be_selected(unit, actor=actor)[0]]
-            if riders:
-                return riders[0]
-            if occupants:
-                return occupants[0]
-        return None
 
 
 class WaltzSpeedStatus(StatModifierStatus):

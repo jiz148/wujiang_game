@@ -56,6 +56,9 @@ def _key_event_payload(event: dict[str, Any], replay: Optional[ReplayRecorder]) 
     elif action == "仅剩一个阵营":
         title = "仅剩一个阵营"
         detail = "其他阵营均已退出或失去全部武将。"
+    elif action == "轮数上限判定":
+        title = "达到战斗轮数上限"
+        detail = event["detail"]
     elif action == "回合上限随机判定":
         title = "达到武将回合上限"
         detail = "系统按规则随机判定胜方。"
@@ -215,6 +218,8 @@ def build_postgame_summary(
         "reason_code": battle.win_reason_code or "other",
         "reason_text": reason_text,
         "completed_turns": int(battle.completed_turns),
+        "round_number": int(getattr(battle, "round_number", 0) or 0),
+        "round_limit": int(getattr(battle, "round_limit", 0) or 0),
         "duration_seconds": max(0, int(finished_at - started_at)),
         "team_stats": team_stats,
         "hero_stats": hero_stats,

@@ -46,7 +46,7 @@ class AmethystMomentumTrait(Trait):
         if owner is None or owner is actor or not owner.alive or owner.position is None:
             return
         self.spell_growth += 1
-        battle.log_public_event(f"{actor.name} 使用【{skill.name}】，{owner.name} 的紫晶战意令攻守各+1。",
+        battle.log_public_event(f"{actor.name} 使用【{skill.name}】，{owner.name} 的{self.display_label()}令攻守各+1。",
                                 source=actor, target=owner)
 
     def to_public_dict(self, battle: Battle) -> dict[str, Any]:
@@ -72,7 +72,7 @@ class AmethystChainManaTrait(Trait):
 def _momentum(actor: Unit) -> AmethystMomentumTrait:
     trait = next((item for item in actor.traits if isinstance(item, AmethystMomentumTrait)), None)
     if trait is None:
-        raise ActionError("紫晶战意未装配。")
+        raise ActionError("缺少其他单位使用技能后攻守提升的特性。")
     return trait
 
 
@@ -179,6 +179,14 @@ class AmethystTidalFistSkill(Skill):
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
     is_displacement_skill = True
+
+    def to_public_dict(self, battle: Battle) -> dict[str, Any]:
+        data = super().to_public_dict(battle)
+        data["direction_offsets"] = {
+            f"{dx},{dy}": [{"x": start_x + x, "y": start_y + y} for x in range(2) for y in range(2)]
+            for (dx, dy), (start_x, start_y) in _AREA_START.items()
+        }
+        return data
 
     def __init__(self) -> None:
         super().__init__("amethyst_tidal_fist", "潮汐拳",

@@ -217,6 +217,7 @@ class PoisonKingLeech(AbstractHero):
 
 
 class SummonLeechesSkill(Skill):
+    public_summon_type = PoisonKingLeech
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import (
     ActionError, Battle, DamageContext, Position, QueuedAction, Skill, Stats,
     StatusEffect, Trait, Unit,
@@ -11,6 +12,8 @@ from wujiang.tactical.engine.core import (
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.dragon_breath import DragonBreathSkill
+from wujiang.tactical.heroes.mechanics.knight_mount import start_mount_cooldown, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 
 
 def _present(unit: Unit | None) -> bool:
@@ -71,100 +74,69 @@ class RedDragonFireTrait(Trait):
             self._queue(battle, "轮末")
 
 
+class RedDragonRideTrait(Trait):
+    def __init__(self) -> None:
+        super().__init__("可乘骑", "乘骑时由红龙承受伤害和技能效果，骑士仍可替它连锁。")
+
+    def on_owner_removed(self, battle: Battle) -> None:
+        start_mount_cooldown(battle, self.owner, RedDragonSummonSkill.cooldown_name)
+
+
 class RedDragonSummon(AbstractHero):
     hero_code = "red_dragon_summon"
     hero_name = "红龙"
-    role = "召唤物"
+    role = "坐骑"
     attribute = "火"
     race = "飞龙"
     level = 1
     base_stats = Stats(attack=3, defense=5, speed=5, attack_range=4, mana=0)
     stat_minimums = {"mana": 0.0}
     raw_skill_text = ""
-    raw_trait_text = "每个己方英雄轮初和轮末周围7×7炎域。"
+    footprint_width = 1
+    footprint_height = 2
+    raw_trait_text = "可乘骑，纵向占1×2格。所属武将回合开始与结束时对周围7×7其他单位造成召唤者当前攻的伤害。"
 
     def __init__(self, player_id: int) -> None:
         super().__init__(player_id, is_summon=True)
+        self.is_mount = True
 
     def build_skills(self) -> list[Skill]:
         return []
 
     def build_traits(self) -> list[Trait]:
-        return [RedDragonFireTrait()]
+        return [RedDragonRideTrait(), RedDragonFireTrait()]
 
 
-class RedDragonSummonSkill(Skill):
+class RedDragonMountedStartTrait(Trait):
+    def __init__(self) -> None:
+        super().__init__("骑士开场坐骑", "出场时已召唤出自己的红龙，并已乘骑。坐骑纵向占1×2格。")
+
+    def on_enter_battle(self, battle: Battle) -> None:
+        if self.owner is not None:
+            start_mounted(battle, self.owner, RedDragonSummon(self.owner.player_id))
+
+
+class RedDragonSummonSkill(KnightRecallSkill):
+    mount_type = RedDragonSummon
+    cooldown_name = "红龙重召冷却"
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__("red_dragon_summon", "红龙", "范内合法空格召唤攻3守5速5范4的红龙。",
-                         target_mode="cell")
-
-    def cells(self, battle: Battle, actor: Unit) -> list[Position]:
-        if actor.position is None:
-            return []
-        probe = RedDragonSummon(actor.player_id)
-        return [Position(x, y) for y in range(battle.height) for x in range(battle.width)
-                if battle.unit_distance_to_cell(actor, Position(x, y)) <= actor.targeting_range()
-                and battle.can_place_unit(probe, Position(x, y))]
-
-    def can_use(self, battle: Battle, actor: Unit,
-                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        available = self.cells(battle, actor)
-        if not available:
-            return False, "范内没有红龙合法落格。"
-        if payload is not None and payload.get("x") is not None:
-            selected = Position(int(payload["x"]), int(payload["y"]))
-            if selected not in available:
-                return False, "红龙落格不合法。"
-        return True, ""
-
-    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        return {"cells": positions_to_dict(self.cells(battle, actor)), "target_unit_ids": [],
-                "secondary_cells": [], "requires_target": True}
-
-    def get_target_cells_for_payload(self, battle: Battle, actor: Unit,
-                                     payload: dict[str, Any]) -> list[Position]:
-        return ([Position(int(payload["x"]), int(payload["y"]))]
-                if payload.get("x") is not None and payload.get("y") is not None else [])
-
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        cell = Position(int(payload["x"]), int(payload["y"]))
-        if cell not in self.cells(battle, actor):
-            battle.log_public_event(f"{actor.name} 的红龙落格已被占据。", source=actor)
-            return
-        dragon = RedDragonSummon(actor.player_id)
-        battle.summon_unit(dragon, cell, summoner=actor)
-        battle.log_public_event(f"{actor.name} 召唤红龙。", source=actor, target=dragon)
+        super().__init__("red_dragon_summon", "红龙",
+                         "开场已乘骑红龙（攻3守5速5范4）。红龙被破坏后隔一本人回合，"
+                         "可在脚下向下重召并立即乘骑。", target_mode="self")
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
-        cells = self.get_target_cells_for_payload(battle, actor, payload)
-        if not cells or cells[0] not in self.cells(battle, actor):
+        if not self.can_use(battle, actor, payload)[0]:
             return -1000.0
-        location = cells[0]
-        enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
-        allies = [unit for unit in battle.player_units(actor.player_id) if _present(unit)]
-        nearby_enemy = sum(battle.unit_distance_to_cell(unit, location) <= 3 for unit in enemies)
-        # The fire affects the summoner too: every legal landing starts within
-        # its 7×7 field. Include that unavoidable cost in every candidate.
-        nearby_ally = sum(battle.unit_distance_to_cell(unit, location) <= 3
-                          for unit in allies)
-        nearest = min((battle.unit_distance_to_cell(unit, location) for unit in enemies), default=8)
-        return 25.0 + 75.0 * nearby_enemy - 90.0 * nearby_ally - 5.0 * nearest
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        payloads = [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code,
-                     "x": cell.x, "y": cell.y} for cell in self.cells(battle, actor)]
-        return sorted(payloads, key=lambda payload: self.ai_payload_value(battle, actor, payload),
-                      reverse=True)[:12]
-
-    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
-        return self.ai_payload_candidates(context.battle, context.actor, context.action)
+        # Only other units in the fire field are exposed after boarding.
+        with isolated_ids():
+            dragon = self.make_mount(actor)
+        dragon.position = actor.position
+        targets = battle.effect_units_at_cells(_around(battle, dragon, 3), ignore=actor)
+        return 75.0 + sum(75.0 if unit.player_id != actor.player_id else -90.0
+                          for unit in targets if _present(unit))
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)

@@ -168,6 +168,7 @@ class FrenzyComboSkill(Skill):
 
 class CrudeManaConversionSkill(Skill):
     """选择实际消耗的魔，按每魔1/8回复生命。"""
+    public_option_text = "{choice}，每消耗 1 魔回复 1/8 自身生命。"
 
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False

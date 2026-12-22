@@ -103,7 +103,9 @@ class CarapaceExpandSkill(Skill):
         if cells is None:
             raise ActionError("甲片尺寸或落位已经不合法。")
         actor.set_footprint_cells(cells)
-        battle.log_public_event(f"{actor.name} 膨胀甲片，身体变为{code}。", source=actor)
+        width = len({cell.x for cell in cells})
+        height = len({cell.y for cell in cells})
+        battle.log_public_event(f"{actor.name} 膨胀甲片，身体变为 {width}×{height} 格。", source=actor)
 
 
 class WindGateTerrainTrait(Trait):
@@ -120,7 +122,7 @@ class WindGateShotTrait(Trait):
         if (not _present(owner) or not _present(shooter) or not _present(target)
                 or shooter is owner or shooter.player_id != owner.player_id
                 or not shooter.has_flying or ctx.is_skill or "attack" not in ctx.tags
-                or battle.distance_between_units(shooter, target) <= 1):
+                or ctx.is_melee_damage(battle)):
             return
         body = set(battle.unit_cells(owner))
         for start in battle.unit_cells(shooter):

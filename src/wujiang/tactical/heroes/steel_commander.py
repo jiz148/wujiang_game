@@ -47,6 +47,7 @@ class SteelGunner(AbstractHero):
 
 
 class SteelGunnerSkill(WindowChargeSkill):
+    public_summon_type = SteelGunner
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
 

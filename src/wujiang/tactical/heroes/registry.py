@@ -103,7 +103,7 @@ def _catalog_skill_cost(skill: Skill) -> str | float | None:
     return skill.mana_cost
 
 
-def list_heroes() -> list[dict[str, object]]:
+def list_heroes(*, with_trait_sources: bool = False) -> list[dict[str, object]]:
     result = []
     for code, factory in HERO_REGISTRY.items():
         if code.startswith("strategy_"):
@@ -126,6 +126,8 @@ def list_heroes() -> list[dict[str, object]]:
                 "weather_effect_text": hero_weather_effect_text(unit),
             }
         )
+        if with_trait_sources:
+            result[-1]["trait_sources"] = unit.public_trait_sources()
     return result
 
 
@@ -873,6 +875,8 @@ def create_room_battle(
         apply_bp_special_modes(battle, special_mode_codes)
     if turn_timeout_limit is not None:
         battle.turn_timeout_limit = max(1, int(turn_timeout_limit))
+    elif turn_timeout_winner is None and normalized_mode in (CLASSIC_BATTLE_MODE, RANDOM_HERO_BATTLE_MODE, BP_BATTLE_MODE):
+        battle.use_skirmish_round_limit()
     if turn_timeout_winner in teams:
         battle.turn_timeout_winner = int(turn_timeout_winner)
     elif set(teams) != {1, 2}:

@@ -23,6 +23,7 @@ from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_c
 
 
 class HellDogSummon(AbstractHero):
+    public_trait_text = "魔免"
     hero_code = "hell_dog_summon"
     hero_name = "地狱犬"
     role = "召唤物"
@@ -42,6 +43,8 @@ class HellDogSummon(AbstractHero):
 
 
 class HellDogSkill(Skill):
+    public_summon_type = HellDogSummon
+
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         destination = context.shared.destination(context.payload)
         if destination is None:
@@ -253,7 +256,7 @@ class HellSnowRebirthTrait(HellRebirthTrait):
         status = HellSnowManaStatus()
         status.is_skill_effect = False
         owner.add_status(status, source=owner)
-        battle.log_public_event(f"{owner.name} 地狱再临，瞬移已重置，并获得三轮自然回魔。",
+        battle.log_public_event(f"{owner.name} 回场，瞬移已重置，并获得三轮自然回魔。",
                                 source=owner, target=owner)
 
 

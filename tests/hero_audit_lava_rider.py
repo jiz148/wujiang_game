@@ -15,7 +15,8 @@ from wujiang.tools.ai_stress import atomic_json
 
 
 class LavaRiderAudit(GoldHornAudit):
-    def lava_board(self, enemies, *, extras=(), initial_count=30, enemy_first=False):
+    def lava_board(self, enemies, *, extras=(), initial_count=30, enemy_first=False,
+                   after_mount_loss=False, start=(5, 5)):
         seed = self.audit_spec['seed']
         random.seed(seed)
         rider = create_hero('excel_r149', 1)
@@ -23,18 +24,27 @@ class LavaRiderAudit(GoldHornAudit):
         battle.fast_ai_simulation = True
         battle.record_live_visual_events = False
         battle.chess_rng = random.Random(seed)
-        pieces = [(rider, 5, 5), *enemies, *extras]
+        pieces = [(rider, *start), *enemies, *extras]
         for unit, x, y in pieces:
             battle.add_unit(unit, core.Position(x, y))
-        for i in range(initial_count - len(pieces)):
+        # Count the opening hawk. Some scenarios require a dismounted rider.
+        for i in range(initial_count + int(after_mount_loss) - len(battle.all_units())):
             battle.add_unit(create_hero('elite_soldier', 1 + i % 2), core.Position(1 + i % 13, 12 + i // 13))
         order = [rider.unit_id, *(enemy.unit_id for enemy, _, _ in enemies)]
         if enemy_first:
             order = [*order[1:], rider.unit_id]
         battle.configure_turn_order(order)
         battle.start_battle()
-        self.assertEqual(owned_lava_hawks(battle, rider), [])
-        self.assertIsNone(battle.mounted_unit_for(rider))
+        primary, = owned_lava_hawks(battle, rider)
+        self.assertIs(battle.mounted_unit_for(rider), primary)
+        self.assertFalse(primary.from_sad_song)
+        self.assertEqual(primary.position, rider.position)
+        self.assertFalse(rider.get_skill('lava_dragon_eagle').can_use(battle, rider)[0])
+        if after_mount_loss:
+            primary.alive = False
+            battle.cleanup_dead_units()
+            self.assertIsNone(battle.mounted_unit_for(rider))
+            self.assertTrue(rider.has_status('龙鹰重召冷却'))
         return battle, rider
 
     def cast(self, board, actor, code, **target):
@@ -60,26 +70,33 @@ class LavaRiderAudit(GoldHornAudit):
     def basic(actor, recipient):
         return dict(type='attack', unit_id=actor.unit_id, target_unit_id=recipient.unit_id)
 
-    def summon_hawk(self, battle, rider, x=6, y=5, code='lava_dragon_eagle'):
+    def summon_hawk(self, battle, rider, x=6, y=5, code='lava_sad_song'):
         self.cast(battle, rider, code, x=x, y=y)
         return next(hawk for hawk in owned_lava_hawks(battle, rider) if hawk.position == core.Position(x, y))
 
+    def wait_for_recall(self, battle, rider):
+        ordinary = rider.get_skill('lava_dragon_eagle')
+        for _ in range(2):
+            self.assertFalse(ordinary.can_use(battle, rider)[0])
+            battle.perform_action({'type': 'end_turn'})
+            self.advance(battle, rider)
+        self.assertTrue(ordinary.can_use(battle, rider)[0])
+
     def mounted_spray_and_mark_boundary(self):
         target, second_enemy = (create_hero('elite_soldier', 2) for _ in range(2))
-        battle, rider = self.lava_board([(target, 8, 5), (second_enemy, 6, 4)], initial_count=29)
+        battle, rider = self.lava_board([(target, 8, 5), (second_enemy, 6, 4)])
         target.current_hp = target.max_health = 12
         target.base_stats.defense = 3
         second_enemy.current_hp = second_enemy.max_health = 12
         second_enemy.base_stats.defense = 4
-        with self.assertRaises(core.ActionError):
-            battle.perform_action(dict(type='skill', unit_id=rider.unit_id, skill_code='lava_spray'))
-        hawk = self.summon_hawk(battle, rider)
+        hawk = battle.mounted_unit_for(rider)
+        self.assertTrue(rider.get_skill('lava_spray').can_use(battle, rider)[0])
         self.assertEqual((hawk.stat('attack'), hawk.stat('defense'), hawk.stat('speed'), hawk.targeting_range()), (3, 4, 4, 3))
         self.assertTrue(hawk.has_flying)
         self.assertEqual(len(battle.unit_cells(hawk)), 1)
         self.assertEqual((hawk.player_id, hawk.mount_owner_id, hawk.summoner_id), (1, rider.unit_id, rider.unit_id))
-        self.assertFalse(hawk.can_take_turn_actions(battle))
-        battle.perform_action(dict(type='move', unit_id=rider.unit_id, x=6, y=5))
+        self.assertTrue(hawk.can_take_turn_actions(battle))
+        battle.perform_action(dict(type='move', unit_id=hawk.unit_id, x=6, y=5))
         self.settle(battle)
         self.assertIs(battle.mounted_unit_for(rider), hawk)
         battle.perform_action({'type': 'end_turn'})
@@ -160,7 +177,9 @@ class LavaRiderAudit(GoldHornAudit):
             board.perform_action(action)
             self.settle(board)
             song = actor.get_skill(code)
-            opening, = owned_lava_hawks(board, actor)
+            primary, opening = owned_lava_hawks(board, actor)
+            self.assertIs(board.mounted_unit_for(actor), primary)
+            self.assertTrue(opening.from_sad_song)
             self.assertTrue(opening.can_take_turn_actions(board))
             self.assertEqual(song.uses_this_battle, 1)
             self.assertEqual(song.cooldown_turns, 0)
@@ -170,7 +189,7 @@ class LavaRiderAudit(GoldHornAudit):
                 self.settle(board)
                 self.assertIsNot(board.current_turn_unit(), actor)
                 self.assertIsNone(board.pending_damage_choice)
-                self.assertEqual(len(owned_lava_hawks(board, actor)), min(attempt, 6))
+                self.assertEqual(len(owned_lava_hawks(board, actor)), 1 + min(attempt, 6))
                 wall, cpu = time.perf_counter(), time.process_time()
                 board.perform_action({'type': 'end_turn'})
                 if attempt == 6:
@@ -184,7 +203,7 @@ class LavaRiderAudit(GoldHornAudit):
                 self.settle(board)
                 sample = [(time.perf_counter() - wall) * 1000, (time.process_time() - cpu) * 1000]
                 owned = owned_lava_hawks(board, actor)
-                self.assertEqual(len(owned), attempt + 1)
+                self.assertEqual(len(owned), attempt + 2)
                 self.assertTrue(owned[-1].can_take_turn_actions(board))
                 self.assertEqual(owned[-1].summoner_id, actor.unit_id)
                 if attempt < 5:
@@ -192,19 +211,19 @@ class LavaRiderAudit(GoldHornAudit):
                 if board is battle and attempt == 1:
                     atomic_json(Path('trigger.json'), dict(requested_units=30, actual_units=len(board.all_units()),
                         verified_components=['LavaSadSongSpawnStatus'], samples_wall_cpu_ms=[sample],
-                        selection='交班触发悲歌轮初落位选择，标准AI正式选格', before=1, after=2, action=reply))
+                        selection='交班触发悲歌轮初落位选择，标准AI正式选格', before=2, after=3, action=reply))
             self.assertIsNone(board.pending_damage_choice)
             self.assertIsNone(actor.get_status('悲歌召鹰'))
             self.assertTrue(opening.alive)
-            self.assertEqual(len(owned_lava_hawks(board, actor)), 6)
+            self.assertEqual(len(owned_lava_hawks(board, actor)), 7)
             self.assertFalse(song.can_use(board, actor)[0])
-            return dict(hawks=6, first_survives=opening.alive)
+            return dict(hawks=7, first_survives=opening.alive)
 
-        self.compare(battle, rider, '无坐骑、零魔、敌人在三格普攻之外，可用悲歌扩展六只龙鹰', cast, play, {code})
+        self.compare(battle, rider, '已乘骑、零魔、敌人在三格普攻之外，可用悲歌额外召唤六只龙鹰', cast, play, {code})
 
     def song_resets_at_owner_start_with_only_mounted_hawk(self):
         enemy = create_hero('elite_soldier', 2)
-        battle, rider = self.lava_board([(enemy, 9, 6)], initial_count=29)
+        battle, rider = self.lava_board([(enemy, 9, 6)], initial_count=29, after_mount_loss=True)
         opening = self.summon_hawk(battle, rider, code='lava_sad_song')
         self.assertTrue(opening.can_take_turn_actions(battle))
         battle.perform_action(dict(type='move', unit_id=rider.unit_id, x=6, y=5))
@@ -229,10 +248,11 @@ class LavaRiderAudit(GoldHornAudit):
 
     def ordinary_summon_chosen_when_song_spent(self):
         enemy = create_hero('elite_soldier', 2)
-        battle, rider = self.lava_board([(enemy, 11, 8)], initial_count=29)
+        battle, rider = self.lava_board([(enemy, 11, 8)], initial_count=29, after_mount_loss=True)
+        self.wait_for_recall(battle, rider)
         first = self.summon_hawk(battle, rider, code='lava_sad_song')
         rider.current_mana = 0
-        request = dict(type='skill', unit_id=rider.unit_id, skill_code='lava_dragon_eagle', x=6, y=6)
+        request = dict(type='skill', unit_id=rider.unit_id, skill_code='lava_dragon_eagle')
 
         def play(board, action):
             actor = board.get_unit(rider.unit_id)
@@ -243,7 +263,9 @@ class LavaRiderAudit(GoldHornAudit):
             owned = owned_lava_hawks(board, actor)
             self.assertEqual(len(owned), 2)
             new = next(unit for unit in owned if unit.unit_id != first.unit_id)
-            self.assertTrue(board.distance_between_units(actor, new) <= 1)
+            self.assertIs(board.mounted_unit_for(actor), new)
+            self.assertEqual(new.position, actor.position)
+            self.assertFalse(new.from_sad_song)
             self.assertFalse(new.can_take_turn_actions(board))
             self.assertEqual((new.current_mana, new.summoner_id, new.player_id), (0, actor.unit_id, actor.player_id))
             return dict(hawks=2, new_hawk_active=False)

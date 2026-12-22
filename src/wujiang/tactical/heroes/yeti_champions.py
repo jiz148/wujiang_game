@@ -186,6 +186,10 @@ class YetiChoiceSkill(Skill):
 
 
 class PickUpStoneSkill(YetiChoiceSkill):
+    public_option_effects = {
+        "arrow": "本轮多一次普攻。下一次普攻射程变为 3，目标无法回避。",
+        "restore": "本轮多一次普攻，并立即回满生命与魔力。",
+    }
     choice_prompt = "捡起石头：选择成功效果"
     option_labels = {"arrow": "本轮普攻+1，下次普攻范3且无法回避",
                      "restore": "本轮普攻+1，血魔变满"}
@@ -213,6 +217,10 @@ class PickUpStoneSkill(YetiChoiceSkill):
 
 
 class NaturalBlessingSkill(YetiChoiceSkill):
+    public_option_effects = {
+        "strength": "攻和守各提高 1 点，持续 1 轮。",
+        "restore": "立即回满生命与魔力。",
+    }
     choice_prompt = "自然加护：选择成功效果"
     option_labels = {"strength": "攻守各+1，持续1轮", "restore": "血魔变满"}
 

@@ -288,7 +288,7 @@ class RoyalSoldierSkill(Skill):
 
 class FriedAllyAttackHealTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("攻击己方加血", "可以普攻己方单位；命中己方时不造成伤害，改为治疗 1/4。")
+        super().__init__("攻击己方加血", "普攻其他己方单位时不造成伤害，改为治疗 1/4。")
 
     def allied_basic_heal_amount(self, battle: Battle, actor: HeroUnit, target: HeroUnit) -> float:
         return 0.25 if actor.player_id == target.player_id else 0.0

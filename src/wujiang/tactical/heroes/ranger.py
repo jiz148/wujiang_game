@@ -6,7 +6,7 @@ from typing import Any
 
 from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, Position, Unit, Trait
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext
-from wujiang.tactical.heroes.common import DashMoveSkill, payload_position
+from wujiang.tactical.heroes.common import DashMoveSkill, InstantMoveReactionMixin, payload_position
 from wujiang.tactical.heroes.mechanics.clone_split import StandardCloneSummon, maybe_swap_new_clones
 from wujiang.tactical.heroes.mechanics.hell_dog_hunter import HellTeleportSkill
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
@@ -106,12 +106,15 @@ class ArcaneStepSkill(RangerMoveValue, HellTeleportSkill):
                                 source=actor, target=actor)
 
 
-class ElectronicTrainSkill(RangerMoveValue, DashMoveSkill):
+class ElectronicTrainSkill(InstantMoveReactionMixin, RangerMoveValue, DashMoveSkill):
     def __init__(self) -> None:
         super().__init__("electronic_train", "电子列车", "每2个本人回合一次；随时沿合法路径移动至多8格。",
                          max_distance=8, mana_cost=0, max_uses_per_turn=1)
         self.cooldown_turns = 2
         self.timing = "instant"
+
+    def declared_reaction_landing_valid(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> bool:
+        return payload_position(payload).to_dict() in self.preview(battle, actor)["cells"]
 
 
 class RangerCloneAfterAttackTrait(Trait):

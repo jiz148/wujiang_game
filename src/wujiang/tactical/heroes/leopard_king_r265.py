@@ -5,10 +5,11 @@ from __future__ import annotations
 from copy import copy, deepcopy
 from typing import Any
 
+from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, Position, Skill, Trait, Unit
-from wujiang.tactical.heroes.base import build_unit_id
 from wujiang.tactical.heroes.common import StatModifierStatus, positions_to_dict
-from wujiang.tactical.heroes.mechanics.clone_split import maybe_swap_new_clones
+from wujiang.tactical.heroes.mechanics.clone_split import link_clone_health
+from wujiang.tactical.heroes.mechanics.unit_copy import SharedManaCopy
 
 
 class LeopardHighSpeedStatus(StatModifierStatus):
@@ -237,6 +238,30 @@ class LeopardLotusSkill(Skill):
         battle.log_public_event(f"{unit.name} 被{actor.name}召回，归其阵营。", source=actor, target=unit)
 
 
+class LeopardBeastCopy(SharedManaCopy):
+    """Keep the chosen body's state, with fresh skill uses and the original mana pool."""
+
+    hero_code = "leopard_beast_copy"
+
+    def __init__(self, source: Unit) -> None:
+        super().__init__(source.player_id, source)
+        self.summoner_id = source.unit_id
+        self.shields = source.shields
+        self.temporary_shields = source.temporary_shields
+        self.protection_shields = source.protection_shields
+        self.dodge_charges = source.dodge_charges
+        self.statuses = deepcopy([status for status in source.statuses
+                                  if not getattr(status, "internal_clone_link", False)],
+                                 {id(source): self})
+        for status in self.statuses:
+            if getattr(status, "source_unit_id", None) == source.unit_id:
+                status.source_unit_id = self.unit_id
+
+    def copy_skills(self, root: Unit) -> list[Skill]:
+        return [skill for skill in super().copy_skills(root)
+                if not isinstance(skill, LeopardBeastSeparationSkill)]
+
+
 class LeopardBeastSeparationSkill(Skill):
     """Create one active current-state copy, then choose the surviving body."""
 
@@ -245,62 +270,34 @@ class LeopardBeastSeparationSkill(Skill):
 
     def __init__(self) -> None:
         super().__init__("beast_separation", "兽性分离",
-                         "每本人回合一次且仅轮初；复制当前身体。复制体可当轮行动；再次使用时选一具身体留下。",
+                         "每本人回合一次且仅轮初。复制体共用本体的魔，当轮可行动，不能再分离。本体只能再使用兽性分离，选择一具身体留下。",
                          max_uses_per_turn=1, target_mode="cell")
 
-    def own_clones(self, battle: Battle, actor: Unit) -> list[Unit]:
+    def own_copies(self, battle: Battle, actor: Unit) -> list[Unit]:
         return [unit for unit in battle.all_units()
-                if unit.is_clone and unit.alive and not unit.banished
+                if isinstance(unit, LeopardBeastCopy) and unit.alive and not unit.banished
                 and unit.position is not None and unit.summoner_id == actor.unit_id]
 
     def blocks_skill_use(self, battle: Battle, actor: Unit,
                          skill: Skill) -> tuple[bool, str]:
-        if actor is self.owner and skill is not self and self.own_clones(battle, actor):
+        if actor is self.owner and skill is not self and self.own_copies(battle, actor):
             return True, "兽性分离的复制体仍在场，本体只能使用兽性分离。"
         return False, ""
-
-    @staticmethod
-    def new_clone(actor: Unit, *, probe: bool = False) -> Unit:
-        clone = deepcopy(actor)
-        clone.unit_id = "leopard-beast-placement-probe" if probe else build_unit_id("leopard_beast_copy")
-        clone.position = None
-        clone.last_position = None
-        clone.is_summon = True
-        clone.is_clone = True
-        clone.sync_health_with_source = True
-        clone.statuses = [status for status in clone.statuses
-                          if not getattr(status, "internal_clone_link", False)]
-        clone.summoner_id = actor.unit_id
-        clone.skills = [skill for skill in clone.skills
-                        if not isinstance(skill, LeopardBeastSeparationSkill)]
-        for skill in clone.skills:
-            skill.uses_this_turn = 0
-            skill.uses_this_battle = 0
-            skill.cooldown_remaining = 0
-            skill._uses_turn_number = -1
-        clone.move_used = False
-        clone.normal_move_actions_used = clone.normal_move_steps_used = 0
-        clone.attacks_used = 0
-        clone.performed_active_skill = False
-        clone.moved_this_turn = False
-        clone.actions_taken_this_turn = []
-        clone.turn_ready = True
-        clone.can_act_on_entry_turn = True
-        return clone
 
     def legal_landings(self, battle: Battle, actor: Unit) -> list[Position]:
         if actor.position is None:
             return []
-        probe = self.new_clone(actor, probe=True)
+        with isolated_ids():
+            probe = LeopardBeastCopy(actor)
         return [cell for x in range(battle.width) for y in range(battle.height)
                 if (cell := Position(x, y))
                 and battle.unit_distance_to_cell(actor, cell) <= actor.targeting_range()
-                and battle.can_place_unit(probe, cell)]
+                and battle.can_place_unit(probe, cell, summoning=True)]
 
     def chosen_body(self, battle: Battle, actor: Unit,
                     payload: dict[str, Any]) -> Unit:
         selected = str(payload.get("retain_unit_id") or "")
-        for body in [actor, *self.own_clones(battle, actor)]:
+        for body in [actor, *self.own_copies(battle, actor)]:
             if body.unit_id == selected:
                 return body
         raise ActionError("请选择要留下的本体或复制体。")
@@ -310,11 +307,11 @@ class LeopardBeastSeparationSkill(Skill):
         ok, reason = super().can_use(battle, actor, payload)
         if not ok:
             return ok, reason
-        if actor.is_clone:
+        if isinstance(actor, LeopardBeastCopy):
             return False, "复制体不能使用兽性分离。"
         if actor.actions_taken_this_turn or actor.moved_this_turn or actor.attacks_used:
             return False, "兽性分离只能在本人回合开始时使用。"
-        if self.own_clones(battle, actor):
+        if self.own_copies(battle, actor):
             if payload:
                 try:
                     self.chosen_body(battle, actor, payload)
@@ -334,11 +331,11 @@ class LeopardBeastSeparationSkill(Skill):
         return True, ""
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        clones = self.own_clones(battle, actor)
-        if not clones:
+        copies = self.own_copies(battle, actor)
+        if not copies:
             return {"cells": positions_to_dict(self.legal_landings(battle, actor)),
                     "target_unit_ids": [], "secondary_cells": [], "requires_target": True}
-        bodies = [actor, *clones]
+        bodies = [actor, *copies]
         return {"cells": positions_to_dict(cell for body in bodies
                                             for cell in battle.unit_cells(body)),
                 "target_unit_ids": [body.unit_id for body in bodies],
@@ -352,11 +349,11 @@ class LeopardBeastSeparationSkill(Skill):
     def ai_payload_candidates(self, battle: Battle, actor: Unit,
                               action: dict[str, Any]) -> list[dict[str, Any]]:
         base = {"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code}
-        clones = self.own_clones(battle, actor)
-        if clones:
+        copies = self.own_copies(battle, actor)
+        if copies:
             return [{**base, "retain_unit_id": body.unit_id,
                      "x": body.position.x, "y": body.position.y}
-                    for body in [actor, *clones] if body.position is not None]
+                    for body in [actor, *copies] if body.position is not None]
         enemies = [unit for unit in battle.enemy_units(actor.player_id)
                    if unit.alive and unit.position is not None
                    and battle.unit_can_be_selected(unit, actor=actor)[0]]
@@ -370,8 +367,8 @@ class LeopardBeastSeparationSkill(Skill):
 
     def ai_payload_value(self, battle: Battle, actor: Unit,
                          payload: dict[str, Any]) -> float:
-        clones = self.own_clones(battle, actor)
-        if clones:
+        copies = self.own_copies(battle, actor)
+        if copies:
             try:
                 body = self.chosen_body(battle, actor, payload)
             except ActionError:
@@ -381,7 +378,7 @@ class LeopardBeastSeparationSkill(Skill):
                        and battle.unit_can_be_selected(enemy, actor=actor)[0]]
             exposure = sum(1 for enemy in threats if battle.distance_between_units(body, enemy)
                            <= enemy.targeting_range())
-            return (14.0 + body.current_hp * 65.0 + body.current_mana * 6.0
+            return (14.0 + body.current_hp * 65.0
                     + body.total_shields() * 12.0 - exposure * 20.0)
         if not payload or payload.get("x") is None or payload.get("y") is None:
             return -1000.0
@@ -402,24 +399,22 @@ class LeopardBeastSeparationSkill(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        clones = self.own_clones(battle, actor)
-        if not clones:
+        copies = self.own_copies(battle, actor)
+        if not copies:
             cell = Position(int(payload["x"]), int(payload["y"]))
-            clone = self.new_clone(actor)
-            if not battle.can_place_unit(clone, cell):
+            body = LeopardBeastCopy(actor)
+            if not battle.can_place_unit(body, cell, summoning=True):
                 raise ActionError("兽性分离的复制落格已被占用。")
-            battle.summon_unit(clone, cell, summoner=actor)
-            clone.turn_ready = True
-            swapped = maybe_swap_new_clones(battle, actor, [clone])
-            battle.log_public_event(f"{actor.name} 兽性分离，复制体本轮可以行动"
-                                    + ("，并与己方同名复制体换位。" if swapped else "。"),
-                                    source=actor, target=clone)
+            battle.summon_unit(body, cell, summoner=actor)
+            body.turn_ready = True
+            link_clone_health(battle, actor, body)
+            battle.log_public_event(f"{actor.name} 兽性分离，复制体共用魔力，本轮可以行动。",
+                                    source=actor, target=body)
             return
         chosen = self.chosen_body(battle, actor, payload)
         if chosen is not actor:
             actor.position = chosen.position
             actor.current_hp = min(actor.max_health, chosen.current_hp)
-            actor.current_mana = min(actor.max_mana(), chosen.current_mana)
             actor.shields = chosen.shields
             actor.temporary_shields = deepcopy(chosen.temporary_shields)
             actor.protection_shields = deepcopy(chosen.protection_shields)
@@ -427,13 +422,13 @@ class LeopardBeastSeparationSkill(Skill):
             for status in list(actor.statuses):
                 actor.remove_status(status, battle)
             for status in chosen.statuses:
-                replicated = deepcopy(status)
+                replicated = deepcopy(status, {id(chosen): actor})
                 if getattr(replicated, "source_unit_id", None) == chosen.unit_id:
                     replicated.source_unit_id = actor.unit_id
                 actor.add_status(replicated, source=actor)
-        for clone in clones:
-            clone.alive = False
-            clone.current_hp = 0
+        for body in copies:
+            body.alive = False
+            body.current_hp = 0
         battle.cleanup_dead_units()
         battle.sync_linked_units()
         battle.log_public_event(f"{actor.name} 兽性收束，保留{'原本体' if chosen is actor else '复制体状态'}。",
@@ -452,7 +447,7 @@ class LeopardDistanceGuardTrait(Trait):
         if (owner is None or ctx.target is not owner or source is None or source is owner
                 or source.position is None or owner.position is None):
             return
-        if battle.distance_between_units(source, owner) > 1:
+        if not ctx.is_melee_damage(battle):
             ctx.adjust_damage_power(-1)
         else:
             ctx.complete_block_chance = 1.0 - (1.0 - ctx.complete_block_chance) * 0.5

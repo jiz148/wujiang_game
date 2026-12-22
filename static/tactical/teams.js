@@ -25,3 +25,10 @@ export function roomTeamFormat(room) {
   ).filter(Boolean);
   return sizes.length >= 2 ? sizes.join("v") : "";
 }
+
+export function roomLineupFormat(room) {
+  const seats = roomTeamFormat(room);
+  if (!seats || room.mode !== "classic" || !room.classic_team_size || !room.classic_effective_team_size) return seats;
+  const heroes = roomTeamIds(room).map(() => room.classic_effective_team_size).join("v");
+  return `${seats} · 武将 ${heroes}`;
+}

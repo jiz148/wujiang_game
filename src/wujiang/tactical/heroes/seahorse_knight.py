@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, Skill, Stats, StatusEffect, Trait, Unit
-from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import positions_to_dict
 from wujiang.tactical.heroes.mechanics.clone_split import SplitSkill, link_clone_health
+from wujiang.tactical.heroes.mechanics.unit_copy import SharedManaCopy
 
 
 def _present(unit: Unit | None) -> bool:
@@ -15,6 +15,10 @@ def _present(unit: Unit | None) -> bool:
 
 
 class SeaSpearBind(StatusEffect):
+    public_status_flags = ("cannot_move", "movement_skill_lock")
+    public_status_description = "不能移动或使用位移技能。"
+    public_skill_block_reason = "海神刺期间不能使用位移技能。"
+
     def __init__(self) -> None:
         super().__init__("海神刺封移", "下个本人进攻轮结束前不能移动或使用位移技能。",
                          duration=1, tick_scope="owner_turn_end")
@@ -25,7 +29,7 @@ class SeaSpearBind(StatusEffect):
 
     def blocks_skill_use(self, battle: Battle, actor: Unit, skill: Skill) -> tuple[bool, str]:
         if actor is self.owner and skill.is_displacement_skill:
-            return True, "海神刺期间不能使用位移技能。"
+            return True, self.public_skill_block_reason
         return False, ""
 
 
@@ -111,70 +115,22 @@ class SeaSpearSkill(Skill):
         for old in list(recipient.statuses):
             if isinstance(old, SeaSpearBind):
                 recipient.remove_status(old, battle)
-        recipient.add_status(SeaSpearBind(), source=actor)
+        recipient.add_status(SeaSpearBind(), source=actor, source_component=self)
         battle.log_public_event(f"{recipient.name} 被海神刺封住移动与位移技能。", source=actor, target=recipient)
 
 
-class SeahorseCopyUnit(AbstractHero):
-    """A full acting copy with independent actions and a shared mana pool."""
-
+class SeahorseCopyUnit(SharedManaCopy):
     hero_code = "seahorse_copy_unit"
-    sync_health_with_source = True
     hero_name = "海马骑士"
     base_stats = Stats(attack=3, defense=3, speed=3, attack_range=1, mana=4)
 
-    def __init__(self, player_id: int, source: Unit) -> None:
-        self.hero_name = source.name
-        self.hero_title = source.title
-        self.role = source.role
-        self.attribute = source.attribute
-        self.race = source.race
-        self.level = source.level
-        self.base_stats = Stats(
-            attack=source.base_stats.attack, defense=source.base_stats.defense,
-            speed=source.base_stats.speed, attack_range=source.base_stats.attack_range,
-            mana=source.base_stats.mana,
-        )
-        self.base_footprint_offsets = list(source.base_footprint_offsets)
-        self.footprint_offsets = list(source.footprint_offsets)
-        self.max_health = source.max_health
-        self.raw_skill_text = source.raw_skill_text.split("¥复制", 1)[0].strip()
-        self.raw_trait_text = source.raw_trait_text
-        self._copied_skills = [skill for skill in source.build_skills()
-                               if skill.code != "seahorse_copy"]
-        self._copied_traits = source.build_traits()
-        self._shared_mana_source_id = source.unit_id
-        super().__init__(player_id, is_summon=True)
-        self.current_hp = source.current_hp
-        self.current_mana = source.current_mana
-        self.mana_points = source.mana_points
-        self.allow_unbounded_mana = source.allow_unbounded_mana
-
-    def build_skills(self) -> list[Skill]:
-        return self._copied_skills
-
-    def build_traits(self) -> list[Trait]:
-        return self._copied_traits
-
-    @property
-    def current_mana(self) -> float:
-        ref = getattr(self, "_battle_ref", None)
-        battle = ref() if ref is not None else None
-        source = battle.units.get(self._shared_mana_source_id) if battle is not None and hasattr(self, "_shared_mana_source_id") else None
-        return source.current_mana if source is not None else self.__dict__.get("_own_mana", 0.0)
-
-    @current_mana.setter
-    def current_mana(self, value: float) -> None:
-        ref = getattr(self, "_battle_ref", None)
-        battle = ref() if ref is not None else None
-        source = battle.units.get(self._shared_mana_source_id) if battle is not None and hasattr(self, "_shared_mana_source_id") else None
-        if source is not None:
-            source.current_mana = value
-        else:
-            self.__dict__["_own_mana"] = value
+    def copy_skills(self, root: Unit) -> list[Skill]:
+        self.raw_skill_text = self.raw_skill_text.split("¥复制", 1)[0].strip()
+        return [skill for skill in super().copy_skills(root) if skill.code != "seahorse_copy"]
 
 
 class SeahorseCopySkill(SplitSkill):
+    placement_name = "复制体"
     clone_count = 2
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False

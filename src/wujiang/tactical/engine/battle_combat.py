@@ -339,6 +339,7 @@ class BattleCombatMixin:
             if ctx.raw_damage is not None:
                 damage_amount = ctx.raw_damage
 
+            base_damage = damage_amount
             for component in self.components_for(ctx.target):
                 damage_amount = component.modify_final_damage_amount(self, ctx, damage_amount)
             ctx.raw_damage = ctx.target.damage_fraction_after_limits(damage_amount)
@@ -387,6 +388,8 @@ class BattleCombatMixin:
                     for component in self.components_for(ctx.target):
                         component.on_final_hp_loss(self, ctx)
             actual_damage = self.apply_resolved_hp_loss(ctx, old_hp)
+            if not direct_scoring() and not getattr(self, "fast_ai_simulation", False):
+                self.record_hit_receipt(ctx, base_damage, actual_damage)
             if actual_damage > 0 and getattr(self, "_damage_probe_target_unit_id", None) == ctx.target.unit_id:
                 self._damage_probe_hit = True
             if direct_scoring():
@@ -586,7 +589,7 @@ class BattleCombatMixin:
 
         declared_target_ids = attack_payload.get("declared_area_target_ids")
         targets = []
-        for unit in self.effect_units_at_cells(area_cells):
+        for unit in self.basic_attack_units_at_cells(actor, area_cells, attack_payload):
             if declared_target_ids is not None and unit.unit_id not in declared_target_ids:
                 continue
             if (
@@ -651,6 +654,11 @@ class BattleCombatMixin:
             DamageContext,
             HealContext,
         )
+        # Follow-up attacks can bypass declaration. A multi-cell attack may
+        # still catch its user incidentally under the normal friendly-fire rule.
+        if self.is_prohibited_self_attack(actor, target, payload):
+            if not tags or "area_attack" not in tags or len((payload or {}).get("attack_cells") or ()) <= 1:
+                return None
         with self.suppress_logs_for_stealth(target):
             attack_payload = dict(payload or {})
             if tags and "area_attack" not in tags:
@@ -724,6 +732,7 @@ class BattleCombatMixin:
             ActionMiss,
         )
         skill = actor.get_skill(skill_code)
+        payload = self.mounted_skill_payload(actor, skill, payload)
         prepaid = bool(payload.get("resources_prepaid"))
         if not prepaid and not actor.can_take_turn_actions(self):
             raise ActionError("这个单位当前不能行动。")

@@ -1,4 +1,4 @@
-"""Settings requests must not repaint another signed-in user's controls."""
+"""The settings page only edits preferences stored on this device."""
 import shutil
 import subprocess
 import unittest
@@ -7,55 +7,54 @@ from pathlib import Path
 
 class RoomSettingsUiTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "requires Node for frontend events")
-    def test_switching_accounts_discards_stale_reads_and_saves(self):
+    def test_settings_keep_local_controls_and_do_not_load_account_preferences(self):
         script = r"""
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-const source = readFileSync("./static/platform/settings.js", "utf8")
-  .replace(/^import .*$/gm, "").replace("export function renderSettings", "function renderSettings");
-const host = {id: 1}, guest = {id: 2};
-const state = {homeFlow: "settings", screen: "draft", authUser: host};
-const elements = new Map();
-function element() {
-  return {children: [], dataset: {}, classList: {toggle(){}, add(){}, remove(){}},
-    querySelectorAll: () => [], addEventListener(name, fn) { this[name] = fn; },
-    get childElementCount() {return this.children.length;}, append(item) {this.children.push(item);},
-    replaceChildren() {this.children = [];}};
-}
-function $(id) {
-  if (!elements.has(id)) elements.set(id, element());
-  return elements.get(id);
-}
-globalThis.document = {createElement: element,
-  querySelectorAll: selector => $(selector.split(" ")[0].slice(1)).children};
-const pending = [];
-const fetchJson = (url, options) => new Promise(resolve => pending.push({resolve, options}));
-const renderSettings = new Function("$", "fetchJson", "state", "render", source + "\nreturn renderSettings;")(
-  $, fetchJson, state, () => renderSettings());
-const flush = () => new Promise(resolve => setImmediate(resolve));
-const buttons = () => $("settings-ai").children;
+import {readFileSync} from "node:fs";
+import {state} from "./static/core/state.js";
+import "./static/tactical/battle-feedback.js";
 
-renderSettings();
-state.authUser = guest;
-renderSettings();
-pending[0].resolve({ai_mode: "full"});
-await flush();
-assert.equal(state.settings, null);
-assert.ok(state.settingsBusy && buttons().every(b => b.disabled));
-pending[1].resolve({ai_mode: "simple"});
-await flush();
-assert.equal(state.settings.ai_mode, "simple");
-buttons().find(b => b.dataset.value === "model").click();
-assert.deepEqual(JSON.parse(pending[2].options.body), {ai_mode: "model"});
-state.authUser = {id: host.id};
-renderSettings();
-pending[3].resolve({ai_mode: "full"});
-await flush();
-pending[2].resolve({ai_mode: "model"});
-await flush();
-assert.equal(state.settings.ai_mode, "full");
-assert.equal(state.settingsBusy, false);
-assert.ok(buttons().every(b => !b.disabled));
+const html = readFileSync("./static/index.html", "utf8");
+const panel = html.match(/<section id="settings-panel"[\s\S]*?<\/section>/)[0];
+assert.doesNotMatch(panel, /settings-(?:replay|chess-replay|ai)|本场回看|AI 决策/);
+const controls = [...panel.matchAll(/<button[^>]* id="([^"]+)"/g)].map(m => m[1]);
+assert.deepEqual(controls.sort(), ["settings-contrast","settings-motion","settings-sound","settings-speed"]);
+
+const nodes = new Map(["settings-panel", ...controls].map(id => [id, {
+  classList: {toggle(key, enabled) {this[key] = enabled;}},
+  setAttribute(name, value) {this[name] = value;},
+  addEventListener(type, handler) {this[type] = handler;}
+}]));
+const $ = id => nodes.get(id) || null;
+const requests = [];
+globalThis.fetch = async url => { requests.push(url); throw Error("unexpected settings request"); };
+globalThis.window = {addEventListener(){}, setInterval(){}, location:{search:""}};
+globalThis.document = {addEventListener(){}, getElementById:$, querySelector:()=>null};
+const saved = new Map();
+globalThis.localStorage = globalThis.sessionStorage = {
+  getItem: key => saved.get(key) ?? null,
+  setItem: (key, value) => saved.set(key, value)
+};
+const {bindLobbyControls} = await import("./static/platform/menu.js");
+const {renderHomeFlow} = await import("./static/platform/home.js");
+const feedback = globalThis.WujiangBattleFeedback;
+feedback.initialize();
+bindLobbyControls();
+Object.assign(state, {homeFlow:"settings", screen:"draft", authUser:{id:1}, room:null});
+renderHomeFlow();
+assert.equal($("settings-panel").classList.hidden, false);
+for (const id of controls) $(id).click();
+feedback.initialize();
+assert.deepEqual(feedback.preferences(), {
+  sound:true, colorblind:true, motion:"reduce", speed:1.5, combatFeed:true
+});
+state.authUser = {id:2};
+renderHomeFlow();
+assert.equal($("settings-speed").textContent, "动画 1.5×");
+state.room = {room_id:"A"};
+renderHomeFlow();
+assert.equal($("settings-panel").classList.hidden, true);
+assert.deepEqual(requests, []);
 """
-        subprocess.run(["node", "--input-type=module", "-e", script], check=True, timeout=5,
+        subprocess.run(["node", "--input-type=module", "-e", script], check=True, timeout=6,
                        cwd=Path(__file__).resolve().parents[1])

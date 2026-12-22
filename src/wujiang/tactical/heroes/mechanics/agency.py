@@ -210,7 +210,7 @@ class AgencyBorrowedSkill(MimicSkill):
             if key.startswith(("declared_", "_")) or key in {"resources_prepaid", "queued_resolution", "resolved_target_unit_id", "declaration_id"}:
                 inner.pop(key)
         inner.update(type="skill", unit_id=actor.unit_id, skill_code=code)
-        return carrier, copied, inner
+        return carrier, copied, battle.mounted_skill_payload(actor, copied, inner)
 
     _target_skill = target_skill
 
@@ -316,7 +316,8 @@ class AgencyBorrowedSkill(MimicSkill):
             with self.copying(actor, copied):
                 ok, reason = self.can_use(battle, actor, {})
                 data = copied.to_public_dict(battle)
-                preview = battle.filter_preview_targets(actor, copied.preview(battle, actor),
+                preview = battle.filter_preview_targets(
+                    actor, battle.mounted_skill_preview(actor, copied, copied.preview(battle, actor)),
                     replace_cells=copied.target_mode in {"ally", "enemy", "unit"},
                     require_line_targeting=copied.requires_direct_unit_target_line and copied.target_mode in {"ally", "enemy", "unit"},
                     line_target_range=copied.direct_unit_target_range(battle, actor, {}))
@@ -397,6 +398,7 @@ class AgencyContractSkill(Skill):
     def targets(self, battle: Battle, actor: HeroUnit) -> list[HeroUnit]:
         return [unit for unit in battle.player_units(actor.player_id)
                 if unit is not actor and not unit.is_clone and not unit.is_summon
+                and battle.skill_can_select_rider(actor, self, unit)
                 and not getattr(unit, "attached_to_unit_id", None)
                 and battle.unit_can_be_selected(unit, actor=actor)[0]
                 and any(self.wrapper(actor).copyable(skill) for skill in unit.skills)]

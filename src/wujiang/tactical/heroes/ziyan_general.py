@@ -11,17 +11,13 @@ from wujiang.tactical.engine.core import (
 )
 from wujiang.tactical.heroes.base import AbstractHero
 from wujiang.tactical.heroes.common import positions_to_dict
+from wujiang.tactical.heroes.mechanics.knight_mount import owned_mount, start_mount_cooldown, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 from wujiang.tactical.prediction import direct_scoring
 
 
 def _present(unit: Unit | None) -> bool:
     return bool(unit is not None and unit.alive and not unit.banished and unit.position is not None)
-
-
-def _own_horse(battle: Battle, actor: Unit) -> DarkSteed | None:
-    return next((unit for unit in battle.all_units()
-                 if isinstance(unit, DarkSteed) and unit.summoner_id == actor.unit_id
-                 and _present(unit)), None)
 
 
 class DarkSteedRideTrait(Trait):
@@ -60,92 +56,39 @@ class DarkSteed(AbstractHero):
         return [DarkSteedRideTrait()]
 
 
-class DarkSteedSkill(Skill):
+class DarkSteedSkill(KnightRecallSkill):
     ai_payload_value_owned = True
-    ai_enemy_impact_requirement = False
-    recall_status = "漆黑名马召回冷却"
+    mount_type = DarkSteed
+    cooldown_name = "漆黑名马召回冷却"
 
     def __init__(self) -> None:
         super().__init__("dark_steed", "漆黑的名马",
-                         "在本人占格召唤攻0守5速5的漆黑名马，并与其乘骑。", target_mode="self")
+                         "开场乘骑攻0守5速5的漆黑名马。被破坏后隔一个本人回合可重召并乘骑，转为剑士后不能再召。",
+                         target_mode="self")
 
-    @staticmethod
-    def _probe(actor: Unit) -> DarkSteed:
-        horse = DarkSteed(actor.player_id)
-        horse.summoner_id = actor.unit_id
-        horse.mount_owner_id = actor.unit_id
-        return horse
-
-    def _summon_and_mount(self, battle: Battle, actor: Unit, *, opening: bool = False) -> DarkSteed:
-        if actor.position is None:
-            raise ActionError("漆黑的名马没有合法落格。")
-        horse = self._probe(actor)
-        if opening:
-            horse.can_act_on_entry_turn = True
-            horse.turn_ready = True
-            battle.add_unit(horse, actor.position)
-        else:
-            battle.summon_unit(horse, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, horse)
-        return horse
+    def _plan_recall(self, battle: Battle, actor: Unit,
+                     payload: dict[str, Any] | None) -> tuple[Unit | None, str]:
+        if actor.role != "骑士":
+            return None, "转为剑士后不能再召漆黑的名马。"
+        return super()._plan_recall(battle, actor, payload)
 
     def on_enter_battle(self, battle: Battle) -> None:
         owner = self.owner
-        if (_present(owner) and owner.role == "骑士" and _own_horse(battle, owner) is None
-                and not owner.has_status(self.recall_status)):
-            self._summon_and_mount(battle, owner, opening=True)
+        if _present(owner) and owner.role == "骑士" and not self.recall_cooldown_active(owner):
+            start_mounted(battle, owner, DarkSteed(owner.player_id))
 
     def on_owned_summon_destroyed(self, battle: Battle, summon: Unit) -> None:
         owner = self.owner
         if (owner is None or owner.role != "骑士" or not isinstance(summon, DarkSteed)
                 or summon.mount_owner_id != owner.unit_id):
             return
-        # Losing the horse during our own action still leaves this partial turn to finish.
-        own_turn_still_open = (battle.unit_belongs_to_current_turn(owner)
-                               and getattr(battle, "_resolving_turn_end_player_id", None) is None)
-        duration = 2 if own_turn_still_open else 1
-        existing = owner.get_status(self.recall_status)
-        if existing is None:
-            owner.add_status(StatusEffect(self.recall_status, "隔一个完整本人轮后才可再次召唤。",
-                                          duration=duration, tick_scope="owner_turn_end"))
-        else:
-            existing.duration = max(existing.duration or 0, duration)
-
-    def can_use(self, battle: Battle, actor: Unit,
-                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if actor.role != "骑士":
-            return False, "转为剑士后不能再召漆黑的名马。"
-        if _own_horse(battle, actor) is not None:
-            return False, "已有本人召唤的漆黑名马。"
-        if actor.has_status(self.recall_status):
-            return False, "漆黑名马被破坏后需隔一个完整本人轮才能再次召唤。"
-        if actor.position is None or not battle.can_place_unit(self._probe(actor), actor.position):
-            return False, "当前身体位置不能放置漆黑的名马。"
-        return True, ""
-
-    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        return {"cells": positions_to_dict(battle.unit_cells(actor)),
-                "target_unit_ids": [actor.unit_id], "secondary_cells": [], "requires_target": False}
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code}]
-
-    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
-        return self.ai_payload_candidates(context.battle, context.actor, context.action)
+        start_mount_cooldown(battle, summon, self.cooldown_name)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         return 68.0 if self.can_use(battle, actor, payload)[0] else -1000.0
 
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
-
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        horse = self._summon_and_mount(battle, actor)
-        battle.log_public_event(f"{actor.name} 召唤漆黑的名马并乘骑。", source=actor, target=horse)
 
 
 class ZiyanCastleWeather(BattleFieldEffect):
@@ -214,7 +157,7 @@ class ZiyanBloodDieTrait(Trait):
             return
         rolled = battle.roll_die(6, action_name="紫炎血骰", beneficiary_player_id=ctx.target.player_id)
         ctx.raw_damage = rolled / 8.0
-        battle.log_public_event(f"{ctx.target.name} 的紫炎血骰掷出 {rolled}，本次生命伤改为 {rolled}/8。",
+        battle.log_public_event(f"{ctx.target.name} 的{self.display_label()}掷出 {rolled}，本次生命伤改为 {rolled}/8。",
                                 source=ctx.target, target=ctx.target)
 
 
@@ -246,7 +189,7 @@ class RedLionChange(Skill):
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         if not self.can_use(battle, actor, payload)[0]:
             return -1000.0
-        horse = _own_horse(battle, actor)
+        horse = owned_mount(battle, actor, DarkSteed.hero_code)
         enemies = [unit for unit in battle.enemy_units(actor.player_id) if _present(unit)]
         nearby = sum(battle.distance_between_units(actor, unit) <= 3 for unit in enemies)
         return 24.0 + nearby * 16.0 - (45.0 if horse is not None else 0.0)
@@ -255,7 +198,7 @@ class RedLionChange(Skill):
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        horse = _own_horse(battle, actor)
+        horse = owned_mount(battle, actor, DarkSteed.hero_code)
         actor.role = "剑士"
         if horse is not None:
             horse.current_hp = 0

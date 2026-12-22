@@ -43,6 +43,7 @@ class PlainBone(AbstractHero):
 
 
 class BoneArcher(AbstractHero):
+    public_skill_text = "回避、远程龙吸（每回合各一次，不费魔）"
     hero_code = "cemetery_bone_archer"
     hero_name = "白骨弓箭手"
     role = "召唤物"
@@ -69,6 +70,7 @@ class BoneArcher(AbstractHero):
 
 
 class BoneSwordsman(AbstractHero):
+    public_skill_text = "震开、穿刺（每回合各一次，不费魔）"
     hero_code = "cemetery_bone_swordsman"
     hero_name = "白骨剑士"
     role = "召唤物"
@@ -94,6 +96,7 @@ class BoneSwordsman(AbstractHero):
 
 
 class CemeteryChantSkill(Skill):
+    public_summon_type = PlainBone
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
@@ -172,6 +175,10 @@ class CemeteryChantSkill(Skill):
 
 
 class CemeteryFusionSkill(Skill):
+    @property
+    def public_summon_type(self):
+        return self.product_type
+
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     requires_direct_unit_target_line = False

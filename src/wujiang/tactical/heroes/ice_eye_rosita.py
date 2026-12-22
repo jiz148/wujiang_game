@@ -32,7 +32,7 @@ class RositaDamageWard(Trait):
         if declared_attack <= defense:
             return
         ctx.attack_power = max(0.0, ctx.attack_power - defense)
-        battle.log_public_event(f"{owner.name} 的冰眼守御使本次公式威力降低 {defense:g}。",
+        battle.log_public_event(f"{owner.name} 的{self.display_label()}使本次威力降低 {defense:g}。",
                                 source=owner, target=owner)
 
 

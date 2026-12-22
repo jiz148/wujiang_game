@@ -7,8 +7,8 @@ if TYPE_CHECKING:
     from wujiang.tactical.heroes.ai_policy import AIReactionScoreContext
 
 from wujiang.tactical.engine.core import (
-    ActionError, Battle, DamageContext, HeroUnit, Position, QueuedAction, Skill,
-    TemporaryDefenseStatus, battle_state_rollback,
+    ActionError, Battle, HeroUnit, Position, QueuedAction, Skill,
+    TemporaryDefenseStatus, Unit, battle_state_rollback,
 )
 from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.heroes.ai_policy import AISkillScoreContext, HeroAIPolicy
@@ -17,6 +17,7 @@ from wujiang.tactical.heroes.mechanics.cat_taunt import (
     RequiredAttackStatus, replace_required_attack_status,
 )
 from wujiang.tactical.heroes.mechanics.next_five_geometry import square_around_cells
+from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
 
 
 def _resolve_boxer_opening_attack(battle: Battle, actor: HeroUnit, action: QueuedAction) -> None:
@@ -100,51 +101,55 @@ class BoxerAttackPolicy(HeroAIPolicy):
 
 
 class RingTauntSkill(Skill):
+    ai_payload_value_owned = True
+
+    def directly_damages_on_use(self) -> bool:
+        return False
+
+    @staticmethod
+    def _target_value(battle: Battle, actor: Unit, target: Unit) -> float:
+        if (target is actor or target.magic_immunity or target.direct_effects_blocked()
+                or target.skill_non_damage_effects_blocked()):
+            return 0.0
+        friendly = target.player_id == actor.player_id
+        sign = -1.0 if friendly else 1.0
+        shields = target.total_shields()
+        score = sign * 18.0 if shields else 0.0
+        if shields and any(component.ignores_incoming_piercing for component in target.iter_components()):
+            return score
+        if target.dodge_charges:
+            return score + sign * 18.0
+        if target.is_clone:
+            return score + sign * 42.0
+        if any(isinstance(status, RequiredAttackStatus) and status.required_attack_target_id == actor.unit_id
+               and not status.requirement_satisfied for status in target.statuses):
+            return score
+        if target.attack_actions_per_turn() <= 0 or not battle.attack_target_allowed(target, actor)[0]:
+            return score
+
+        # Only the later forced basic attack and an eligible counter can deal damage.
+        damage = battle.damage_rule.calculate_damage
+        incoming = 0.0 if actor.total_shields() or actor.physical_immunity else damage(
+            target.stat("attack"), actor.stat("defense"))
+        if friendly:
+            return score - 52.0 - incoming * 55.0
+        counter = 0.0
+        if (shields <= 1 and not target.physical_immunity
+                and ("counter" in actor.skill_map() or "boxer_block_counter" in actor.skill_map())
+                and battle.attack_target_allowed(actor, target)[0]):
+            counter = damage(actor.stat("attack"), target.stat("defense"))
+        return score + 52.0 + min(counter, target.current_hp) * 70.0 - incoming * 45.0
+
+    def ai_hostile_target_impact(self, battle, actor, payload, target) -> bool:
+        return self._target_value(battle, actor, target) != 0.0
+
+    def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
+        return sum(self._target_value(battle, actor, unit)
+                   for unit in self.get_target_units_for_payload(battle, actor, payload))
+
     def ai_taunt_control_score(self, battle, actor, payload, targets, services, profile) -> float:
-        enemies = [unit for unit in targets if unit.player_id != actor.player_id]
-        allies = [unit for unit in targets if unit.player_id == actor.player_id]
-        if not enemies:
-            return -20.0
-        score = 0.0
-        cells = services.skill_effect_cells(battle, actor, self, payload)
-        for unit in enemies:
-            if unit.magic_immunity:
-                continue
-            attack_power = services.skill_attack_power(battle, actor, self, payload, unit, cells)
-            damage = services.estimate_skill_damage(
-                battle, actor, self, payload, unit, attack_power,
-                cells=cells, ignore_shield=True, half_ignore_shield=False)
-            score += damage * 100.0 + services.hostile_unit_value(unit) * 0.45
-            if damage >= unit.current_hp - 1e-9:
-                score += 90.0
-                continue
-            already_taunted = any(
-                str(getattr(status, "required_attack_target_id", "") or "") == actor.unit_id
-                and not bool(getattr(status, "requirement_satisfied", False))
-                for status in unit.statuses)
-            if already_taunted:
-                score -= 18.0
-                continue
-            if (unit.cannot_attack or unit.attack_actions_per_turn() <= 0
-                    or not battle.unit_target_in_range_and_line(unit, actor, unit.targeting_range())):
-                continue
-            incoming = services.estimate_damage(battle, actor, unit.stat("attack"))
-            counter_damage = services.estimate_damage(battle, unit, actor.stat("attack"))
-            score += 42.0
-            score += counter_damage * 70.0 - incoming * 45.0
-        for unit in allies:
-            if unit.magic_immunity:
-                continue
-            attack_power = services.skill_attack_power(battle, actor, self, payload, unit, cells)
-            damage = services.estimate_skill_damage(
-                battle, actor, self, payload, unit, attack_power,
-                cells=cells, ignore_shield=True, half_ignore_shield=False)
-            score -= services.friendly_fire_penalty(unit) + damage * 120.0
-            if (damage < unit.current_hp - 1e-9 and not unit.cannot_attack and unit.attack_actions_per_turn() > 0
-                    and battle.unit_target_in_range_and_line(unit, actor, unit.targeting_range())):
-                score -= 22.0
-        score += len(enemies) * 10.0
-        return score + profile.aggressive_bonus
+        score = sum(self._target_value(battle, actor, unit) for unit in targets)
+        return score + profile.aggressive_bonus if score > 0 else -20.0
 
     def ai_priority_score(self, context: AISkillScoreContext) -> float:
         return context.shared.taunt_control_score(context)
@@ -155,7 +160,7 @@ class RingTauntSkill(Skill):
         super().__init__(
             "ring_taunt",
             "擂台嘲讽",
-            "本人轮一次；对周围单位造成当前攻破魔伤害。被击中的单位下个本人轮开始时，若可直接普攻反击拳手，自动攻击一次。",
+            "每本人回合一次。周围一圈，破魔，没有伤害。命中的敌我单位在下个本人回合开始时，若能直接普攻拳手，自动攻击一次并消耗一次攻击。",
             max_uses_per_turn=1,
             target_mode="self",
         )
@@ -175,24 +180,21 @@ class RingTauntSkill(Skill):
                 "ring_taunt_targets": [unit.unit_id for unit in self.affected_units(battle, actor)]}
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
-        cells = self.chosen_cells(battle, actor, payload)
         for target in self.get_target_units_for_payload(battle, actor, payload):
-            ctx = battle.resolve_damage(
-                DamageContext(
-                    source=actor,
-                    target=target,
-                    attack_power=actor.stat("attack"),
-                    is_skill=True,
-                    action_name=self.name,
-                    area_cell_hits=battle.unit_hit_count_for_cells(target, cells),
-                    ignore_shield=True,
-                    tags={"skill", "attack", "control", "pierce", self.code},
-                )
-            )
-            if ctx.cancelled or not target.alive:
+            if target.direct_effects_blocked():
                 continue
-            replace_required_attack_status(battle, target, BoxerTauntStatus(actor.unit_id))
-            battle.log(f"{target.name} 被 {actor.name} 的【擂台嘲讽】锁定。")
+            recipient = piercing_nondamage_recipient(
+                battle, actor, target, action_name=self.name, code=self.code,
+                defend_all_targets=True, ignore_targeting_restrictions=True,
+            )
+            if recipient is None:
+                continue
+            status = BoxerTauntStatus(actor.unit_id)
+            status.is_skill_effect = True
+            replace_required_attack_status(battle, recipient, status)
+            if status in recipient.statuses:
+                battle.record_skill_effect(recipient)
+                battle.log(f"{recipient.name} 被 {actor.name} 的【擂台嘲讽】锁定。")
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
         targets = self.affected_units(battle, actor)

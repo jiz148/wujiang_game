@@ -93,6 +93,8 @@ class R084Completion(unittest.TestCase):
         copies = [unit for unit in battle.player_units(1) if isinstance(unit, YokaiReplica)]
         self.assertEqual(len(copies), 1)
         replica = copies[0]
+        self.assertEqual(replica.position, cell)
+        self.assertFalse(replica.is_clone or replica.cannot_attack or replica.cannot_use_skills)
         self.assertIsNone(next((item for item in replica.skills if item.code == "yokai_transform"), None))
         self.assertEqual(replica.current_mana, actor.current_mana)
         self.assertIsInstance(actor.get_status("秘术。化"), YokaiTransformStatus)

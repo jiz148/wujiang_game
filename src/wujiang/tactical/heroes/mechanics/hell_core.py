@@ -256,7 +256,7 @@ class HellSnowManaStatus(StatusEffect):
         if self.owner is not None and self.owner.alive:
             gained = self.owner.gain_mana(1)
             if gained:
-                battle.log_public_event(f"{self.owner.name} 地狱再临自然回魔 +{gained}。",
+                battle.log_public_event(f"{self.owner.name} 回场后自然回魔 +{gained}。",
                                         source=self.owner, target=self.owner)
         self.decrement(battle)
 

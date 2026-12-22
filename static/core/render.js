@@ -1,6 +1,6 @@
 // Top-level render scheduling: decides which screen renderers run.
 import { ensureSelectedUnit, renderBattleConsole, renderBoardZoomControls, renderConnectionAndTurnState, renderHeader, renderMessage, renderReplayToolbar, renderRoomPanels } from '../core/events.js';
-import { canInteract, fetchJson, isChainMode, isDamageChoiceMode, isGameOver, isRespawnMode, roomQueryId, viewerHasTurn } from '../core/net.js';
+import { boardUnits, canInteract, fetchJson, isChainMode, isDamageChoiceMode, isGameOver, isRespawnMode, roomQueryId, viewerHasTurn } from '../core/net.js';
 import { applyScreen } from '../core/router.js';
 import { state, ui } from '../core/state.js';
 import { setScreen, syncModalIsolation, syncScreen } from '../core/ui.js';
@@ -8,20 +8,21 @@ import { renderProfilePanel, userLoggedIn } from '../platform/auth.js';
 import { renderGate } from '../platform/gate.js';
 import { clearAuthSession, refreshResumableTutorial, renderHomeFlow } from '../platform/home.js';
 import { renderMenu } from '../platform/menu.js';
-import { renderSettings } from '../platform/settings.js';
 import { bindBattleHealth } from '../tactical/combat-impact.js';
-import { renderRecentMatches } from '../strategic/ui-base.js';
+import { clearUnitStatuses, renderUnitStatuses } from '../tactical/unit-status.js';
+import { syncFieldInspector } from '../tactical/field-inspector.js';
 import { isRoomConfigControlActive, isStrategyControlActive, renderProfileModal, renderStrategyPanel } from '../strategic/workbench.js';
 import { renderActionForecast, renderActionPanel, renderArmyOrderBar, renderBattleEffects, renderBattleTurnBanner, renderBoard, renderBoardOverlays, renderChainPanel, renderGameOverOverlay, renderHoverCard, renderLogs, renderRoomActionButtons, renderScreens, renderSelectedCard, renderSidebarPanels, renderTargetCancelButton, renderTargetCompleteButton, renderUnitStrip } from '../tactical/battle-ui.js';
 import { renderAutoConfigureDialog, renderHeroDetail, renderHeroPicker, renderRoomSetupDialog } from '../tactical/room-lobby.js';
 import { renderTopbar } from './topbar.js';
-import { applyRoomPayload, renderResumePanel, renderRoomListActive, renderTutorialGuide } from '../tactical/room-api.js';
+import { applyRoomPayload, reconcileBattleSubmission, renderResumePanel, renderRoomListActive, renderTutorialGuide } from '../tactical/room-api.js';
 import { clearActionSelection, clearRoomView, ensureDraftSelection, resetRoomSession, syncIdentityFromUrl } from '../tactical/session.js';
 import { tutorialState } from '../tactical/vfx.js';
 import { $ } from './dom.js';
 import { connectionRestored, markConnectionLost, showConnectionNotice } from './connection.js';
 
 export function render() {
+  if (!userLoggedIn() || !["battle", "autochess"].includes(state.screen)) clearUnitStatuses();
   // 硬门禁：后端对所有开局接口都要求账号，未登录时渲染主内容毫无意义，
   // 只会让玩家浏览一圈后在点击时撞上 401。
   if (!userLoggedIn()) {
@@ -52,8 +53,6 @@ export function render() {
     renderTopbar();
     renderProfilePanel();
     renderHomeFlow();
-    renderSettings();
-    renderRecentMatches();
     if (!preserveStrategyControl) renderStrategyPanel();
     renderProfileModal();
     if (!preserveRoomConfig) renderRoomPanels();
@@ -75,40 +74,64 @@ export function render() {
     console.error(error);
   }
   try {
+    // These panels change the room available to the board and its camera.
+    renderSidebarPanels();
+    renderUnitStrip();
+    renderTargetCancelButton();
+    renderTargetCompleteButton();
+    // Clear the preceding response banner before measuring the stage on chain exit.
+    $("lesson-guide")?.parentElement.classList.toggle("has-lesson", !!(state.screen === "battle" && state.room?.tutorial?.lesson_id));
+    renderChainPanel();
     renderBoard();
     renderBoardOverlays();
+    const stage = $("board-stage");
+    const host = stage.closest(".battle-canvas");
+    syncFieldInspector(stage, state.screen === "battle" ? state.battle : null);
+    if (state.screen === "battle" && state.battle) {
+      renderUnitStatuses({host, stage, units: boardUnits(), battleId: state.room?.match_id || state.room?.room_id});
+    } else {
+      clearUnitStatuses(host);
+    }
   } catch (error) {
     console.error(error);
   }
   try {
-    renderHoverCard();
-    renderSidebarPanels();
     renderSelectedCard();
+    renderHoverCard();
     bindBattleHealth();
     renderActionPanel();
     renderActionForecast();
-    renderUnitStrip();
     renderArmyOrderBar();
-    renderChainPanel();
     renderLogs();
     renderGameOverOverlay();
     renderReplayToolbar();
     renderTutorialGuide();
     renderRoomActionButtons();
-    renderTargetCancelButton();
-    renderTargetCompleteButton();
   } catch (error) {
     console.error(error);
   }
-  const tutorialStepId = tutorialState()?.step_id;
+  const tutorial = tutorialState();
+  const tutorialStepId = tutorial?.step_id;
   const endTurn = $("end-turn");
   const reviewResults = Boolean(isGameOver() && state.battle && state.screen === "battle");
+  const completedLesson = !!(tutorial?.lesson_id && tutorial.completed_at);
+  endTurn.classList.toggle("primary", !completedLesson);
+  endTurn.classList.toggle("ghost", completedLesson);
+  if (completedLesson) {
+    endTurn.textContent = "去对战";
+    endTurn.disabled = !!state.quickStartBusy || state.battleSubmitting;
+    $("skip-chain").disabled = true;
+    return;
+  }
   endTurn.textContent = reviewResults ? "查看结果" : state.battleSubmitting ? "提交中…" : "结束回合";
   endTurn.disabled = reviewResults
     ? false
     : !canInteract() || !viewerHasTurn() || isChainMode() || isRespawnMode() || isDamageChoiceMode()
-      || Boolean(tutorialStepId && !["end_turn", "win_objective"].includes(tutorialStepId));
-  $("skip-chain").disabled = !canInteract() || !isChainMode();
+      || Boolean(tutorialState()?.lesson_id
+        ? !tutorialState().step.allowed.some(code => code === "end_turn" || code === "all")
+        : tutorialStepId && !["end_turn", "win_objective"].includes(tutorialStepId));
+  $("skip-chain").disabled = !canInteract() || !isChainMode()
+    || !!(tutorialState()?.lesson_id && !tutorialState().step.allowed.some(c => c === "chain_skip" || c === "all"));
 }
 
 function lobbySyncSignature() {
@@ -119,9 +142,12 @@ function lobbySyncSignature() {
     status: room.status,
     mode: room.mode,
     hero_limit: room.hero_limit,
+    classic_team_size: room.classic_team_size,
+    classic_effective_team_size: room.classic_effective_team_size,
     board_width: room.board_width,
     board_height: room.board_height,
     turn_timeout_seconds: room.turn_timeout_seconds,
+    round_limit: room.round_limit,
     seat_count: room.seat_count,
     team_ids: room.team_ids,
     random_roster_size: room.random_roster_size,
@@ -143,6 +169,8 @@ function lobbySyncSignature() {
       seat.hero_total_count,
       seat.connection_status,
       seat.random_quota,
+      seat.classic_quota,
+      seat.classic_limit,
     ]),
   });
 }
@@ -150,6 +178,8 @@ function lobbySyncSignature() {
 export async function refreshState({ preserveScreen = true } = {}) {
   if (state.historicalMatchId) return;
   if (ui.refreshInFlight || state.battleSubmitting || state.lobbySubmitting || state.roomJoinBusy) return;
+  // Starting the next lesson retires the old practice room on the server.
+  if (state.quickStartBusy && state.room?.tutorial) return;
   syncIdentityFromUrl();
   ui.refreshInFlight = true;
   // 轮询期间可能已建房、退出或完成一步操作，迟到的快照不能撤销新画面。
@@ -159,6 +189,7 @@ export async function refreshState({ preserveScreen = true } = {}) {
   const authToken = state.authToken;
   const superseded = () => requestedRoom !== state.room || requestedId !== roomQueryId()
     || ui.roomRequestEpoch !== epoch || authToken !== state.authToken;
+  let waitTimer = 0;
   try {
     const roomId = requestedId;
     if (!roomId) {
@@ -222,13 +253,35 @@ export async function refreshState({ preserveScreen = true } = {}) {
     if (state.playerToken) {
       query.set("player_token", state.playerToken);
     }
-    const payload = await fetchJson(`/api/rooms/state?${query.toString()}`, { timeoutMs: 8000 });
+    // An AI confirmation can resolve the move and plan its follow-up in
+    // this same request. Keep the previous board available for inspection.
+    const waitingForAi = state.screen === "battle" && !state.replayMode && !state.connectionLostAt
+      && !requestedRoom?.simulation?.paused && requestedRoom?.simulation?.pending_action?.actor_is_ai;
+    if (waitingForAi) {
+      const since = Date.now();
+      const tick = () => {
+        if (superseded() || state.screen !== "battle" || state.replayMode) return;
+        const phase = $("turn-phase");
+        if (phase) {
+          phase.textContent = "AI 同步 " + Math.floor((Date.now() - since) / 1000) + "秒";
+          phase.title = "等待服务器返回 AI 行动结果，可能还在计算下一步";
+        }
+        waitTimer = setTimeout(tick, 1000);
+      };
+      waitTimer = setTimeout(tick, 1100);
+    }
+    // Only the AI's read can include a long follow-up decision. Keep the
+    // ordinary room poll and the player's command/retry deadlines unchanged.
+    const payload = await fetchJson(`/api/rooms/state?${query.toString()}`, {
+      timeoutMs: waitingForAi ? 30000 : 8000, abortOnOffline: Boolean(waitingForAi),
+    });
     if (superseded()) return;
     if (payload?.room?.room_id !== roomId) throw {transport: true};
     const wasLost = Boolean(state.connectionLostAt);
     if (state.reconcilingAction) clearActionSelection();
     connectionRestored();
     applyRoomPayload(payload, { preserveScreen });
+    if (state.battleRetry && (wasLost || state.battleRetry.version !== state.room?.input_version)) reconcileBattleSubmission();
     if (payload.battle_recovery?.status === "recovered") state.strategyBattleRecovery = null;
     // 大厅里别人没动的时候，整页重画只会把输入焦点和滚动位置打掉。
     // 对局里棋盘会变，所以有战场就每次都画。
@@ -271,6 +324,7 @@ export async function refreshState({ preserveScreen = true } = {}) {
       if (state.room) render();
     }
   } finally {
+    if (waitTimer) clearTimeout(waitTimer);
     ui.refreshInFlight = false;
   }
 }

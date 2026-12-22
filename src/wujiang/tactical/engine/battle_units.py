@@ -40,7 +40,8 @@ class BattleUnitsMixin:
                 return False, reason
         return True, ""
 
-    def add_unit(self, unit: Unit, position: Position, *, allow_stealth_overlap: bool = False, trigger_enter_effects: bool = True) -> None:
+    def add_unit(self, unit: Unit, position: Position, *, allow_stealth_overlap: bool = False,
+                 trigger_enter_effects: bool = True, summoning: bool = False) -> None:
         from wujiang.tactical.engine.core import (
             ActionError,
             weakref,
@@ -54,6 +55,7 @@ class BattleUnitsMixin:
             ignore=unit,
             mover=unit,
             allow_stealth_overlap=allow_stealth_overlap,
+            summoning=summoning,
         ):
             raise ActionError("目标位置已被占用。")
         unit.position = position
@@ -178,14 +180,16 @@ class BattleUnitsMixin:
             self.enforce_sandstorm_stealth_rules()
             return
         self.field_effects.append(effect)
-        self.log(f"场地效果【{effect.name}】生效。")
+        if not getattr(effect, "hidden", False):
+            self.log(f"场地效果【{effect.name}】生效。")
         self.enforce_sandstorm_stealth_rules()
 
 
     def remove_field_effect(self, effect: BattleFieldEffect) -> None:
         if effect in self.field_effects:
             self.field_effects.remove(effect)
-            self.log(f"场地效果【{effect.name}】结束。")
+            if not getattr(effect, "hidden", False):
+                self.log(f"场地效果【{effect.name}】结束。")
             if getattr(effect, "weather_name", None):
                 for unit in self.all_units():
                     unit.clamp_mana()
@@ -355,6 +359,81 @@ class BattleUnitsMixin:
             return None
         return mount
 
+    def mount_or_self(self, unit: Unit) -> Unit:
+        return self.mounted_unit_for(unit) or unit
+
+    def skill_targets_riders_directly(self, actor: Unit, skill: Skill) -> bool:
+        return not getattr(skill, "pulls_mount", False) and any(
+            component.can_skill_target_mounted_rider_directly(self, actor, skill)
+            for component in actor.iter_components()
+        )
+
+    def skill_can_select_rider(self, actor: Unit, skill: Skill, unit: Unit) -> bool:
+        return (unit is actor or self.mounted_unit_for(unit) is None
+                or self.skill_targets_riders_directly(actor, skill))
+
+    def mounted_skill_payload(self, actor: Unit, skill: Skill, payload: dict[str, Any]) -> dict[str, Any]:
+        """Resolve clicks on a passenger before validation, cost, snapshots and AI scoring."""
+        if not payload.get("target_unit_id") and not payload.get("target_unit_ids"):
+            return payload
+
+        def recipient_id(unit_id):
+            unit = self.units.get(unit_id) if isinstance(unit_id, str) else None
+            if unit is None or self.skill_can_select_rider(actor, skill, unit):
+                return unit_id
+            return unit.mounted_on_unit_id
+
+        result = payload
+        target_id = payload.get("target_unit_id")
+        if target_id and (actual := recipient_id(target_id)) != target_id:
+            result = dict(result, target_unit_id=actual)
+        ids = payload.get("target_unit_ids")
+        if isinstance(ids, list) and ids:
+            recipients = [recipient_id(unit_id) for unit_id in ids]
+            if recipients != ids:
+                result = dict(result, target_unit_ids=list(dict.fromkeys(recipients)))
+        return result
+
+    def mounted_skill_preview(self, actor: Unit, skill: Skill, preview: dict[str, Any]) -> dict[str, Any]:
+        """Apply recipient restrictions after resolving who can be selected on a mount."""
+        hidden = {
+            unit_id for key in ("target_unit_ids", "secondary_target_unit_ids")
+            for unit_id in preview.get(key) or ()
+            if (unit := self.units.get(unit_id)) is not None and unit is not actor
+            and unit.mounted_on_unit_id and self.mounted_unit_for(unit) is not None
+        }
+        if hidden and self.skill_targets_riders_directly(actor, skill):
+            hidden.clear()
+        if self.turn_target_rules(actor):
+            excluded = self.excluded_skill_targets(actor, skill, {})
+            if excluded:
+                preview = self.restricted_skill_preview(actor, skill, preview, excluded)
+                if not skill.target_unit_is_anchor:
+                    for key in ("target_unit_ids", "secondary_target_unit_ids"):
+                        hidden.update(excluded.keys() & set(preview.get(key) or ()))
+        if not hidden:
+            return preview
+        result = dict(preview)
+        for key in ("target_unit_ids", "secondary_target_unit_ids"):
+            if key in result:
+                result[key] = [unit_id for unit_id in result[key] if unit_id not in hidden]
+        if isinstance(preview.get("selection"), dict):
+            selection = result["selection"] = dict(preview["selection"])
+            for key in ("targets", "candidates"):
+                if isinstance(selection.get(key), list):
+                    selection[key] = [item for item in selection[key] if not isinstance(item, dict)
+                                      or item.get("unit_id", item.get("id")) not in hidden]
+        for container in (result, result.get("selection")):
+            if isinstance(container, dict):
+                for key, value in container.items():
+                    if key.endswith("_by_target") and isinstance(value, dict):
+                        container[key] = {k: v for k, v in value.items() if k not in hidden}
+        if skill.target_mode in {"ally", "enemy", "unit", "multi_unit"}:
+            result["cells"] = [cell.to_dict() for unit_id in result.get("target_unit_ids", ())
+                               if (target := self.units.get(unit_id)) is not None
+                               for cell in self.unit_cells(target)]
+        return result
+
 
     def rider_for(self, mount: Unit | None) -> Optional[Unit]:
         riders = self.riders_for(mount)
@@ -383,7 +462,11 @@ class BattleUnitsMixin:
                    for other in self.riders_for(mount)):
                 raise ActionError("此船位已有骑手。")
         else:
-            current_rider = self.rider_for(mount)
+            # A temporarily absent rider is not returned by rider_for. If
+            # someone takes the seat, release its old link before they return.
+            current_rider = self.units.get(mount.ridden_by_unit_id)
+            if current_rider is None or current_rider.mounted_on_unit_id != mount.unit_id:
+                current_rider = self.rider_for(mount)
             if current_rider is not None and current_rider.unit_id != rider.unit_id:
                 self.clear_mounted_state(current_rider)
         rider.mounted_on_unit_id = mount.unit_id
@@ -409,26 +492,63 @@ class BattleUnitsMixin:
                 rider_changed(self)
 
 
+    def can_board_mount(self, rider: Unit, mount: Unit) -> bool:
+        """Check eligibility in one direction, independently of which unit moved."""
+        if (rider is mount or rider.player_id != mount.player_id or rider.is_mount
+                or getattr(rider, "standable_terrain", False)
+                or getattr(rider, "attached_to_unit_id", None)):
+            return False
+        if mount.allows_multiple_riders:
+            # A ship being summoned still needs an empty deployment area.
+            return len(rider.footprint_offsets) == 1 and self.unit_has_board_presence(mount)
+        owns_mount = mount.is_mount and mount.mount_owner_id == rider.unit_id
+        if not owns_mount and not rider.allows_destination_overlap_with(self, mount):
+            return False
+        # The owner and special rideable heroes obey the same seat limit.
+        return self.rider_for(mount) in (None, rider)
+
+
+    def sync_mounts_after_landing(self, unit: Unit) -> None:
+        """Resolve the final footprint only. Passing through a body never boards it."""
+        body = self.unit_cells(unit)
+        if not body:
+            return
+        cells = set(body)
+        if unit.mounted_on_unit_id:
+            mount = self.mounted_unit_for(unit)
+            if mount is None or not cells.issubset(self.unit_cells(mount)):
+                self.clear_mounted_state(unit)
+        for rider in self.riders_for(unit):
+            if not cells.issuperset(self.unit_cells(rider)):
+                self.clear_mounted_state(rider)
+        for other in self.units_at_cells(body):
+            if other is unit or other.player_id != unit.player_id:
+                continue
+            if (not unit.mounted_on_unit_id and self.can_board_mount(unit, other)
+                    and cells.issubset(self.unit_cells(other))):
+                self.set_mounted_state(unit, other)
+            elif (not other.mounted_on_unit_id and self.can_board_mount(other, unit)
+                  and cells.issuperset(self.unit_cells(other))):
+                self.set_mounted_state(other, unit)
+
+
     def units_can_overlap(self, left: Unit, right: Unit) -> bool:
-        return (
-            left.unit_id != right.unit_id
-            and (
-                left.mounted_on_unit_id == right.unit_id
-                or right.mounted_on_unit_id == left.unit_id
-                or (left.is_mount and left.mount_owner_id == right.unit_id)
-                or (right.is_mount and right.mount_owner_id == left.unit_id)
+        if left.unit_id == right.unit_id:
+            return False
+        if (left.mounted_on_unit_id == right.unit_id or right.mounted_on_unit_id == left.unit_id
                 or getattr(left, "attached_to_unit_id", None) == right.unit_id
-                or getattr(right, "attached_to_unit_id", None) == left.unit_id
-                or left.allows_destination_overlap_with(self, right)
-                or right.allows_destination_overlap_with(self, left)
-            )
-        )
+                or getattr(right, "attached_to_unit_id", None) == left.unit_id):
+            return True
+        if left.player_id != right.player_id:
+            return (left.allows_destination_overlap_with(self, right)
+                    or right.allows_destination_overlap_with(self, left))
+        return self.can_board_mount(left, right) or self.can_board_mount(right, left)
 
 
     def effect_recipient(self, unit: Unit) -> Unit:
         action = self.resolving_action
         window = self.pending_chain
-        if unit.mounted_on_unit_id and window is not None:
+        if unit.mounted_on_unit_id and window is not None and action is None:
             incoming = window.queued_action
             if (unit.unit_id in incoming.target_unit_ids and
                     (incoming.payload.get("target_mounted_rider_directly")
@@ -438,14 +558,11 @@ class BattleUnitsMixin:
                 and action.action_type in {"skill", "reaction_skill", "skill_effect"}
                 and action.payload.get("target_mounted_rider_directly")):
             actor = self.units.get(action.actor_id)
-            skill = (actor.skill_map().get(str(action.payload.get("skill_code") or ""))
+            skill = (actor.skill_map().get(str(action.payload.get("skill_code") or action.payload.get("action_code") or ""))
                      if actor is not None else None)
-            if (actor is not None and skill is not None and any(
-                    component.can_skill_target_mounted_rider_directly(self, actor, skill)
-                    for component in actor.iter_components())):
+            if actor is not None and skill is not None and self.skill_targets_riders_directly(actor, skill):
                 return unit
-        mount = self.mounted_unit_for(unit)
-        return mount if mount is not None else unit
+        return self.mount_or_self(unit)
 
     def basic_attack_recipient(self, actor: Unit, unit: Unit,
                                payload: dict[str, Any] | None = None) -> Unit:
@@ -455,6 +572,14 @@ class BattleUnitsMixin:
                         for component in actor.iter_components())):
             return unit
         return self.effect_recipient(unit)
+
+    def basic_attack_units_at_cells(self, actor: Unit, cells: list[Position],
+                                    payload: dict[str, Any] | None = None) -> list[Unit]:
+        """A one-cell shot targets its occupants directly. Wider attacks retain splash."""
+        units = self.effect_units_at_cells(cells)
+        if len(cells) > 1:
+            return units
+        return [unit for unit in units if not self.is_prohibited_self_attack(actor, unit, payload)]
 
 
     def effect_units(self, units: Iterable[Unit], *, ignore: Optional[Unit] = None) -> list[Unit]:

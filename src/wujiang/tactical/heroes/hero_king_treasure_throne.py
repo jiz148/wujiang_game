@@ -162,6 +162,7 @@ class HeroKingThrone(AbstractHero):
 
 
 class HeroKingThroneSkill(Skill):
+    public_summon_type = HeroKingThrone
     is_ultimate = True
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False

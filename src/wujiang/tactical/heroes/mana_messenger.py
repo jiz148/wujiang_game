@@ -148,6 +148,9 @@ class MessengerEnemyEffectGuard(Trait):
 
 
 class MessengerSpellDefenseStatus(StatModifierStatus):
+    public_status_description = "周围单位付魔，防御 +1。"
+    public_duration_text = "至下一敌方回合结束"
+
     def __init__(self, created_turn: int) -> None:
         super().__init__("近魔防御", defense_delta=1,
                          description="外邻单位付魔，守+1至下一敌方英雄回合结束前。")
@@ -170,7 +173,7 @@ class MessengerSpellDefenseTrait(Trait):
                 or actor is owner or actor.position is None or amount <= 0
                 or battle.distance_between_units(owner, actor) != 1):
             return
-        owner.add_status(MessengerSpellDefenseStatus(battle.turn_number), source=owner)
+        owner.add_status(MessengerSpellDefenseStatus(battle.turn_number), source=owner, source_component=self)
         battle.log_public_event(f"{actor.name} 在 {owner.name} 周围付魔施技，{owner.name} 守+1。",
                                 source=actor, target=owner)
 

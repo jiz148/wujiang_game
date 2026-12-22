@@ -49,8 +49,8 @@ class HarazoBurstArmorSkill(Skill):
         self.is_ultimate = True
 
     def beneficiaries(self, battle: Battle, actor: Unit) -> list[Unit]:
-        return [unit for unit in battle.player_units(actor.player_id)
-                if unit is not actor and present(unit) and _clan(unit)
+        return [unit for unit in battle.effect_units(battle.player_units(actor.player_id), ignore=actor)
+                if present(unit) and _clan(unit)
                 and battle.distance_between_units(actor, unit) <= 5]
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:

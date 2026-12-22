@@ -6,8 +6,10 @@ import { $ } from '../core/dom.js';
 import { state } from '../core/state.js';
 import { CAMPAIGN_ENABLED } from '../core/router.js';
 import { confirmLogout } from '../core/topbar.js';
+import { openPlayerProfile } from './profile.js';
 import { setScreen } from '../core/ui.js';
 import { leaveRoomView } from '../tactical/session.js';
+import { readProgress } from './academy-progress.js';
 
 let root = null;
 let accountName = null;
@@ -58,13 +60,16 @@ const ENTRY_DEFS = [
     onClick: () => goto("skirmish"),
   },
   {
+    id: "tutorial",
+    title: "新手教学",
+    desc: "入门与自由练习",
+    onClick: () => { state.academyPage = "start"; goto("tutorial"); },
+  },
+  {
     id: "library",
     title: "数据库",
-    desc: "武将与战绩",
-    onClick: () => {
-      state.libraryTab = "heroes";
-      goto("library");
-    },
+    desc: "武将与技能",
+    onClick: () => goto("library"),
   },
   {
     id: "settings",
@@ -116,10 +121,16 @@ function build(host) {
 
   const account = document.createElement("div");
   account.className = "menu-account";
+  const profile = document.createElement("button");
+  profile.type = "button";
+  profile.title = "个人主页";
+  profile.setAttribute("aria-haspopup", "dialog");
+  profile.addEventListener("click", () => openPlayerProfile());
+  profile.className = "menu-account__name";
   accountName = document.createElement("span");
-  accountName.className = "menu-account__name";
+  profile.append(accountName);
   account.append(
-    accountName,
+    profile,
     createButton({ label: "退出登录", variant: "subtle", size: "sm", onClick: confirmLogout }),
   );
 
@@ -136,11 +147,17 @@ export function renderMenu() {
   }
 
   if (accountName) accountName.textContent = state.authUser?.username || "";
+  const lesson = host.querySelector('[data-entry="tutorial"]');
+  if (lesson) {
+    const first = !readProgress().done.includes("first_duel");
+    lesson.classList.toggle("academy-new", first);
+    lesson.querySelector(".menu-entry__desc").textContent = first ? "初次游玩推荐" : "训练与自由练习";
+  }
 }
 
 export function bindLobbyControls() {
   const feedback = globalThis.WujiangBattleFeedback;
-  for (const [control, kind] of [["sound", "sound"], ["motion", "motion"], ["contrast", "colorblind"]]) {
+  for (const [control, kind] of [["sound", "sound"], ["motion", "motion"], ["speed", "speed"], ["contrast", "colorblind"]]) {
     $(`settings-${control}`)?.addEventListener("click", () => feedback?.toggle(kind));
   }
   // 捕获阶段读取触发按钮，避免重绘后丢失目标。音效沿用用户已有的声音开关。

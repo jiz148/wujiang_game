@@ -61,6 +61,7 @@ from wujiang.tactical.heroes.common import (
 
 
 class ManaPullSkill(TargetDestinationCandidates, Skill):
+    pulls_mount = True
     is_displacement_skill = True
 
     def moves_owner_on_use(self, battle: Battle, actor: Unit,
@@ -74,7 +75,7 @@ class ManaPullSkill(TargetDestinationCandidates, Skill):
         battle, actor, payload = context.battle, context.actor, context.payload
         target_id = payload.get("target_unit_id")
         targets = list(context.effect_units(self))
-        target = battle.get_unit(str(target_id)) if target_id else (targets[0] if targets else None)
+        target = battle.mount_or_self(battle.get_unit(str(target_id))) if target_id else (targets[0] if targets else None)
         if target is None or target.position is None or payload.get("dest_x") is None or payload.get("dest_y") is None:
             return -1000.0
         destination = Position(int(payload["dest_x"]), int(payload["dest_y"]))
@@ -93,7 +94,7 @@ class ManaPullSkill(TargetDestinationCandidates, Skill):
         )
 
     def execute(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> None:
-        target = payload_target_unit(battle, payload)
+        target = battle.mount_or_self(payload_target_unit(battle, payload))
         destination = payload_position(payload, "dest_x", "dest_y")
         if not battle.is_declared_resolution(actor, payload, {"skill"}):
             ensure_distance(actor, target, actor.targeting_range())
@@ -131,7 +132,9 @@ class ManaPullSkill(TargetDestinationCandidates, Skill):
             battle.log(f"{target.name} 被魔力牵引束缚，下次行动时无法进行常规移动。")
 
     def preview(self, battle: Battle, actor: HeroUnit) -> dict[str, Any]:
-        targets = [unit for unit in battle.all_units() if unit.position and not unit.banished and actor.position and actor.position.distance_to(unit.position) <= actor.targeting_range() and unit.unit_id != actor.unit_id]
+        targets = [unit for unit in battle.all_units() if unit is not actor and unit.position
+                   and not unit.banished and battle.mounted_unit_for(unit) is None
+                   and battle.distance_between_units(actor, unit) <= actor.targeting_range()]
         destinations = {
             unit.unit_id: [cell.to_dict() for cell in battle.reachable_positions(unit, max_distance=3, straight_only=True, ignore_units=True)]
             for unit in targets
@@ -308,6 +311,8 @@ class MedusaSummon(AbstractHero):
 
 
 class MedusaSkill(Skill):
+    public_summon_type = MedusaSummon
+
     def __init__(self) -> None:
         super().__init__("medusa", "美杜莎", "在范围内召唤美杜莎。", max_uses_per_battle=1, target_mode="cell")
 
@@ -635,8 +640,8 @@ class GreatFireFuneralField(BattleFieldEffect):
         owner = self.get_owner_unit(battle)
         if owner is None:
             return
-        for unit in battle.all_units():
-            if unit.unit_id == self.owner_unit_id or unit.position is None or unit.banished:
+        for unit in battle.effect_units(battle.all_units(), ignore=owner):
+            if unit.position is None or unit.banished:
                 continue
             if not battle.unit_belongs_to_current_turn(unit):
                 continue
@@ -682,8 +687,8 @@ class GreatFireFuneralSkill(Skill):
         declared = payload.get("great_funeral_cells")
         cells = [Position(int(cell["x"]), int(cell["y"])) for cell in declared] if declared is not None else self.get_target_cells_for_payload(battle, actor, {})
         affected = {(cell.x, cell.y) for cell in cells}
-        for unit in battle.all_units():
-            if unit.unit_id == actor.unit_id or unit.position is None or unit.banished:
+        for unit in battle.effect_units(battle.all_units(), ignore=actor):
+            if unit.position is None or unit.banished:
                 continue
             if any((cell.x, cell.y) in affected for cell in battle.unit_cells(unit)):
                 battle.resolve_damage(
@@ -721,9 +726,8 @@ class GreatFireFuneralSkill(Skill):
             return []
         return [
             unit
-            for unit in battle.all_units()
+            for unit in battle.effect_units(battle.all_units(), ignore=actor)
             if unit.position is not None
-            and unit.unit_id != actor.unit_id
             and not unit.banished
             and any(cell.x == actor.position.x or cell.y == actor.position.y for cell in battle.unit_cells(unit))
         ]
@@ -801,7 +805,7 @@ class JudgmentFireSkill(Skill):
         return dedupe_positions([cell for unit in self.get_target_units_for_payload(battle, actor, payload) for cell in battle.unit_cells(unit)])
 
     def get_target_units_for_payload(self, battle: Battle, actor: HeroUnit, payload: dict[str, Any]) -> list[HeroUnit]:
-        units = [unit for unit in battle.all_units() if unit.position is not None and not unit.banished]
+        units = [unit for unit in battle.effect_units(battle.all_units()) if unit.position is not None and not unit.banished]
         if not units:
             return []
         scores = {

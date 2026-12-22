@@ -357,6 +357,8 @@ class StarThoughtSkill(Skill):
 
 
 class TianhuiGuardian(AbstractHero):
+    public_skill_text = "神速、飞跃、天刑爪、破龙靠、占星术。想"
+    public_trait_text = GuardianTetherTrait.public_summary + "召唤者供魔。"
     hero_code = "guardian_tianhui"
     hero_name = "守护灵。天慧"
     role = "召唤物"

@@ -150,6 +150,7 @@ class YashaMount(MirrorCommonAudit):
             fresh = battle.mounted_unit_for(rider)
             self.assertIsNotNone(fresh)
             self.assertIsNot(fresh, ship)
+            self.assertEqual((fresh.stat('attack'), fresh.stat('defense')), (4, 5))
             self.assertEqual((fresh.summoner_id, fresh.mount_owner_id, fresh.player_id,
                               battle.unit_turn_slot_id(fresh)), (rider.unit_id, rider.unit_id, 1, rider.unit_id))
             self.assertEqual((fresh.position, rider.position, rider.current_mana, fresh.current_hp),
@@ -180,10 +181,10 @@ class YashaMount(MirrorCommonAudit):
             repair = self.recovery(ship)
             rider.current_hp, rider.max_health, rider.current_mana = 2, 4, 0
             ship.current_hp = ship.max_health = 6
-            supporter.base_stats.attack, supporter.current_mana = 6, 0
+            supporter.base_stats.attack, supporter.current_mana = 5, 0
             first.base_attack_actions_per_turn = 2
             for enemy in (first, second):
-                enemy.base_stats.attack, enemy.current_mana = (4 if capped else 5), 0
+                enemy.base_stats.attack, enemy.current_mana = (3 if capped else 4), 0
             if not capped:
                 self.play(battle, self.strike(supporter, rider))
                 self.assertEqual((ship.current_hp, rider.current_hp, repair.pending), (5.5, 2, 0))

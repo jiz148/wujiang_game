@@ -29,6 +29,8 @@ class SirForcedAttack(GreatGodChoices):
         sir.normal_move_actions_used = sir.normal_move_actions_per_turn()
         sir.attacks_used = sir.attack_actions_per_turn()
         skill = sir.get_skill('r159_coincidence')
+        self.assertFalse(any(action.get('type') == 'attack' and action.get('target_unit_id') == target.unit_id
+                             for target, action, _ in skill.choices(battle, sir)))
         inner = dict(type='attack', unit_id=striker.unit_id, target_unit_id=casualty.unit_id)
         matching = next(action for target, action, _ in skill.choices(battle, sir)
                         if target is striker and action.get('target_unit_id') == casualty.unit_id)
@@ -43,7 +45,7 @@ class SirForcedAttack(GreatGodChoices):
             self.assertIs(ruled, actual)
             self.assertEqual(chosen['type'], 'attack')
             victim_id = chosen['target_unit_id']
-            self.assertIn(victim_id, {striker.unit_id, casualty.unit_id})
+            self.assertEqual(victim_id, casualty.unit_id)
             board.perform_action(action)
             self.settle(board)
             self.assertNotIn(victim_id, board.units)

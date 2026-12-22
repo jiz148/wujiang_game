@@ -136,6 +136,8 @@ class WheelPresence(Trait):
 
 
 class SunWheel(AbstractHero):
+    public_skill_text = "日轮焚照（本人轮一次，周围15×15选4×4，威力4技能伤；与本日轮的余焰合并，在敌方轮末灼烧。）"
+    public_trait_text = "自身周围15×15持续制造烈日；离场清除余焰区域。"
     hero_code = "sun_wheel"
     hero_name = "日轮"
     role = "召唤物"
@@ -160,6 +162,7 @@ class SunWheel(AbstractHero):
 
 
 class SunWheelSummon(Skill):
+    public_summon_type = SunWheel
     is_ultimate = True
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False

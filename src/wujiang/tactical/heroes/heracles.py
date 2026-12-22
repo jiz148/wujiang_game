@@ -4,14 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, HeroUnit, Position, QueuedAction, Skill, StatusEffect, Trait, Unit, direct_scoring
+from wujiang.tactical.engine.core import ActionError, Battle, DamageContext, HeroUnit, Position, QueuedAction, Skill, StatusEffect, Trait, Unit
 from wujiang.tactical.heroes.ai_candidate_plan import SkillCandidatePlan
 from wujiang.tactical.heroes.common import DashMoveSkill, match_payload_pattern, payload_position, positions_to_dict
 from wujiang.tactical.heroes.mechanics.area_helpers import area_patterns_preview, combined_remote_rectangle_patterns, resolve_area_damage
-
-
-_STATS = ("attack", "defense", "speed", "attack_range", "mana")
-_LABELS = {"attack": "攻", "defense": "守", "speed": "速", "attack_range": "范", "mana": "魔"}
 
 
 class EarthFissureSlow(StatusEffect):
@@ -112,10 +108,10 @@ class HeraclesAreaSkill(Skill):
 
 
 class EarthFissureSkill(HeraclesAreaSkill):
-    sizes = ((2, 6), (6, 2))
+    sizes = ((1, 5), (5, 1))
 
     def __init__(self) -> None:
-        super().__init__("earth_fissure", "地裂", "费1.5魔；2×6伤害无视魔免；连锁者速-2至其下次本人轮末。",
+        super().__init__("earth_fissure", "地裂", "消耗1.5魔，造成1×5范围伤害，无视魔免。连锁者速-2，最低为1，持续至其下次本人回合结束。",
                          mana_cost=1.5, target_mode="cell")
 
     def on_action_chained(self, battle: Battle, declared_action: QueuedAction,
@@ -144,8 +140,9 @@ class HeavyChargeSkill(DashMoveSkill):
     target_cells_are_geometry_only = True
 
     def __init__(self) -> None:
-        super().__init__("heavy_charge", "重磅冲撞", "每本人轮一次；直线尽量移动2格，以当前守为攻对周围造成伤害，无视魔免。",
+        super().__init__("heavy_charge", "重磅冲撞", "每3轮一次。直线尽量移动2格，以当前守为攻对周围造成伤害，无视魔免。",
                          max_distance=2, mana_cost=0, max_uses_per_turn=1, straight_only=True)
+        self.cooldown_turns = 3
 
     @staticmethod
     def landing_ring(battle: Battle, actor: Unit, destination: Position) -> list[Position]:
@@ -239,7 +236,7 @@ class HeavyChargeSkill(DashMoveSkill):
 
 class TwelveTrialsTrait(Trait):
     def __init__(self) -> None:
-        super().__init__("十二试炼", "被击破时原地满状态复活，最多11次；每次随机分配3点能力。")
+        super().__init__("十二试炼", "被破坏时原地满状态复活，重置能力值及其他技能。最多复活11次。")
         self.revival_count = 0
         self.original_stats: dict[str, float] = {}
 
@@ -262,15 +259,6 @@ class TwelveTrialsTrait(Trait):
             owner.remove_status(status, battle)
         for stat, value in self.original_stats.items():
             setattr(owner.base_stats, stat, value)
-        if direct_scoring():
-            for stat in _STATS:
-                setattr(owner.base_stats, stat, getattr(owner.base_stats, stat) + 0.6)
-            gains = "攻守速范魔各+0.6期望"
-        else:
-            drawn = [_STATS[battle.roll_die(5, action_name="十二试炼") - 1] for _ in range(3)]
-            for stat in drawn:
-                setattr(owner.base_stats, stat, getattr(owner.base_stats, stat) + 1)
-            gains = "、".join(f"{_LABELS[stat]}+1" for stat in drawn)
         for skill in owner.skills:
             if skill.code != "twelve_trials":
                 skill.uses_this_turn = 0
@@ -289,7 +277,7 @@ class TwelveTrialsTrait(Trait):
         owner.performed_active_skill = False
         owner.actions_taken_this_turn = []
         owner.clear_end_of_turn_shields()
-        battle.log_public_event(f"{owner.name} 十二试炼第{self.revival_count}次原地满状态复活：{gains}。",
+        battle.log_public_event(f"{owner.name} 十二试炼第{self.revival_count}次原地满状态复活，能力值已重置。",
                                 target=owner)
 
     def to_public_dict(self, battle: Battle) -> dict[str, Any]:
@@ -304,7 +292,7 @@ class TwelveTrialsSkill(Skill):
     ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
-        super().__init__("twelve_trials", "十二试炼", "本场一次；取得最多11次原地满状态复活。",
+        super().__init__("twelve_trials", "十二试炼", "本场一次。被破坏时原地满状态复活并重置能力值及其他技能，最多复活11次。",
                          max_uses_per_battle=1, target_mode="self")
 
     def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
@@ -330,19 +318,6 @@ class TwelveTrialsSkill(Skill):
     def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
         actor.traits.append(TwelveTrialsTrait().bind(actor))
         battle.log_public_event(f"{actor.name} 开启十二试炼。", source=actor, target=actor)
-
-
-class HeraclesRangedGuard(Trait):
-    def __init__(self) -> None:
-        super().__init__("远程伤害减免", "受到距离大于1的伤害时伤害-1。")
-
-    def on_before_damage(self, battle: Battle, ctx: DamageContext) -> None:
-        owner = self.owner
-        if owner is not ctx.target or ctx.source is None or ctx.source.position is None:
-            return
-        if battle.distance_between_units(ctx.source, owner) <= 1:
-            return
-        ctx.adjust_damage_power(-1)
 
 
 class HeraclesWrathReset(Trait):

@@ -88,6 +88,8 @@ class R156Completion(unittest.TestCase):
                                "skill_code": "hisoka_circus_mirage", "x": 2, "y": 3})
         copy = next(unit for unit in battle.player_units(1) if unit is not actor)
         self.assertEqual(actor.name, copy.name)
+        self.assertEqual(copy.position, Position(2, 3))
+        self.assertFalse(copy.is_clone)
         self.assertTrue(copy.turn_ready)
         self.assertEqual(2, copy.get_skill("hisoka_stick").uses_this_battle)
         self.assertEqual(1, copy.get_skill("hisoka_stick").uses_this_turn)

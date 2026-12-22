@@ -10,6 +10,8 @@ from wujiang.platform.id_sequence import isolated_ids
 from wujiang.tactical.engine.core import ActionError, Battle, Position, Skill, Stats, StatusEffect, Trait, Unit
 from wujiang.tactical.heroes.ai_policy import HeroAIPolicy
 from wujiang.tactical.heroes.base import AbstractHero
+from wujiang.tactical.heroes.mechanics.knight_mount import mount_cooldown_turns, start_mounted
+from wujiang.tactical.heroes.mechanics.knight_recall import KnightRecallSkill
 from wujiang.tactical.heroes.common import StatModifierStatus, positions_to_dict
 from wujiang.tactical.heroes.mechanics.piercing_control import piercing_nondamage_recipient
 from wujiang.tactical.heroes.mechanics.status_replacement import replace_status_by_name
@@ -37,6 +39,7 @@ class ProudRideableTrait(Trait):
 
 
 class SteelHorse(AbstractHero):
+    public_trait_text = "可乘骑"
     hero_code = "proud_knight_steel_horse"
     hero_name = "钢铁马"
     role = "坐骑"
@@ -60,6 +63,7 @@ class SteelHorse(AbstractHero):
 
 
 class HolyWarhorse(AbstractHero):
+    public_trait_text = "可乘骑，己方一格单位可通过合法重合移动乘上此坐骑。"
     hero_code = "proud_knight_holy_warhorse"
     hero_name = "神圣战骑"
     role = "坐骑"
@@ -119,75 +123,31 @@ class ProudKnightAIPolicy(HeroAIPolicy):
         return {"type": "move", "unit_id": actor.unit_id, **chosen.to_dict()}
 
 
-def _owned_steel_horse(battle: Battle, actor: Unit) -> Unit | None:
-    return next((unit for unit in battle.all_units() if _present(unit)
-                 and unit.hero_code == SteelHorse.hero_code
-                 and unit.summoner_id == actor.unit_id), None)
-
-
 class SteelHorseStart(Trait):
     def __init__(self) -> None:
         super().__init__("钢铁马开局", "按骑士通则开局乘骑守5速4的钢铁马。")
 
     def on_enter_battle(self, battle: Battle) -> None:
-        owner = self.owner
-        if not _present(owner) or _owned_steel_horse(battle, owner) is not None:
-            return
-        horse = SteelHorse(owner.player_id)
-        horse.summoner_id = owner.unit_id
-        horse.mount_owner_id = owner.unit_id
-        horse.is_mount = True
-        horse.can_act_on_entry_turn = True
-        horse.turn_ready = True
-        battle.add_unit(horse, owner.position)
-        battle.set_mounted_state(owner, horse)
+        if self.owner is not None:
+            start_mounted(battle, self.owner, SteelHorse(self.owner.player_id))
 
     def on_owned_summon_destroyed(self, battle: Battle, summon: Unit) -> None:
         owner = self.owner
         if owner is None or not isinstance(summon, SteelHorse) or summon.mount_owner_id != owner.unit_id:
             return
-        own_turn_still_open = (battle.unit_belongs_to_current_turn(owner)
-                               and getattr(battle, "_resolving_turn_end_player_id", None) is None)
-        duration = 2 if own_turn_still_open else 1
+        duration = mount_cooldown_turns(battle, owner)
         replace_status_by_name(battle, owner, StatusEffect(
             _STEEL_HORSE_RECALL, "隔一个完整本人轮后才可重新召回。", duration=duration,
             tick_scope="owner_turn_end"))
 
 
-class SteelHorseSkill(Skill):
+class SteelHorseSkill(KnightRecallSkill):
+    mount_type = SteelHorse
+    cooldown_name = _STEEL_HORSE_RECALL
     ai_payload_value_owned = True
-    ai_enemy_impact_requirement = False
 
     def __init__(self) -> None:
         super().__init__("proud_steel_horse", "钢铁马", "召回并乘骑守5速4的钢铁马。", target_mode="self")
-
-    def can_use(self, battle: Battle, actor: Unit,
-                payload: dict[str, Any] | None = None) -> tuple[bool, str]:
-        ok, reason = super().can_use(battle, actor, payload)
-        if not ok:
-            return ok, reason
-        if _owned_steel_horse(battle, actor) is not None:
-            return False, "钢铁马仍在场。"
-        if actor.has_status(_STEEL_HORSE_RECALL):
-            return False, "钢铁马被破坏后需隔一个完整本人轮才能召回。"
-        if actor.position is None:
-            return False, "骑士不在场。"
-        with isolated_ids():
-            horse = SteelHorse(actor.player_id)
-            horse.is_mount = True
-            horse.mount_owner_id = actor.unit_id
-            return (True, "") if battle.can_place_unit(horse, actor.position) else (False, "当前位置不能召回钢铁马。")
-
-    def preview(self, battle: Battle, actor: Unit) -> dict[str, Any]:
-        return {"cells": positions_to_dict(battle.unit_cells(actor)),
-                "target_unit_ids": [actor.unit_id], "secondary_cells": [], "requires_target": False}
-
-    def ai_payload_candidates(self, battle: Battle, actor: Unit,
-                              action: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"type": "skill", "unit_id": actor.unit_id, "skill_code": self.code}]
-
-    def ai_candidate_payloads(self, context: Any) -> list[dict[str, Any]]:
-        return self.ai_payload_candidates(context.battle, context.actor, context.action)
 
     def ai_payload_value(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> float:
         return 70.0 if self.can_use(battle, actor, payload)[0] else -1000.0
@@ -195,22 +155,13 @@ class SteelHorseSkill(Skill):
     def ai_priority_score(self, context: Any) -> float:
         return self.ai_payload_value(context.battle, context.actor, context.payload)
 
-    def execute(self, battle: Battle, actor: Unit, payload: dict[str, Any]) -> None:
-        if actor.position is None:
-            raise ActionError("骑士不在场。")
-        horse = SteelHorse(actor.player_id)
-        horse.summoner_id = actor.unit_id
-        horse.mount_owner_id = actor.unit_id
-        horse.is_mount = True
-        battle.summon_unit(horse, actor.position, summoner=actor)
-        battle.set_mounted_state(actor, horse)
-
 
 _STATS = {"attack": "攻", "defense": "守", "speed": "速",
           "attack_range": "范", "mana": "魔"}
 
 
 class HolyWarhorseSkill(Skill):
+    public_summon_type = HolyWarhorse
     ai_payload_value_owned = True
     ai_enemy_impact_requirement = False
     target_cells_are_geometry_only = True
